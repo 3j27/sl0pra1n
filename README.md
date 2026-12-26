@@ -39,7 +39,9 @@ Optionally:
   (Apple advisory credit; fixed by Sihui Liu in WebKit commit
   `612064aca387`).
 
-<img src="sl0pra1n.gif" width="320" alt="Chain log completing, CHAIN COMPLETED flash, and Halfboard home appearing">
+<img src="sl0pra1n.gif" width="320" alt="Chain log completing, CHAIN COMPLETED flash, and launcher home appearing (short demo)">
+
+**Complete demo video on X: [https://x.com/\_\_jeff_________/status/2136572527702847776](https://x.com/__jeff_________/status/2136572527702847776)**
 
 ## Overview
 
