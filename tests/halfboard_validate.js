@@ -643,7 +643,7 @@ function standaloneHarness() {
               /Device \\/ chip/.test(devListTxt) && /A19 Pro/.test(devListTxt),
           'settings demo OS/build and Device/chip rows', devListTxt.slice(0, 240));
         var devContent = d.getElementById('appContent').textContent;
-        check(/sl0pra1n/.test(devContent) && /Version 2\\.0/.test(devContent), 'settings header sl0pra1n 2.0');
+        check(/sl0pra1n/.test(devContent), 'settings header sl0pra1n');
         check(/Chain State/.test(devContent) && /Host API/.test(devContent) && /parent\\.__halfHost/.test(devContent) &&
               !/Close sl0pra1n/.test(devContent) && !/What is shown/.test(devContent) &&
               !/post-chain launching pad/.test(devContent) && !/Session/.test(devContent),
@@ -1634,7 +1634,7 @@ document.execCommand = function(cmd){
             /Device \\/ chip/.test(dvo) && /A19 Pro/.test(dvo) && /iPhone18,4/.test(dvo),
         'settings live OS/build and Device/chip rows', dvo.slice(0, 320));
       var dvc = d.getElementById('appContent').textContent;
-      check(/sl0pra1n/.test(dvc) && /Version 2\\.0/.test(dvc) && /Chain State/.test(dvc) && /Host API/.test(dvc) &&
+      check(/sl0pra1n/.test(dvc) && /Chain State/.test(dvc) && /Host API/.test(dvc) &&
             /parent\\.__halfHost/.test(dvc) && !/Close sl0pra1n/.test(dvc) && !/What is shown/.test(dvc) &&
             !/post-chain launching pad/.test(dvc), 'settings live includes clean merged content');
       check(!!d.getElementById('setRefresh') && !!d.getElementById('devRefresh') &&

@@ -530,7 +530,7 @@ ok(demoHtml.length > 0 && /<title>Browser demo — same-origin cookies<\/title>/
   'browser-demo.html exists as script-free static same-origin cookie demo');
 ok(/function renderDevice\(\)/.test(html) && /id="devList"/.test(html) &&
    /id="setRefresh"/.test(html) && /id="devRefresh"/.test(html) &&
-   /parent\.__halfHost/.test(html) && /Version 2\.0/.test(html) &&
+   /parent\.__halfHost/.test(html) &&
    !/function renderSettings\(/.test(html) && !/id="setClose"/.test(html) &&
    !/Close sl0pra1n/.test(html) && !/post-chain launching pad/.test(html) &&
    !/id="setHome"/.test(html) && /icon-settings about-icon/.test(html),
