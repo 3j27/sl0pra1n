@@ -1714,24 +1714,28 @@ def test_recovery_guards_and_dry_run(tmp):
     ok(rcl == C.EXIT_LISTENER_DOWN and bkl.opened == [],
        "recover: missing listener fails fast with exit 2")
 
-    # boot gate stop (no lock, gate returns stop) -> exit 6
+    # full-chain-first: no probeD gate runs before the pass; a fake gate_fn
+    # is never called and the pass itself is attempted.
     cfgg = _rec_cfg(os.path.join(tmp, "gate"), boot="BOOT-B", lock=False)
     clockg = _Clock()
     bkg = _RecBk("BOOT-B")
+    gate_calls_g = []
 
     async def gate_stop():
+        gate_calls_g.append(1)
         return {"verdict": "BAD-DRAW", "stop": True, "reason": "",
                 "boot": "BOOT-B"}
     runner_g = _new_runner(
-        cfgg, FakeSink(), _rec_opts(),
+        cfgg, FakeSink(), _rec_opts(max_passes=1),
         deps={"now_fn": clockg.now, "sleep_fn": clockg.sleep, "bk": bkg,
               "gate_fn": gate_stop,
               "health_fn": lambda b: {"ok": True}})
     rcg = asyncio.run(runner_g.run())
-    ok(rcg == C.EXIT_BOOT_GATE_STOP and bkg.opened == [],
-       "recover: boot gate stop exits 6 without opening a pass")
+    ok(gate_calls_g == [] and bkg.opened and
+       "full-chain-first" in "\n".join(runner_g.events),
+       "recover: full-chain-first never runs the probeD boot gate")
 
-    # matching GOOD BootLock no longer skips the empirical probe path
+    # matching GOOD BootLock: gate_fn is not called either; full chain runs.
     cfgk = _rec_cfg(os.path.join(tmp, "lockfirst"), boot="BOOT-A")
     clockk = _Clock()
     bkk = _RecBk("BOOT-A")
@@ -1741,36 +1745,26 @@ def test_recovery_guards_and_dry_run(tmp):
         gate_calls.append(1)
         return {"verdict": "GOOD", "boot": "BOOT-A", "locked": True}
     runnerk = _new_runner(
-        cfgk, FakeSink(), _rec_opts(skip_boot_gate=False),
+        cfgk, FakeSink(), _rec_opts(max_passes=1),
         deps={"now_fn": clockk.now, "sleep_fn": clockk.sleep, "bk": bkk,
               "gate_fn": gate_should_not_run,
               "health_fn": lambda b: {"ok": True}})
-    # one pass that immediately fails no-pool (bounded)
     asyncio.run(runnerk.run())
-    ok(gate_calls == [1],
-       "recover: matching GOOD BootLock no longer skips empirical probeD")
+    ok(gate_calls == [] and bkk.opened,
+       "recover: matching GOOD BootLock still runs the full chain directly")
 
-    # --no-probe (skip_boot_gate) skips the gate probes with an explicit warning
+    # --no-probe is accepted for compatibility and never changes full-chain
+    # behavior (the gate is gone; probeD is only the diagnostic).
     cfgnp = _rec_cfg(os.path.join(tmp, "noprobe"), boot="BOOT-A")
     clocknp = _Clock()
     bknp = _RecBk("BOOT-A")
-    gate_np_calls = []
-
-    async def gate_np_should_not_run():
-        gate_np_calls.append(1)
-        return {"verdict": "GOOD", "boot": "BOOT-A", "locked": True}
-
     runner_np = _new_runner(
-        cfgnp, FakeSink(), _rec_opts(skip_boot_gate=True),
+        cfgnp, FakeSink(), _rec_opts(max_passes=1, skip_boot_gate=True),
         deps={"now_fn": clocknp.now, "sleep_fn": clocknp.sleep, "bk": bknp,
-              "gate_fn": gate_np_should_not_run,
               "health_fn": lambda b: {"ok": True}})
     ev_np = asyncio.run(runner_np._boot_gate(None))
-    blob_np = "\n".join(runner_np.events)
-    ok(ev_np is None and gate_np_calls == [] and
-       "BOOT-GATE SKIPPED (--no-probe)" in blob_np and
-       "no probeD" in blob_np,
-       "recover: --no-probe skips boot-gate probeD with explicit warning")
+    ok(ev_np is None and bknp.opened is not None,
+       "recover: --no-probe remains accepted as a no-op")
 
     # dry-run touches no device and writes no state/marker
     cfgd2 = _rec_cfg(os.path.join(tmp, "dry"), boot="BOOT-A")
@@ -2929,336 +2923,97 @@ def _emit_to(cfg, tag, stage, payload):
         fh.write(_beacon_line(tag, stage, payload))
 
 
-def test_recovery_empirical_probe_revalidation(tmp):
-    # 1) matching GOOD lock no longer skips probeD: real run_gate probes,
-    #    confirm-2/settle applies, and the lock is refreshed with new evidence.
-    cfg = _rec_cfg(os.path.join(tmp, "emp_lock"), boot="BOOT-A")
+def test_full_chain_first_reboot_after_misses(tmp):
+    # 1) N consecutive draw-shaped full-chain misses reboot the iPhone; no
+    #    probeD is run in recovery at all.
+    cfg = _rec_cfg(os.path.join(tmp, "fc_bad"), boot="BOOT-A")
     clock = _Clock()
     bk = _RecBk("BOOT-A")
-    probe_fn = _seq_probe([("GOOD", "0x111"), ("GOOD", "0x222")])
-    sleeps = []
+    probe_calls = []
 
-    async def sleep_fn(dt):
-        sleeps.append(dt)
-        clock.t += float(dt)
-    runner = C.RecoveryRunner(
-        cfg, FakeSink(), _rec_opts(
-            max_passes=1, confirm_probes=2, settle=7.5, no_pool_s=1.0),
-        deps={"now_fn": clock.now, "sleep_fn": sleep_fn, "bk": bk,
-              "probe_fn": probe_fn,
-              "health_fn": lambda b: {"ok": True}})
-    rc = asyncio.run(runner.run())
-    lock = R.BootLock(R.lock_path(cfg)).read()
-    blob = "\n".join(runner.events)
-    ok(len(probe_fn.calls) == 2 and
-       [c["boot"] for c in probe_fn.calls] == ["BOOT-A", "BOOT-A"],
-       "recover empirical probe: lock-first no longer skips probeD")
-    ok(7.5 in sleeps, "recover empirical probe: confirm-2 uses the settle gap")
-    ok(lock.get("mode") == "good" and lock.get("draw") == "0x222" and
-       lock.get("evidence") == ["pf1000a", "pf1001a"],
-       "recover empirical probe: confirmed GOOD refreshes GOOD lock/evidence")
-    ok(runner.boot_gate_probe and
-       runner.boot_gate_probe.get("D") == "0x222" and
-       runner.boot_gate_probe.get("confirms") == ["0x111", "0x222"] and
-       "PROBE-EVIDENCE phase=boot-gate" in blob and
-       "lock-first trust removed" in blob,
-       "recover empirical probe: probeD evidence is logged/visible")
-    ok(rc == C.EXIT_RETRIES_EXHAUSTED and runner.pass_records and
-       runner.pass_records[-1].get("probeD") == "0x222",
-       "recover empirical probe: pass record carries boot probeD evidence")
-
-    # 2) UNKNOWN reprobes the same boot and never reboots.
-    cfg2 = _rec_cfg(os.path.join(tmp, "emp_unknown"), boot="BOOT-A")
-    clock2 = _Clock()
-    bk2 = _RecBk("BOOT-A")
-    probe2 = _seq_probe([("UNKNOWN", ""), ("GOOD", "0x555")])
+    def probe_fn(*a, **k):
+        probe_calls.append(1)
+        raise AssertionError("recovery must not run probeD")
     rerolls = []
 
-    async def reroll_fn(*a, **k):
-        rerolls.append(1)
-        return {"ok": True, "old": "BOOT-A", "new": "BOOT-B",
-                "reason": ""}
-    runner2 = C.RecoveryRunner(
-        cfg2, FakeSink(), _rec_opts(
-            max_passes=1, confirm_probes=1, settle=0, no_pool_s=1.0,
-            reroll=True, max_probes=3),
-        deps={"now_fn": clock2.now, "sleep_fn": clock2.sleep, "bk": bk2,
-              "probe_fn": probe2, "reroll_fn": reroll_fn,
+    async def reroll_fn(cfg_, sink_, bk=None, unlock=False):
+        old = bk.boot
+        n = len(rerolls) + 1
+        bk.boot = "BOOT-%d" % n
+        rerolls.append((old, bk.boot))
+        return {"ok": True, "old": old, "new": bk.boot, "reason": ""}
+
+    runner = C.RecoveryRunner(
+        cfg, FakeSink(), _rec_opts(max_passes=1),
+        deps={"now_fn": clock.now, "sleep_fn": clock.sleep, "bk": bk,
+              "probe_fn": probe_fn, "reroll_fn": reroll_fn,
               "health_fn": lambda b: {"ok": True}})
-    rc2 = asyncio.run(runner2.run())
-    ok(len(probe2.calls) == 2 and rerolls == [] and bk2.reboots == 0 and
-       probe2.calls[1]["boot"] == "BOOT-A",
-       "recover empirical probe: UNKNOWN reprobes same boot, no reboot")
-    ok(R.BootLock(R.lock_path(cfg2)).read().get("draw") == "0x555",
-       "recover empirical probe: GOOD after UNKNOWN locks the confirmed draw")
+    asyncio.run(runner._boot_gate(None))
+    rec = {"verdict": "D_ZERO", "D": "0x0", "D_A": "0x111c868a0",
+           "boot": "BOOT-A", "tag": "gh1a"}
+    out1 = asyncio.run(runner._note_full_chain_outcome(None, rec))
+    out2 = asyncio.run(runner._note_full_chain_outcome(None, rec))
+    ok(out1 is None and out2 is None and rerolls == [] and
+       runner.consecutive_boot_misses == 2,
+       "full-chain-first: first two misses do not reboot")
+    out3 = asyncio.run(runner._note_full_chain_outcome(None, rec))
+    ok(out3 == "continue" and rerolls == [("BOOT-A", "BOOT-1")] and
+       bk.boot == "BOOT-1" and runner.boot_reboots == 1 and
+       probe_calls == [],
+       "full-chain-first: third miss reboots iPhone with no probeD")
+    lk = R.BootLock(R.lock_path(cfg)).read()
+    ok(lk.get("mode") == "degraded" and
+       "3 consecutive full-chain draw misses" in (lk.get("reason") or ""),
+       "full-chain-first: miss reboot degrades matching GOOD lock")
 
-    # 3) BAD-DRAW under a matching GOOD lock is lock-conflict/unstable; no
-    #    reboot is issued and the lock is invalidated to degraded.
-    cfg3 = _rec_cfg(os.path.join(tmp, "emp_badlock"), boot="BOOT-A")
-    R.BootLock(R.lock_path(cfg3)).write("BOOT-A", draw="0xaaa",
-                                        evidence=["pf0a"])
-    clock3 = _Clock()
-    bk3 = _RecBk("BOOT-A")
-    probe3 = _seq_probe([("BAD-DRAW", "0x0"), ("BAD-DRAW", "0x0")])
-    sink3 = FakeSink()
-    runner3 = C.RecoveryRunner(
-        cfg3, sink3, _rec_opts(
-            max_passes=1, confirm_probes=1, settle=0, reroll=False,
-            max_probes=2),
-        deps={"now_fn": clock3.now, "sleep_fn": clock3.sleep, "bk": bk3,
-              "probe_fn": probe3, "health_fn": lambda b: {"ok": True}})
-    rc3 = asyncio.run(runner3.run())
-    lk3 = R.BootLock(R.lock_path(cfg3)).read()
-    ok(rc3 == C.EXIT_BOOT_GATE_STOP and bk3.reboots == 0 and
-       bk3.opened == [],
-       "recover empirical probe: BAD-DRAW under lock stops without reboot")
-    ok(lk3.get("mode") == "degraded" and lk3.get("draw") == "0x0" and
-       any("LOCK-CONFLICT" in t for _k, t in sink3.lines) and
-       any("LOCK-INVALIDATED" in t for _k, t in sink3.lines),
-       "recover empirical probe: BAD-DRAW under lock conflict/degraded")
+    # 2) default reboot budget is unbounded (overnight can keep going).
+    cfg2 = _rec_cfg(os.path.join(tmp, "fc_unbounded"), boot="BOOT-A",
+                    lock=False)
+    clock2 = _Clock()
+    bk2 = _RecBk("BOOT-A")
+    rerolls2 = []
 
-    # 4) in-chain D=0x0 is a landing miss, not a boot measurement: no probeD
-    #    revalidation cycle, GOOD lock retained, retry with a fresh tag.
-    cfg4 = _rec_cfg(os.path.join(tmp, "emp_dzero_ok"), boot="BOOT-A")
+    async def reroll_fn2(cfg_, sink_, bk=None, unlock=False):
+        old = bk.boot
+        n = len(rerolls2) + 1
+        bk2.boot = "BOOT-%d" % n
+        rerolls2.append((old, bk2.boot))
+        return {"ok": True, "old": old, "new": bk2.boot, "reason": ""}
+
+    runner2 = C.RecoveryRunner(
+        cfg2, FakeSink(), _rec_opts(max_passes=1),
+        deps={"now_fn": clock2.now, "sleep_fn": clock2.sleep, "bk": bk2,
+              "reroll_fn": reroll_fn2,
+              "health_fn": lambda b: {"ok": True}})
+    asyncio.run(runner2._boot_gate(None))
+    for _cycle in range(15):
+        for _i in range(3):
+            out = asyncio.run(runner2._note_full_chain_outcome(None, rec))
+        if out != "continue":
+            break
+    ok(out == "continue" and len(rerolls2) == 15 and
+       runner2.boot_reboots == 15,
+       "full-chain-first: default reboot budget is unbounded (>12 boots)")
+
+    # 3) a normal landing resets the miss streak and writes the GOOD lock.
+    cfg4 = _rec_cfg(os.path.join(tmp, "fc_normal"), boot="BOOT-A",
+                    lock=False)
     clock4 = _Clock()
     bk4 = _RecBk("BOOT-A")
-    probe4 = _seq_probe([("GOOD", "0x111"), ("GOOD", "0x222")])
-    emit4 = _emit_fn(cfg4, "gh1001a")
-    clock4.script = [
-        (1001.0, lambda: emit4("pool", {"b": 1})),
-        (1002.0, lambda: emit4("D", {"D": "0x0"})),
-    ]
     runner4 = C.RecoveryRunner(
-        cfg4, FakeSink(), _rec_opts(
-            max_passes=1, confirm_probes=1, settle=0, poll_s=1.0),
+        cfg4, FakeSink(), _rec_opts(max_passes=1),
         deps={"now_fn": clock4.now, "sleep_fn": clock4.sleep, "bk": bk4,
-              "probe_fn": probe4, "health_fn": lambda b: {"ok": True}})
-    rc4 = asyncio.run(runner4.run())
-    rec4 = runner4.pass_records[-1]
-    blob4 = "\n".join(runner4.events)
-    ok(len(probe4.calls) == 1 and
-       [c["boot"] for c in probe4.calls] == ["BOOT-A"] and
-       rec4["verdict"] == "D_ZERO" and
-       rec4.get("boot_revalidated_good") is None and
-       rec4.get("revalidation") is None and
-       rec4.get("probeD") == "0x111",
-       "recover revalidate: D_ZERO landing miss skips probeD revalidation")
-    ok("no probeD revalidation" in blob4,
-       "recover revalidate: landing miss logs GOOD lock retained")
-    ok(R.BootLock(R.lock_path(cfg4)).read().get("draw") == "0x111",
-       "recover revalidate: landing miss keeps the original GOOD lock")
-
-    # 5) stage/uc1 + stage/pe bad boot class (bucket and no-class) triggers
-    #    same-boot revalidation; child-tag stage beacons are parsed/tracked.
-    for name, uc1x, pex, expect_cls in (
-            ("bucket", "0x1234", "0x0", "bad(bucket)"),
-            ("noclass", "0x0", "0x0", "bad(no-class)")):
-        cfgs = _rec_cfg(os.path.join(tmp, "emp_stage_" + name),
-                        boot="BOOT-A")
-        clocks = _Clock()
-        bks = _RecBk("BOOT-A")
-        emit_child = lambda st, pl, c=cfgs: _emit_to(
-            c, "gh1000ab0", st, pl)
-        calls = []
-
-        async def reval_stage(*a, **k):
-            calls.append(1)
-            return _ok_gate_result(tag="pf-stage", d="0x777",
-                                   boot="BOOT-A")
-        clocks.script = [
-            (1001.0, lambda: _emit_to(cfgs, "gh1000a", "pool", {"b": 1})),
-            (1002.0, lambda: _emit_to(cfgs, "gh1000a", "D",
-                                      {"D": "0x123"})),
-            (1003.0, lambda: emit_child(
-                "stage/uc1", {"st": "uc1", "n": 1,
-                              "dump": {"clientX": uc1x}})),
-            (1004.0, lambda: emit_child(
-                "stage/pe", {"st": "pe", "n": 1,
-                             "dump": {"clientX": pex}})),
-        ]
-        runner_s = _new_runner(
-            cfgs, FakeSink(), _rec_opts(max_passes=1, poll_s=1.0),
-            deps={"now_fn": clocks.now, "sleep_fn": clocks.sleep,
-                  "bk": bks, "revalidate_fn": reval_stage,
-                  "health_fn": lambda b: {"ok": True}})
-        asyncio.run(runner_s.run())
-        recs = runner_s.pass_records[-1]
-        ok(recs["verdict"] == "STAGE_BAD" and len(calls) == 1 and
-           recs.get("stage_probe", {}).get("class") == expect_cls and
-           recs.get("revalidation", {}).get("verdict") == "GOOD",
-           "recover revalidate: stage/uc1+pe %s triggers probeD revalidation"
-           % expect_cls)
-
-    # 5b) gate failure/veto (even after a fired trigger) triggers same-boot
-    #     probeD revalidation; nonzero probeD keeps retrying.
-    for name, stage, payload, expect_verdict in (
-            ("install_false", "pl/install", {"ret": False}, "GATE_FAIL"),
-            ("veto", "veto", {"why": "bad"}, "GATE_FAIL")):
-        cfgg = _rec_cfg(os.path.join(tmp, "emp_gate_" + name),
-                        boot="BOOT-A")
-        clockg = _Clock()
-        bkg = _RecBk("BOOT-A")
-        reval_g = []
-
-        async def reval_gate(*a, **k):
-            reval_g.append(1)
-            return _ok_gate_result(tag="pf-gate-fail", d="0x999",
-                                   boot="BOOT-A")
-        emitg = _emit_fn(cfgg, "gh1000a")
-        clockg.script = [
-            (1001.0, lambda: emitg("pool", {"b": 1})),
-            (1002.0, lambda: emitg("aftrigger", {"fired": True})),
-            (1003.0, lambda: emitg(stage, payload)),
-        ]
-        runnerg = _new_runner(
-            cfgg, FakeSink(), _rec_opts(max_passes=1, poll_s=1.0),
-            deps={"now_fn": clockg.now, "sleep_fn": clockg.sleep,
-                  "bk": bkg, "revalidate_fn": reval_gate,
-                  "health_fn": lambda b: {"ok": True}})
-        asyncio.run(runnerg.run())
-        recg = runnerg.pass_records[-1]
-        ok(recg["verdict"] == expect_verdict and len(reval_g) == 1 and
-           recg.get("revalidation", {}).get("verdict") == "GOOD" and
-           recg.get("boot_revalidated_good") is True,
-           "recover revalidate: gate failure/veto (%s) triggers same-boot "
-           "probeD revalidation" % name)
-
-    # 6) probeD nonzero after D_ZERO keeps retrying into the next pass.
-    cfg6 = _rec_cfg(os.path.join(tmp, "emp_retry"), boot="BOOT-A")
-    clock6 = _Clock()
-    bk6 = _RecBk("BOOT-A")
-    emit6a = _emit_fn(cfg6, "gh1000a")
-    emit6b = _emit_fn(cfg6, "gh1001a")
-    reval_calls6 = []
-
-    async def reval_good6(*a, **k):
-        reval_calls6.append(1)
-        return _ok_gate_result(tag="pf-retry", d="0x888", boot="BOOT-A")
-    clock6.script = [
-        (1001.0, lambda: emit6a("pool", {"b": 1})),
-        (1002.0, lambda: emit6a("D", {"D": "0x0"})),
-        (1004.0, lambda: emit6b("pool", {"b": 1})),
-        (1005.0, lambda: emit6b("D", {"D": "0x456"})),
-        (1006.0, lambda: (emit6b("aftrigger", {"fired": True}),
-                          emit6b("pl/install", {"ret": True}),
-                          emit6b("pl/selftest", {"ok": True}),
-                          emit6b("pl/phasec", {"ok": True}))),
-        (1007.0, lambda: (emit6b("pl/restored", {"ph": "restored"}),
-                          emit6b("nc/done", {"ok": True}),
-                          emit6b("defuse", {"ds": "0x1", "rt": "c",
-                                           "cleared": 4, "rbf": 0,
-                                           "r28after": "0x0",
-                                           "mapafter": "0x0",
-                                           "census": None}),
-                          emit6b("budget", {"pops": 1}),
-                          emit6b("sum", {"ok": True}))),
-    ]
-    runner6 = _new_runner(
-        cfg6, FakeSink(), _rec_opts(max_passes=2, poll_s=1.0, seed=1000,
-                                    backoff_s=0.0),
-        deps={"now_fn": clock6.now, "sleep_fn": clock6.sleep, "bk": bk6,
-              "revalidate_fn": reval_good6,
               "health_fn": lambda b: {"ok": True}})
-    rc6 = asyncio.run(runner6.run())
-    ok(rc6 == 0 and [r["verdict"] for r in runner6.pass_records] ==
-       ["D_ZERO", "HOLD_OK"] and reval_calls6 == [] and
-       runner6.pass_records[0].get("boot_revalidated_good") is None,
-       "recover revalidate: landing miss retries next pass without probeD")
-
-    # 7) independent probeD 0x0 on a revalidated non-landing failure marks the
-    #    boot empirically degraded/bad, invalidates the GOOD lock and stops
-    #    without any reboot (landing misses themselves never revalidate).
-    cfg7 = _rec_cfg(os.path.join(tmp, "emp_degraded"), boot="BOOT-A")
-    clock7 = _Clock()
-    bk7 = _RecBk("BOOT-A")
-    probe7 = _seq_probe([("GOOD", "0x111"), ("BAD-DRAW", "0x0"),
-                         ("BAD-DRAW", "0x0")])
-    emit7 = _emit_fn(cfg7, "gh1001a")
-    clock7.script = [
-        (1001.0, lambda: emit7("pool", {"b": 1})),
-        (1002.0, lambda: emit7("aftrigger", {"fired": True})),
-        (1003.0, lambda: emit7("pl/install", {"ret": False})),
-    ]
-    runner7 = C.RecoveryRunner(
-        cfg7, FakeSink(), _rec_opts(
-            max_passes=1, confirm_probes=1, settle=0, poll_s=1.0,
-            reroll=False),
-        deps={"now_fn": clock7.now, "sleep_fn": clock7.sleep, "bk": bk7,
-              "probe_fn": probe7, "health_fn": lambda b: {"ok": True}})
-    rc7 = asyncio.run(runner7.run())
-    rec7 = runner7.pass_records[-1]
-    lock7 = R.BootLock(R.lock_path(cfg7)).read()
-    state7 = json.load(open(os.path.join(
-        cfg7.state, C.RECOVERY_STATE_NAME), encoding="utf-8"))
-    blob7 = "\n".join(runner7.events)
-    ok(rc7 == C.EXIT_BOOT_GATE_STOP and bk7.reboots == 0 and
-       rec7["verdict"] == "BOOT_DEGRADED" and
-       rec7.get("boot_degraded") is True and
-       rec7.get("probeD") == "0x0" and
-       rec7.get("revalidation", {}).get("verdict") == "BAD-DRAW",
-       "recover revalidate: probeD 0x0 marks boot degraded/bad, no reboot")
-    ok(lock7.get("mode") == "degraded" and lock7.get("draw") == "0x0" and
-       state7.get("verdict") == "BOOT_DEGRADED" and
-       state7.get("probeD") == "0x0" and
-       "PROBE-REVALIDATE BAD-DRAW" in blob7 and
-       "BOOT_DEGRADED" in blob7,
-       "recover revalidate: degraded lock/state/probeD clearly recorded")
-
-    # 8) valid hold marker / held page: no probe and no reload ever.
-    cfg8 = _rec_cfg(os.path.join(tmp, "emp_held"), boot="BOOT-A")
-    C.hold_write_marker(cfg8.data, {"ok": True, "tag": "held1a",
-                                    "at": "2026-12-23T00:00:00Z"})
-    clock8 = _Clock()
-    bk8 = _RecBk("BOOT-A")
-    gate_calls8, reval_calls8 = [], []
-
-    async def gate8(*a, **k):
-        gate_calls8.append(1)
-        return _ok_gate_result()
-
-    async def reval8(*a, **k):
-        reval_calls8.append(1)
-        return _ok_gate_result()
-    runner8 = C.RecoveryRunner(
-        cfg8, FakeSink(), _rec_opts(skip_health=True),
-        deps={"now_fn": clock8.now, "sleep_fn": clock8.sleep, "bk": bk8,
-              "gate_fn": gate8, "revalidate_fn": reval8,
-              "health_fn": lambda b: {"ok": True}})
-    rc8 = asyncio.run(runner8.run())
-    ok(rc8 == C.EXIT_ERROR and gate_calls8 == [] and reval_calls8 == [] and
-       bk8.opened == [] and bk8.fq == [] and
-       C.hold_read_marker(cfg8.data) is not None,
-       "recover held marker: no probeD/gate/open/reload while held")
-
-    # marker appearing mid-pass also blocks revalidation (and the next pass).
-    cfg9 = _rec_cfg(os.path.join(tmp, "emp_held_mid"), boot="BOOT-A")
-    clock9 = _Clock(time.time())
-    bk9 = _RecBk("BOOT-A")
-    reval_calls9 = []
-
-    async def reval9(*a, **k):
-        reval_calls9.append(1)
-        return _ok_gate_result()
-    t9 = clock9.t
-    emit9 = _emit_fn(cfg9, "gh1000a")
-
-    def mark_held():
-        C.hold_write_marker(cfg9.data, {"ok": True, "tag": "gh1000a",
-                                        "at": "2026-12-23T00:00:00Z"})
-        emit9("pl/install", {"ret": False})
-    clock9.script = [(t9 + 1.0, mark_held)]
-    runner9 = _new_runner(
-        cfg9, FakeSink(), _rec_opts(
-            max_passes=2, poll_s=1.0, active_window_s=1800.0),
-        deps={"now_fn": clock9.now, "sleep_fn": clock9.sleep, "bk": bk9,
-              "revalidate_fn": reval9,
-              "health_fn": lambda b: {"ok": True}})
-    rc9 = asyncio.run(runner9.run())
-    blob9 = "\n".join(runner9.events)
-    ok(rc9 == C.EXIT_ERROR and reval_calls9 == [] and
-       len(bk9.opened) == 1 and bk9.fq == [] and
-       "PROBE-REVALIDATE skipped" in blob9,
-       "recover held marker: mid-pass marker blocks probeD revalidation")
+    asyncio.run(runner4._boot_gate(None))
+    asyncio.run(runner4._note_full_chain_outcome(None, rec))
+    asyncio.run(runner4._note_full_chain_outcome(None, rec))
+    normal = {"verdict": "RELOAD", "D": "0x111d00000",
+              "D_A": "0x111c868a0", "boot": "BOOT-A", "tag": "gh2a"}
+    asyncio.run(runner4._note_full_chain_outcome(None, normal))
+    lk4 = R.BootLock(R.lock_path(cfg4)).read()
+    ok(runner4.consecutive_boot_misses == 0 and
+       lk4.get("mode") == "good" and lk4.get("draw") == "0x111d00000",
+       "full-chain-first: normal landing resets streak and locks boot")
 
 
 def test_geometry_reroll_rule(tmp):
@@ -3324,30 +3079,15 @@ def test_geometry_reroll_rule(tmp):
        "geometry-reroll: GOOD lock retained and no reroll with normal landing")
 
 
-def test_boot_gate_lock_conflict_auto_reroll(tmp):
-    cfg = _rec_cfg(os.path.join(tmp, "gate_auto"), boot="BOOT-A")
-    R.BootLock(R.lock_path(cfg)).write("BOOT-A", draw="0x111",
-                                       evidence=["pf0a"])
+def test_boot_gate_full_chain_first(tmp):
+    cfg = _rec_cfg(os.path.join(tmp, "gate_fc"), boot="BOOT-A")
     clock = _Clock()
     bk = _RecBk("BOOT-A")
     calls = []
 
     async def gate_fn():
         calls.append(1)
-        if len(calls) == 1:
-            R.BootLock(R.lock_path(cfg)).invalidate(
-                session="BOOT-A", draw="0x0", evidence=["pf0a", "pf1a"],
-                reason="re-observed BAD-DRAW")
-            return {"verdict": "BAD-DRAW", "stop": True,
-                    "lock_conflict": True, "lock_invalidated": True,
-                    "confirm_bad": 2, "boot": "BOOT-A", "rerolls": 0,
-                    "history": []}
-        bk.boot = "BOOT-B"
-        R.BootLock(R.lock_path(cfg)).write("BOOT-B", draw="0x222",
-                                           evidence=["pf1b", "pf2b"])
-        return {"verdict": "GOOD", "stop": False, "boot": "BOOT-B",
-                "confirms": ["0x222", "0x222"], "rerolls": 1,
-                "history": [], "attach_base": ""}
+        return {"verdict": "GOOD", "boot": "BOOT-A", "locked": True}
 
     runner = C.RecoveryRunner(
         cfg, FakeSink(), _rec_opts(max_passes=1, poll_s=1.0),
@@ -3356,12 +3096,9 @@ def test_boot_gate_lock_conflict_auto_reroll(tmp):
               "health_fn": lambda b: {"ok": True}})
     res = asyncio.run(runner._boot_gate(None))
     blob = "\n".join(runner.events)
-    lk = R.BootLock(R.lock_path(cfg)).read()
-    ok(res is None and calls == [1, 1] and
-       lk.get("mode") == "good" and lk.get("session") == "BOOT-B" and
-       "re-entering boot gate" in blob,
-       "boot-gate: BAD-DRAW lock conflict degrades lock, re-enters gate "
-       "once and locks the rerolled GOOD boot")
+    ok(res is None and calls == [] and runner.locked_boot == "BOOT-A" and
+       "full-chain-first (no probeD gate)" in blob,
+       "boot-gate: full-chain-first pins boot, never runs probeD gate")
 
 
 # ----------------------------------------------------- server telemetry
@@ -3996,8 +3733,8 @@ def test_gate_confirm_bad(tmp):
        "confirm-bad: revalidation BAD,GOOD keeps GOOD lock and refreshes draw")
 
 
-def test_recover_boot_degraded_reentry(tmp):
-    cfg = _rec_cfg(os.path.join(tmp, "rec_deg_reentry"), boot="BOOT-A")
+def test_recover_full_chain_reboot_after_misses(tmp):
+    cfg = _rec_cfg(os.path.join(tmp, "rec_fc_diag"), boot="BOOT-A")
     clock = _Clock()
     bk = _RecBk("BOOT-A")
     sink = FakeSink()
@@ -4007,38 +3744,34 @@ def test_recover_boot_degraded_reentry(tmp):
         old = bk.boot
         bk.boot = "BOOT-B"
         rerolls.append((old, bk.boot))
-        sink_.emit("BOOT", "REROLL iPhone only udid=%s old-boot=%s cmd=%s"
-                   % (cfg_.udid, old, " ".join(R.reboot_plan(cfg_))), 0)
         return {"ok": True, "old": old, "new": bk.boot, "reason": ""}
 
-    probe = _seq_probe([("GOOD", "0x111"),
-                        ("BAD-DRAW", "0x0"), ("BAD-DRAW", "0x0"),
-                        ("BAD-DRAW", "0x0"), ("BAD-DRAW", "0x0"),
-                        ("GOOD", "0x222")])
-    emit = _emit_fn(cfg, "gh1001a")
+    emit = _emit_fn(cfg, "gh1000a")
+    emit1 = _emit_fn(cfg, "gh1001a")
+    emit2 = _emit_fn(cfg, "gh1002a")
     clock.script = [
         (1001.0, lambda: emit("pool", {"b": 1})),
-        (1002.0, lambda: emit("aftrigger", {"fired": True})),
-        (1003.0, lambda: emit("pl/install", {"ret": False})),
+        (1002.0, lambda: emit("D", {"D": "0x0"})),
+        (1003.0, lambda: emit1("pool", {"b": 1})),
+        (1004.0, lambda: emit1("D", {"D": "0x0"})),
+        (1005.0, lambda: emit2("pool", {"b": 1})),
+        (1006.0, lambda: emit2("D", {"D": "0x0"})),
     ]
     runner = C.RecoveryRunner(
-        cfg, sink, _rec_opts(
-            max_passes=1, confirm_probes=1, settle=0, poll_s=1.0),
+        cfg, sink, _rec_opts(max_passes=3, poll_s=1.0, no_pool_s=1.0),
         deps={"now_fn": clock.now, "sleep_fn": clock.sleep, "bk": bk,
-              "probe_fn": probe, "reroll_fn": reroll_fn,
+              "reroll_fn": reroll_fn,
               "health_fn": lambda b: {"ok": True}})
-    asyncio.run(runner.run())
-    rec = runner.pass_records[-1]
+    rc = asyncio.run(runner.run())
+    verdicts = [r["verdict"] for r in runner.pass_records]
     blob = "\n".join(runner.events + [t for _k, t in sink.lines])
-    lk = R.BootLock(R.lock_path(cfg)).read()
-    ok(rec["verdict"] == "BOOT_DEGRADED" and len(rerolls) == 1 and
-       rerolls[0] == ("BOOT-A", "BOOT-B") and
-       "re-entering boot gate" in blob,
-       "boot-degraded: confirmed two-BAD degrade re-enters boot gate and "
-       "rerolls iPhone only")
-    ok(lk.get("mode") == "good" and lk.get("session") == "BOOT-B" and
-       lk.get("draw") == "0x222",
-       "boot-degraded: re-entry locks the new GOOD boot after reroll")
+    ok(verdicts[:3] == ["D_ZERO", "D_ZERO", "D_ZERO"] and
+       len(rerolls) == 1 and rerolls[0] == ("BOOT-A", "BOOT-B") and
+       bk.boot == "BOOT-B",
+       "full-chain reboot: 3 D_ZERO passes -> reboot iPhone, no probeD")
+    ok("BOOT-REROLL" in blob and runner.boot_reboots == 1 and
+       "PROBE-EVIDENCE" not in blob,
+       "full-chain reboot: reboot logged, no probe evidence")
 
 
 def test_gate_unbounded_reroll(tmp):
@@ -4221,8 +3954,8 @@ def test_recover_reroll_defaults(tmp):
         C.RecoveryRunner = orig_runner
 
 
-def test_recover_bad_draw_auto_reroll(tmp):
-    cfg = _rec_cfg(os.path.join(tmp, "rec_reroll"), boot="BOOT-0",
+def test_recover_reboot_explicit_bound(tmp):
+    cfg = _rec_cfg(os.path.join(tmp, "rec_budget"), boot="BOOT-0",
                    lock=False)
     clock = _Clock()
     bk = _RecBk("BOOT-0")
@@ -4234,72 +3967,32 @@ def test_recover_bad_draw_auto_reroll(tmp):
         n = len(reroll_calls) + 1
         bk.boot = "BOOT-%d" % n
         reroll_calls.append((old, bk.boot))
-        sink_.emit("BOOT", "REROLL iPhone only udid=%s old-boot=%s cmd=%s"
-                   % (cfg_.udid, old, " ".join(R.reboot_plan(cfg_))), 0)
         return {"ok": True, "old": old, "new": bk.boot, "reason": ""}
 
-    probe = _seq_probe([("BAD-DRAW", "0x0")] * 14 +
-                       [("GOOD", "0x111"), ("GOOD", "0x222")])
-    opts = _rec_opts(max_passes=1, confirm_probes=2, settle=0, max_probes=2,
-                     no_pool_s=1.0, seed=1000)
-    # No explicit reroll attr: recover boot gate defaults to auto reroll.
+    opts = _rec_opts(max_passes=1, no_pool_s=1.0, seed=1000,
+                     reroll=True, reroll_max=2)
     runner = C.RecoveryRunner(
         cfg, sink, opts,
         deps={"now_fn": clock.now, "sleep_fn": clock.sleep, "bk": bk,
-              "probe_fn": probe, "reroll_fn": reroll_fn,
+              "reroll_fn": reroll_fn,
               "health_fn": lambda b: {"ok": True}})
-    asyncio.run(runner.run())
-    ev = runner.boot_gate_probe or {}
+    asyncio.run(runner._boot_gate(None))
+    rec = {"verdict": "D_ZERO", "D": "0x0", "D_A": "0x111c868a0",
+           "boot": "BOOT-0", "tag": "gh1a"}
+    for _cycle in range(2):
+        for _i in range(3):
+            out = asyncio.run(runner._note_full_chain_outcome(None, rec))
+        ok(out == "continue", "explicit reroll-max: miss threshold reboots")
+    out_stop = None
+    for _i in range(3):
+        out_stop = asyncio.run(runner._note_full_chain_outcome(None, rec))
+    ok(len(reroll_calls) == 2 and runner.boot_reboots == 2 and
+       out_stop == C.EXIT_BOOT_GATE_STOP,
+       "explicit reroll-max: positive --reroll-max is an opt-in bound")
     blob = "\n".join(runner.events + [t for _k, t in sink.lines])
-    ok(len(reroll_calls) == 7 and ev.get("rerolls") == 7 and
-       ev.get("unbounded_reroll") is True,
-       "recover auto-reroll: default gate rerolls BAD-DRAW pairs across 7 boots")
-    ok(ev.get("verdict") == "GOOD" and ev.get("D") == "0x222" and
-       ev.get("boot") == "BOOT-7" and
-       ev.get("confirms") == ["0x111", "0x222"] and
-       len(ev.get("history") or []) == 16,
-       "recover auto-reroll: confirmed GOOD/2 locks after >6 boots")
-    lk = R.BootLock(R.lock_path(cfg)).read()
-    ok(lk.get("session") == "BOOT-7" and lk.get("draw") == "0x222",
-       "recover auto-reroll: GOOD lock names new boot + draw")
-    ok("BAD-DRAW detected" in blob and "REROLL iPhone only udid=" in blob and
-       "BOOT new=BOOT-7" in blob and "re-probe" in blob,
-       "recover auto-reroll: logs attest BAD-DRAW -> REROLL -> new boot")
-    state_path = os.path.join(cfg.state, C.RECOVERY_STATE_NAME)
-    st = json.load(open(state_path)) if os.path.exists(state_path) else {}
-    bp = st.get("boot_probe") or {}
-    ok(bp.get("rerolls") == 7 and len(bp.get("history") or []) == 16,
-       "recover auto-reroll: state doc carries rerolls + probe history")
-
-    # Matching GOOD lock + BAD-DRAW in default recover mode still refuses
-    # reboot (real reroll_once guard, no bk_reboot call).
-    cfg2 = _rec_cfg(os.path.join(tmp, "rec_reroll_lock"), boot="BOOT-L")
-    R.BootLock(R.lock_path(cfg2)).write("BOOT-L", draw="0xaaa",
-                                        evidence=["pf0a"])
-    clock2 = _Clock()
-    bk2 = _RecBk("BOOT-L")
-    probe2 = _seq_probe([("BAD-DRAW", "0x0"), ("BAD-DRAW", "0x0")])
-    sink2 = FakeSink()
-    runner2 = C.RecoveryRunner(
-        cfg2, sink2, _rec_opts(max_passes=1, confirm_probes=1, settle=0,
-                               max_probes=2, no_pool_s=1.0, seed=1001,
-                               reroll=False),
-        deps={"now_fn": clock2.now, "sleep_fn": clock2.sleep, "bk": bk2,
-              "probe_fn": probe2, "health_fn": lambda b: {"ok": True}})
-    rc2 = asyncio.run(runner2.run())
-    ev2 = runner2.boot_gate_probe or {}
-    blob2 = "\n".join(runner2.events + [t for _k, t in sink2.lines])
-    ok(rc2 == C.EXIT_BOOT_GATE_STOP and bk2.reboots == 0 and
-       ev2.get("rerolls") == 0 and ev2.get("lock_conflict") is True and
-       R.BootLock(R.lock_path(cfg2)).read().get("mode") == "degraded",
-       "recover auto-reroll: matching GOOD lock BAD-DRAW never reboots")
-    ok("LOCK-CONFLICT" in blob2 and "LOCK-INVALIDATED" in blob2 and
-       "REROLL refused (no reboot)" in blob2 and
-       "REROLL iPhone only udid=" not in blob2,
-       "recover auto-reroll: lock conflict refusal logged, no reboot plan")
-    ok(R.reboot_plan(cfg) == [cfg.pmd, "diagnostics", "restart",
-                              "--udid", cfg.udid],
-       "recover auto-reroll: reboot plan is device diagnostics restart only")
+    ok("reboot budget exhausted" in blob and
+       "PROBE-EVIDENCE" not in blob,
+       "explicit reroll-max: exhaustion stops cleanly, no probe evidence")
 
 
 def test_gate_rebind_after_reroll(tmp):
@@ -4453,7 +4146,7 @@ def test_gate_rebind_after_reroll(tmp):
            "closed" % label)
 
 
-def test_recover_boot_gate_rebind(tmp):
+def test_recover_diagnostic_reboot_rebind(tmp):
     old_host = "web--169-254-14-203.bf.test"
     new_host = "web--169-254-199-54.bf.test"
     old_base = "https://%s:8443" % old_host
@@ -4464,8 +4157,6 @@ def test_recover_boot_gate_rebind(tmp):
     clock = _Clock()
     bk = _RecBk("BOOT-0")
     sink = FakeSink()
-    probe = _seq_probe([("BAD-DRAW", "0x0"), ("BAD-DRAW", "0x0"),
-                        ("GOOD", "0x111")])
     rebinds = []
 
     async def reroll_fn(cfg_, sink_, bk=None, unlock=False):
@@ -4485,36 +4176,33 @@ def test_recover_boot_gate_rebind(tmp):
             "public_host": parsed.get("host")}}
 
     opts = _rec_opts(
-        max_passes=1, confirm_probes=1, settle=0, max_probes=3,
-        no_pool_s=1.0, seed=1100, skip_health=False,
+        max_passes=1, no_pool_s=1.0, seed=1100, skip_health=False,
         attach_base=old_base, attach_derived=True,
         attach_expected_host=old_host, attach_explicit=False)
     runner = C.RecoveryRunner(
         cfg, sink, opts,
         deps={"now_fn": clock.now, "sleep_fn": clock.sleep, "bk": bk,
-              "probe_fn": probe, "reroll_fn": reroll_fn,
+              "reroll_fn": reroll_fn,
               "rebind_fn": rebind_fn, "health_fn": health_fn})
-    asyncio.run(runner.run())
-    ev = runner.boot_gate_probe or {}
+    asyncio.run(runner._boot_gate(None))
+    rec = {"verdict": "D_ZERO", "D": "0x0", "D_A": "0x111c868a0",
+           "boot": "BOOT-0", "tag": "gh1a"}
+    for _i in range(3):
+        out = asyncio.run(runner._note_full_chain_outcome(None, rec))
     blob = "\n".join(runner.events + [t for _k, t in sink.lines])
-    ok(rebinds == [1] and ev.get("verdict") == "GOOD" and
-       ev.get("boot") == "BOOT-1",
-       "recover boot-gate rebind: reroll triggers rebind and gate locks "
-       "new boot")
+    ok(out == "continue" and rebinds == [1] and bk.boot == "BOOT-1",
+       "full-chain reboot rebind: reroll triggers rebind")
     ok(runner.attach_base == new_base and
        runner.attach_expected_host == new_host and
        runner.attach_derived is True and runner.attach_explicit is False and
        opts.attach_base == new_base and opts.attach_expected_host == new_host,
-       "recover boot-gate rebind: runner/opts attach_base + expected_host "
+       "full-chain reboot rebind: runner/opts attach_base + expected_host "
        "updated to new host")
-    ok(runner.pass_records and
-       runner.pass_records[-1]["url"].startswith(new_base + "/r/"),
-       "recover boot-gate rebind: post-gate pass opens URL on new host")
     healthy = {"ok": True, "listener": {
         "tls_mode": "boringfail", "public_host": new_host}}
     ok(runner._derived_listener_error(healthy) == "" and
        "REBIND attach_base %s -> %s" % (old_base, new_base) in blob,
-       "recover boot-gate rebind: derived listener check expects new "
+       "full-chain reboot rebind: derived listener check expects new "
        "public_host")
 
 
@@ -4760,17 +4448,17 @@ def main():
         test_recovery_integrated_lifecycle(tmp)
         test_recovery_live_hold_watchdog(tmp)
         test_recovery_replay_incidents(tmp)
-        test_recovery_empirical_probe_revalidation(tmp)
+        test_full_chain_first_reboot_after_misses(tmp)
         test_geometry_reroll_rule(tmp)
-        test_boot_gate_lock_conflict_auto_reroll(tmp)
+        test_boot_gate_full_chain_first(tmp)
         test_recovery_phase_reload_and_dhigh(tmp)
         test_gate_confirm_bad(tmp)
-        test_recover_boot_degraded_reentry(tmp)
+        test_recover_full_chain_reboot_after_misses(tmp)
         test_gate_unbounded_reroll(tmp)
         test_recover_reroll_defaults(tmp)
-        test_recover_bad_draw_auto_reroll(tmp)
+        test_recover_reboot_explicit_bound(tmp)
         test_gate_rebind_after_reroll(tmp)
-        test_recover_boot_gate_rebind(tmp)
+        test_recover_diagnostic_reboot_rebind(tmp)
         test_integrated_rebind_after_device_reboot(tmp)
         test_hold_marker_epoch_and_reconcile(tmp)
         test_recovery_transaction_contract(tmp)

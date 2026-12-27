@@ -1992,6 +1992,11 @@ D_OVERLAP_MARGIN = 0x1000
 # degrade the lock.  Only independent probeD evidence may change the lock.
 LANDING_MISS_VERDICTS = frozenset((
     "D_ZERO", "D_HIGH", "D_HIGH_PROBE", "D_BAD", "A_PHASE_DIE"))
+# Full-chain verdicts that can mean a bad TZone draw (as opposed to a pure
+# reload/wedge/infra failure).  N consecutive misses reboot the iPhone
+# (unbounded by default); no probeD is run in recovery.
+DRAW_MISS_VERDICTS = LANDING_MISS_VERDICTS | frozenset(("STAGE_BAD",))
+DEFAULT_BOOT_MISS_PROBE_AFTER = 3
 
 
 def _is_high_d(s):
@@ -2151,6 +2156,15 @@ class RecoveryRunner(object):
         # lock and re-enter the boot gate for an iPhone-only reroll.
         self.geometry_reroll_after = int(_ropt(opts, "geometry_reroll_after",
                                                12))
+        self.boot_miss_probe_after = int(_ropt(
+            opts, "boot_miss_probe_after", DEFAULT_BOOT_MISS_PROBE_AFTER))
+        rr_max = _ropt(opts, "reroll_max", None)
+        # Default is UNBOUNDED (None or 0): overnight runs keep rebooting
+        # until a full chain succeeds.  A positive --reroll-max is an opt-in
+        # bound only.
+        self.max_boot_reboots = 0 if rr_max is None else int(rr_max)
+        self.consecutive_boot_misses = 0
+        self.boot_reboots = 0
         self._geo_stats = None
         # Integrated mode: after HOLD_OK keep serving/holding until stop.
         self.hold_after_ok = bool(_ropt(opts, "hold_after_ok",
@@ -2543,372 +2557,35 @@ class RecoveryRunner(object):
         except Exception:
             return ""
 
-    def _record_probe(self, res, phase, boot_before="", reasons=None):
-        """Record empirical probeD evidence (gate or same-boot revalidation)."""
-        res = res if isinstance(res, dict) else {}
-        hist = []
-        for item in res.get("history") or []:
-            if not isinstance(item, dict):
-                continue
-            tag = str(item.get("tag") or "")
-            if tag:
-                self.probe_tags.add(tag)
-            hist.append({"tag": tag,
-                         "verdict": str(item.get("verdict") or ""),
-                         "d": str(item.get("d") or ""),
-                         "boot": str(item.get("boot") or "")})
-        tag = str(res.get("tag") or "")
-        if tag:
-            self.probe_tags.add(tag)
-        ev = {
-            "phase": phase,
-            "at": time.strftime("%Y-%m-%dT%H:%M:%SZ",
-                                time.gmtime(self.now())),
-            "verdict": str(res.get("verdict") or "UNKNOWN"),
-            "D": str(res.get("d") or ""),
-            "tag": tag,
-            "boot": str(res.get("boot") or boot_before or ""),
-            "boot_before": str(boot_before or ""),
-            "confirms": list(res.get("confirms") or []),
-            "confirm_probes": res.get("confirm_probes"),
-            "history": hist,
-            "locked": bool(res.get("locked")),
-            "lock_conflict": bool(res.get("lock_conflict")),
-            "lock_invalidated": bool(res.get("lock_invalidated")),
-            "unstable": bool(res.get("unstable")),
-            "rerolls": int(res.get("rerolls") or 0),
-            "reroll_max": res.get("reroll_max"),
-            "unbounded_reroll": bool(res.get("unbounded_reroll")),
-            "reason": str(res.get("reason") or ""),
-            "reasons": list(reasons or []),
-            "classification": "",
-        }
-        self.probe_history.append(ev)
-        if len(self.probe_history) > 32:
-            del self.probe_history[:-32]
-        self.last_probe = ev
-        self._log("BOOT", "PROBE-EVIDENCE phase=%s verdict=%s D=%s tag=%s "
-                  "boot=%s confirms=%s lock_conflict=%s lock_invalidated=%s"
-                  % (phase, ev["verdict"], ev["D"] or "none",
-                     tag or "-", ev["boot"] or "?",
-                     ",".join(ev["confirms"]) or "-",
-                     ev["lock_conflict"], ev["lock_invalidated"]))
-        return ev
-
-    async def _revalidate_probe(self, alloc, reason, pass_boot, reasons=None):
-        """Fresh same-boot probeD after in-chain bad-boot evidence.
-
-        Never probes or reloads while a valid hold marker or held page is
-        live.  Uses the real attach/in-process run_gate probe path on the
-        same tag-safe server with a fresh probe tag.  GOOD requires the
-        configured confirm count/settle and matching boot; BAD-DRAW is
-        confirmed by confirm_bad (default 2) 0x0 probes since the last GOOD
-        on the same boot and then degrades the boot lock; one BAD-DRAW is
-        tolerated and reprobed same boot; UNKNOWN reprobes same boot and
-        never reboots.
-        """
-        import pwn_preflight as pf
-        import pwn_reroll as rr
-        marker = hold_read_marker(self.data)
-        if marker or self.holding:
-            why = "valid hold marker" if marker else "held page"
-            self._log("WARN", "PROBE-REVALIDATE skipped: %s "
-                      "(tag=%s) -- never probe/reload a held page"
-                      % (why, (marker or {}).get("tag") or "?"))
-            return {"skipped": True, "verdict": "SKIPPED",
-                    "reason": "hold-marker" if marker else "holding",
-                    "D": "", "tag": "", "boot": pass_boot or "",
-                    "reasons": list(reasons or [])}
-        boot0 = await self._boot_id()
-        if not boot0:
-            self._log("WARN", "PROBE-REVALIDATE boot unreadable after %s "
-                      "-- no probe, no reboot" % reason)
-            return {"verdict": "UNKNOWN", "reason": "boot-unreadable",
-                    "D": "", "tag": "", "boot": "",
-                    "reasons": list(reasons or [])}
-        if self.locked_boot and boot0 != self.locked_boot:
-            detail = ("boot moved %s -> %s during probeD revalidation"
-                      % (self.locked_boot, boot0))
-            self._log("WARN", "PROBE-REVALIDATE BOOT-MISMATCH %s" % detail)
-            return {"verdict": "BOOT_MISMATCH", "boot_moved": True,
-                    "boot": boot0, "D": "", "tag": "", "detail": detail,
-                    "reasons": list(reasons or [])}
-        if hold_read_marker(self.data) or self.holding:
-            self._log("WARN", "PROBE-REVALIDATE skipped: held page appeared "
-                      "before probe (no probe/reload)")
-            return {"skipped": True, "verdict": "SKIPPED",
-                    "reason": "holding", "D": "", "tag": "",
-                    "boot": boot0, "reasons": list(reasons or [])}
-        reval_fn = self.deps.get("revalidate_fn")
-        if reval_fn is None:
-            gate_kwargs = dict(
-                max_probes=int(_ropt(
-                    self.opts, "max_probes",
-                    _ropt(self.opts, "max", pf.DEFAULT_MAX_PROBES))),
-                timeout=float(_ropt(self.opts, "timeout",
-                                    pf.DEFAULT_TIMEOUT_S)),
-                reroll=False, reroll_max=0,
-                unlock=False,
-                seed=_ropt(self.opts, "seed", None),
-                base_extra=_ropt(self.opts, "base_extra", None),
-                fallback="stop",
-                confirm_probes=int(_ropt(
-                    self.opts, "confirm_probes",
-                    pf.DEFAULT_CONFIRM_PROBES)),
-                confirm_bad=int(_ropt(
-                    self.opts, "confirm_bad", pf.DEFAULT_CONFIRM_BAD)),
-                settle=float(_ropt(self.opts, "settle",
-                                   pf.GATE_SETTLE_S)),
-                lock_good=True, alloc=alloc, bk=self._bk_get(),
-                attach_base=self.attach_base, sleep=self.sleep,
-                early_death_s=self.early_death_s, now_fn=self.now)
-            probe_fn = self.deps.get("probe_fn")
-            if probe_fn is not None:
-                gate_kwargs["probe_fn"] = probe_fn
-            reroll_fn = self.deps.get("reroll_fn")
-            if reroll_fn is not None:
-                gate_kwargs["reroll_fn"] = reroll_fn
-
-            async def reval_fn():
-                return await pf.run_gate(self.cfg, self.sink, **gate_kwargs)
-        res = await reval_fn()
-        if not isinstance(res, dict):
-            res = {"verdict": "UNKNOWN", "reason": "bad-revalidate-result"}
-        ev = self._record_probe(res, "revalidate", boot_before=boot0,
-                                reasons=reasons)
-        ev["original_verdict"] = reason
-        boot1 = await self._boot_id()
-        ev["boot_after"] = boot1
-        if self.locked_boot and boot1 and boot1 != self.locked_boot:
-            detail = ("boot moved %s -> %s during probeD revalidation"
-                      % (self.locked_boot, boot1))
-            ev.update({"verdict": "BOOT_MISMATCH", "boot_moved": True,
-                       "classification": "boot-moved", "detail": detail})
-            self._log("WARN", "PROBE-REVALIDATE BOOT-MISMATCH %s" % detail)
-            return ev
-        rboot = str(res.get("boot") or "")
-        if rboot and boot0 and rboot != boot0:
-            detail = ("probeD revalidation boot %s != pass boot %s"
-                      % (rboot, boot0))
-            ev.update({"verdict": "BOOT_MISMATCH", "boot_moved": True,
-                       "classification": "boot-moved", "detail": detail})
-            self._log("WARN", "PROBE-REVALIDATE BOOT-MISMATCH %s" % detail)
-            return ev
-        v = str(res.get("verdict") or "UNKNOWN").upper()
-        if v == "GOOD":
-            ev["classification"] = "boot-still-good"
-            ev["boot_revalidated_good"] = True
-            self.lock_state = rr.boot_lock_state(self.cfg, boot0)
-            self._log("BOOT", "PROBE-REVALIDATE GOOD D=%s tag=%s boot=%s "
-                      "confirms=%s: boot still empirically good "
-                      "(landing/load miss; continue retrying)"
-                      % (ev.get("D") or "none", ev.get("tag") or "-",
-                         boot0, ",".join(ev.get("confirms") or []) or "-"))
-        elif v == "BAD-DRAW":
-            ev["classification"] = "boot-degraded"
-            lock = rr.BootLock(rr.lock_path(self.cfg))
-            lj = lock.read()
-            if lj.get("mode") == "good" and lj.get("session") == boot0:
-                ok = lock.invalidate(
-                    boot0, draw=ev.get("D") or "0x0",
-                    evidence=[h.get("tag") for h in ev.get("history") or []
-                              if h.get("tag")],
-                    reason="probeD revalidation BAD-DRAW after %s" % reason)
-                ev["lock_invalidated"] = bool(ok)
-            self.lock_state = rr.boot_lock_state(self.cfg, boot0)
-            self._log("WARN", "PROBE-REVALIDATE BAD-DRAW D=%s tag=%s "
-                      "boot=%s reasons=%s: boot empirically bad/degraded "
-                      "(lock invalidated, no reboot)"
-                      % (ev.get("D") or "none", ev.get("tag") or "-", boot0,
-                         ",".join(reasons or []) or reason))
-        elif v == "UNKNOWN":
-            ev["classification"] = "boot-undecided"
-            self._log("WARN", "PROBE-REVALIDATE UNKNOWN (no probeD) tag=%s "
-                      "boot=%s: same-boot reprobe only, never reboot; "
-                      "boot not claimed good"
-                      % (ev.get("tag") or "-", boot0))
-        elif v == "UNCONFIRMED":
-            ev["classification"] = "boot-unconfirmed"
-            self._log("WARN", "PROBE-REVALIDATE UNCONFIRMED tag=%s boot=%s: "
-                      "boot not confirmed good" % (ev.get("tag") or "-",
-                                                   boot0))
-        else:
-            ev["classification"] = "boot-not-good"
-            self._log("WARN", "PROBE-REVALIDATE %s D=%s tag=%s boot=%s: "
-                      "boot not empirically good (no reboot)"
-                      % (v, ev.get("D") or "none",
-                         ev.get("tag") or "-", boot0))
-        return ev
-
     async def _boot_gate(self, alloc):
-        """Empirical boot gate: ALWAYS probeD, never trust a lock blindly."""
-        import pwn_preflight as pf
+        """Full-chain-first boot preparation (no probeD gate).
+
+        Recovery always runs the full chain; the old probe-first gate
+        (confirm-2/settle/reroll loop) is removed.  This method only keeps
+        the held-page refusal, reads the boot session/lock, and pins
+        self.locked_boot for pass drift checks.  probeD remains available as
+        an explicit tool (preflight/reroll) outside recovery.
+        """
         import pwn_reroll as rr
         marker = hold_read_marker(self.data)
         if marker or self.holding:
             why = ("valid hold marker" if marker else "held page")
-            self._log("ERR", "REFUSING boot gate/probeD: %s exists "
+            self._log("ERR", "REFUSING boot gate: %s exists "
                       "(tag=%s) -- never probe/reload a held page"
                       % (why, (marker or {}).get("tag") or "?"))
             return EXIT_ERROR
-        if bool(_ropt(self.opts, "skip_boot_gate", False)):
-            try:
-                bskip = await self._boot_id()
-                if bskip:
-                    self.lock_state = rr.boot_lock_state(self.cfg, bskip)
-            except Exception:
-                pass
-            self._log("WARN", "BOOT-GATE SKIPPED (--no-probe): no probeD/"
-                      "confirm probes; going straight to the roll "
-                      "(testing/known-good-boot override; lock=%s)"
-                      % ((self.lock_state or {}).get("state") or "unknown"))
-            return None
         boot = await self._boot_id()
         self.lock_state = rr.boot_lock_state(self.cfg, boot)
         if self.lock_state.get("state") == "locked-unreadable":
             self._log("WARN", "BOOT-MISMATCH %s" % self.lock_state.get("reason"))
             return EXIT_BOOT_MISMATCH
-        if self.lock_state.get("state") == "locked-good":
-            lockj = self.lock_state.get("lock") or {}
-            self._log("BOOT", "boot gate: matching GOOD lock boot=%s draw=%s "
-                      "-- still probing empirically (never lock-first skip)"
-                      % (boot, lockj.get("draw")))
         if not boot:
             self._log("WARN", "BOOT-MISMATCH current BootSessionID unreadable")
             return EXIT_BOOT_MISMATCH
-        gate_fn = self.deps.get("gate_fn")
-        if gate_fn is None:
-            reroll_max = _ropt(self.opts, "reroll_max", None)
-            if reroll_max is None:
-                # Recover boot gate: keep rebooting every new boot until a
-                # confirmed GOOD draw.  Explicit --reroll-max N bounds it.
-                reroll_max = 0
-            gate_kwargs = dict(
-                max_probes=int(_ropt(self.opts, "max_probes",
-                                     _ropt(self.opts, "max",
-                                           pf.DEFAULT_MAX_PROBES))),
-                timeout=float(_ropt(self.opts, "timeout",
-                                    pf.DEFAULT_TIMEOUT_S)),
-                reroll=bool(_ropt(self.opts, "reroll", True)),
-                reroll_max=reroll_max,
-                unlock=bool(_ropt(self.opts, "unlock", False)),
-                seed=_ropt(self.opts, "seed", None),
-                base_extra=_ropt(self.opts, "base_extra", None),
-                fallback=_ropt(self.opts, "fallback", "stop"),
-                confirm_probes=int(_ropt(self.opts, "confirm_probes",
-                                         pf.DEFAULT_CONFIRM_PROBES)),
-                confirm_bad=int(_ropt(self.opts, "confirm_bad",
-                                      pf.DEFAULT_CONFIRM_BAD)),
-                settle=float(_ropt(self.opts, "settle", pf.GATE_SETTLE_S)),
-                lock_good=True, alloc=alloc, bk=self._bk_get(),
-                attach_base=self.attach_base, sleep=self.sleep,
-                early_death_s=self.early_death_s, now_fn=self.now)
-            probe_fn = self.deps.get("probe_fn")
-            if probe_fn is not None:
-                gate_kwargs["probe_fn"] = probe_fn
-            reroll_fn = self.deps.get("reroll_fn")
-            if reroll_fn is not None:
-                gate_kwargs["reroll_fn"] = reroll_fn
-            rebind_fn = self.deps.get("rebind_fn")
-            if rebind_fn is not None:
-                gate_kwargs["rebind_fn"] = rebind_fn
-
-            async def gate_fn():
-                return await pf.run_gate(self.cfg, self.sink, **gate_kwargs)
-        res = await gate_fn()
-        ev = self._record_probe(res, "boot-gate", boot_before=boot)
-        self.boot_gate_probe = ev
-        # Lock-conflict auto-reroll: if this gate's confirmed BAD-DRAWs
-        # empirically invalidated a matching GOOD lock, the lock is now
-        # degraded and no longer blocks a device-only reboot.  Re-enter the
-        # same gate once instead of exiting 6 and requiring a manual restart.
-        # Never on --no-reroll, never with a hold marker/held page, and only
-        # when the degraded state was actually persisted.
-        reroll_on = bool(_ropt(self.opts, "reroll", True))
-        boot_now = (await self._boot_id()) or boot
-        lock_now = rr.boot_lock_state(self.cfg, boot_now)
-        if (reroll_on and isinstance(res, dict)
-                and res.get("lock_invalidated")
-                and res.get("lock_conflict")
-                and res.get("verdict") != "GOOD"
-                and lock_now.get("state") == "degraded"
-                and not lock_now.get("blocked")
-                and hold_read_marker(self.data) is None
-                and not self.holding):
-            ev["classification"] = "gate-lock-degraded"
-            self._log("BOOT", "BOOT-GATE lock degraded boot=%s after "
-                      "BAD-DRAW x%s -> re-entering boot gate "
-                      "(iPhone-only reroll allowed; crash backup/rebind "
-                      "unchanged)" % (boot_now or "?",
-                                      res.get("confirm_bad") or "?"))
-            self._write_state(self._state_doc(
-                "BOOT_DEGRADED", "BOOT_DEGRADED", exit_code=None,
-                **_rec_extra(ev, ("phase",))))
-            # Re-check the held guards immediately before the second attempt
-            # (a hold marker can appear during the first gate/state write).
-            if hold_read_marker(self.data) is not None or self.holding:
-                self._log("ERR", "BOOT-GATE re-entry refused: hold marker or "
-                          "held page appeared")
-                return EXIT_ERROR
-            res = await gate_fn()
-            ev = self._record_probe(res, "boot-gate", boot_before=boot_now)
-            self.boot_gate_probe = ev
-        new_base = ""
-        if isinstance(res, dict):
-            new_base = str(res.get("attach_base") or "").strip().rstrip("/")
-        if new_base and new_base != self.attach_base:
-            old_base = self.attach_base
-            self.attach_base = new_base
-            parsed = parse_attach_base(new_base) or {}
-            public_host = str(
-                getattr(self.cfg, "public_host", "") or "").strip()
-            expected = str(
-                public_host
-                or _ropt(self.opts, "attach_expected_host", "") or
-                parsed.get("host") or "").strip().lower().rstrip(".")
-            self.attach_expected_host = expected
-            self.attach_derived = bool(_ropt(
-                self.opts, "attach_derived", bool(public_host)))
-            self.attach_explicit = False
-            for key, val in (
-                    ("attach_base", new_base),
-                    ("attach_expected_host", self.attach_expected_host),
-                    ("attach_derived", self.attach_derived),
-                    ("attach_explicit", False)):
-                try:
-                    setattr(self.opts, key, val)
-                except Exception:
-                    pass
-            self._log("SERVER", "REBIND attach_base %s -> %s after boot "
-                      "gate (post-reboot listener host updated)"
-                      % (old_base or "?", new_base))
-        if not isinstance(res, dict) or res.get("stop") or \
-                res.get("verdict") != "GOOD":
-            ev["classification"] = "gate-stop"
-            self._log("WARN", "BOOT-GATE STOP verdict=%s D=%s reason=%s "
-                      "rerolls=%s (no confirmed GOOD draw)"
-                      % ((res or {}).get("verdict"),
-                         ev.get("D") or "none",
-                         (res or {}).get("reason"),
-                         (res or {}).get("rerolls", 0)))
-            boot_stop = ((res or {}).get("boot")
-                         or await self._boot_id() or boot_now)
-            self.lock_state = rr.boot_lock_state(self.cfg, boot_stop)
-            return EXIT_BOOT_GATE_STOP
-        self.locked_boot = str(res.get("boot") or boot)
-        boot2 = await self._boot_id()
-        if boot2 and self.locked_boot and boot2 != self.locked_boot:
-            ev["classification"] = "boot-moved"
-            self._log("WARN", "BOOT-MISMATCH moved %s -> %s"
-                      % (self.locked_boot, boot2))
-            return EXIT_BOOT_MISMATCH
-        self.lock_state = rr.boot_lock_state(self.cfg, self.locked_boot)
-        ev["classification"] = "boot-gate-good"
-        self._log("BOOT", "boot gate: empirical probeD GOOD D=%s boot=%s "
-                  "confirms=%s tag=%s (lock-first trust removed)"
-                  % (ev.get("D") or "none", self.locked_boot or "?",
-                     ",".join(ev.get("confirms") or []) or "-",
-                     ev.get("tag") or "-"))
+        self.locked_boot = boot
+        self._log("BOOT", "boot gate: full-chain-first (no probeD gate) "
+                  "boot=%s lock=%s"
+                  % (boot, self.lock_state.get("state") or "none"))
         return None
 
     def _new_pass_state(self, now):
@@ -3660,52 +3337,8 @@ class RecoveryRunner(object):
         rec["stage_probe"] = {"uc1": ps.get("uc1"), "pe": ps.get("pe"),
                               "class": ps.get("stage_class") or ""}
         rec["state"] = rec.get("state") or ps["state"]
-        lock_good_landing = False
-        if rec["verdict"] in LANDING_MISS_VERDICTS:
-            try:
-                import pwn_reroll as _rr
-                lk = _rr.boot_lock_state(self.cfg,
-                                         rec.get("boot") or boot)
-                lock_good_landing = (lk.get("state") == "locked-good")
-            except Exception:
-                lock_good_landing = False
-        if (rec["verdict"] != "HOLD_OK" and rec.get("bad_evidence")
-                and not lock_good_landing):
-            reval = await self._revalidate_probe(
-                alloc, rec["verdict"], boot,
-                reasons=list(rec["bad_evidence"]))
-            rec["revalidation"] = reval
-            if reval and not reval.get("skipped"):
-                rec["probe"] = reval
-                rec["probeD"] = reval.get("D") or rec.get("probeD") or ""
-            if (reval or {}).get("boot_moved") or \
-                    (reval or {}).get("verdict") == "BOOT_MISMATCH":
-                rec.update({"verdict": "BOOT_MISMATCH",
-                            "state": "BOOT_MISMATCH",
-                            "detail": (reval or {}).get("detail")
-                            or "boot moved during probeD revalidation"})
-            elif (reval or {}).get("verdict") == "BAD-DRAW":
-                rec.update({
-                    "verdict": "BOOT_DEGRADED", "state": "BOOT_DEGRADED",
-                    "boot_degraded": True,
-                    "detail": "%s revalidated probeD BAD-DRAW D=%s: boot "
-                              "empirically bad/degraded (lock invalidated, "
-                              "no reboot)"
-                              % (rec.get("verdict"),
-                                 (reval or {}).get("D") or "none")})
-                self._log("WARN", "PASS %d BOOT_DEGRADED tag=%s reasons=%s "
-                          "probeD=%s: boot empirically bad/degraded "
-                          "(lock updated/cleared, no reboot)"
-                          % (pass_no, tag, ",".join(rec["bad_evidence"]),
-                             (reval or {}).get("D") or "none"))
-            elif (reval or {}).get("verdict") == "GOOD":
-                rec["boot_revalidated_good"] = True
-            elif (reval or {}).get("verdict") == "UNKNOWN":
-                rec["boot_revalidation_unknown"] = True
-        elif lock_good_landing:
-            self._log("RECOVER", "PASS %d landing/geometry failure (%s): "
-                      "GOOD lock retained, no probeD revalidation"
-                      % (pass_no, rec["verdict"]))
+        # Full-chain-first: _run_pass never runs probeD itself.  The run
+        # loop counts consecutive draw-shaped misses and reboots after N.
         rec["crash"] = await self._pull_crash(tag, run_dir)
         if rec["verdict"] != "HOLD_OK":
             rec["anomaly_dir"] = self._write_anomaly(
@@ -3845,6 +3478,163 @@ class RecoveryRunner(object):
                                         time.gmtime(self.now()))
         self._geometry_save(stats)
 
+    def _write_good_lock(self, boot, draw, evidence):
+        """Record full-chain GOOD boot evidence."""
+        import pwn_reroll as rr
+        if not boot:
+            return
+        ev = [str(e) for e in (evidence or []) if e]
+        try:
+            rr.BootLock(rr.lock_path(self.cfg)).write(
+                session=boot, draw=draw or "", evidence=ev, mode="good")
+            self.lock_state = rr.boot_lock_state(self.cfg, boot)
+        except Exception:
+            pass
+
+    async def _reroll_device(self, reason):
+        """One iPhone-only reboot + crash backup + wait + rebind."""
+        import pwn_reroll as rr
+        reroll_fn = self.deps.get("reroll_fn")
+        if reroll_fn is None:
+            reroll_fn = rr.reroll_once
+        r = None
+        try:
+            try:
+                r = await reroll_fn(self.cfg, self.sink,
+                                    bk=self._bk_get(), unlock=False)
+            except TypeError:
+                r = await reroll_fn()
+        except Exception as exc:
+            r = {"ok": False, "reason": repr(exc)[:160]}
+        if not isinstance(r, dict):
+            r = {"ok": bool(r)}
+        if not r.get("ok"):
+            self._log("ERR", "BOOT-REROLL failed (%s): %s"
+                      % (reason, r.get("reason") or "?"))
+            return r
+        self._log("BOOT", "BOOT-REROLL ok (%s): %s -> %s"
+                  % (reason, r.get("old") or "?", r.get("new") or "?"))
+        if r.get("new"):
+            self.locked_boot = str(r.get("new"))
+        rebind_fn = self.deps.get("rebind_fn")
+        if callable(rebind_fn):
+            new_base = ""
+            try:
+                new_base = await rebind_fn()
+            except Exception as exc:
+                self._log("WARN", "BOOT-REROLL rebind failed: %r" % (exc,))
+            if new_base:
+                new_base = str(new_base).strip().rstrip("/")
+                old_base = self.attach_base
+                self.attach_base = new_base
+                parsed = parse_attach_base(new_base) or {}
+                public_host = str(
+                    getattr(self.cfg, "public_host", "") or "").strip()
+                expected = str(
+                    public_host
+                    or _ropt(self.opts, "attach_expected_host", "") or
+                    parsed.get("host") or "").strip().lower().rstrip(".")
+                self.attach_expected_host = expected
+                self.attach_derived = bool(_ropt(
+                    self.opts, "attach_derived", bool(public_host)))
+                self.attach_explicit = False
+                for key, val in (
+                        ("attach_base", new_base),
+                        ("attach_expected_host", self.attach_expected_host),
+                        ("attach_derived", self.attach_derived),
+                        ("attach_explicit", False)):
+                    try:
+                        setattr(self.opts, key, val)
+                    except Exception:
+                        pass
+                self._log("SERVER", "REBIND attach_base %s -> %s after "
+                          "boot reroll" % (old_base or "?", new_base))
+                host = parsed.get("host", "")
+                if not host.startswith("169.254."):
+                    self._log("WARN", "BOOT-REROLL rebind origin %s is not "
+                              "USB link-local" % new_base)
+        self.lock_state = rr.boot_lock_state(self.cfg,
+                                             self.locked_boot or "")
+        return r
+
+    async def _reboot_after_misses(self, rec):
+        """N consecutive full-chain draw misses -> reboot iPhone (unbounded).
+
+        No probeD in recovery: the full chain is the test.  The GOOD lock is
+        degraded first so reroll_once's good-boot guard cannot block the
+        deliberate reboot; held pages are still never touched.
+        """
+        import pwn_reroll as rr
+        self.consecutive_boot_misses = 0
+        if hold_read_marker(self.data) or self.holding:
+            return EXIT_ERROR
+        boot0 = await self._boot_id()
+        if not boot0:
+            self._log("WARN", "BOOT-REROLL skipped: boot unreadable")
+            return None
+        if self.locked_boot and boot0 != self.locked_boot:
+            self._log("WARN", "BOOT-REROLL BOOT-MISMATCH %s -> %s"
+                      % (self.locked_boot, boot0))
+            return EXIT_BOOT_MISMATCH
+        if not bool(_ropt(self.opts, "reroll", True)):
+            self._log("WARN", "BOOT-REROLL boot=%s: --no-reroll, not rebooting"
+                      % boot0)
+            return EXIT_BOOT_GATE_STOP
+        if (self.max_boot_reboots > 0
+                and self.boot_reboots >= self.max_boot_reboots):
+            self._log("WARN", "BOOT-REROLL boot=%s: reboot budget exhausted "
+                      "(%d/%d) -- stopping"
+                      % (boot0, self.boot_reboots, self.max_boot_reboots))
+            return EXIT_BOOT_GATE_STOP
+        lock_now = rr.boot_lock_state(self.cfg, boot0)
+        if lock_now.get("state") == "locked-good":
+            rr.BootLock(rr.lock_path(self.cfg)).invalidate(
+                session=boot0,
+                draw=(lock_now.get("lock") or {}).get("draw") or "",
+                evidence=(lock_now.get("lock") or {}).get("evidence") or [],
+                reason="%d consecutive full-chain draw misses"
+                       % self.boot_miss_probe_after)
+            self.lock_state = rr.boot_lock_state(self.cfg, boot0)
+        self._log("BOOT", "BOOT-REROLL after %d consecutive full-chain draw "
+                  "misses boot=%s last=%s"
+                  % (self.boot_miss_probe_after, boot0,
+                     rec.get("verdict") or "?"))
+        r = await self._reroll_device("%d full-chain draw misses"
+                                      % self.boot_miss_probe_after)
+        if not r or not r.get("ok"):
+            return EXIT_BOOT_GATE_STOP
+        self.boot_reboots += 1
+        self._log("BOOT", "BOOT-REROLL ok count=%d%s: %s -> %s"
+                  % (self.boot_reboots,
+                     ("/%d" % self.max_boot_reboots)
+                     if self.max_boot_reboots > 0 else "/unbounded",
+                     r.get("old") or "?", r.get("new") or "?"))
+        return "continue"
+
+    async def _note_full_chain_outcome(self, alloc, rec):
+        """Track full-chain misses; reboot iPhone on threshold."""
+        verdict = str(rec.get("verdict") or "")
+        boot = str(rec.get("boot") or self.locked_boot or "")
+        d = rec.get("D") or ""
+        d_a = rec.get("D_A") or ""
+        geo_cls = self._geometry_class(d, d_a) if d else None
+        if verdict == "HOLD_OK" or geo_cls == "normal":
+            self.consecutive_boot_misses = 0
+            if boot:
+                self.locked_boot = boot
+                self._write_good_lock(boot, d, [rec.get("tag") or ""])
+            return None
+        if verdict not in DRAW_MISS_VERDICTS:
+            return None
+        self.consecutive_boot_misses += 1
+        self._log("BOOT", "FULL-CHAIN miss %d/%d verdict=%s boot=%s"
+                  % (self.consecutive_boot_misses,
+                     self.boot_miss_probe_after, verdict, boot or "?"))
+        if (self.boot_miss_probe_after <= 0
+                or self.consecutive_boot_misses < self.boot_miss_probe_after):
+            return None
+        return await self._reboot_after_misses(rec)
+
     async def _geometry_reroll(self, rec, alloc):
         """User-approved rule: a GOOD-locked boot with N full-roll landings,
         zero normal D>A and zero HOLD_OK is geometry-degraded; invalidate the
@@ -3961,8 +3751,8 @@ class RecoveryRunner(object):
                               % new_base)
         gate_code = await self._boot_gate(alloc)
         if gate_code is None:
-            self._log("BOOT", "BOOT-GEOMETRY-DEGRADED recovered: boot gate "
-                      "GOOD boot=%s" % (self.locked_boot or "?"))
+            self._log("BOOT", "BOOT-GEOMETRY-DEGRADED recovered: full chain "
+                      "continues boot=%s" % (self.locked_boot or "?"))
             return "continue"
         verdict = ("BOOT_MISMATCH" if gate_code == EXIT_BOOT_MISMATCH
                    else ("HOLD_MARKER" if gate_code == EXIT_ERROR
@@ -4166,6 +3956,19 @@ class RecoveryRunner(object):
                 self.pass_records.append(rec)
                 self._append_pass(rec)
                 self._record_landing(rec)
+                out = await self._note_full_chain_outcome(alloc, rec)
+                if out == "continue":
+                    if pass_no > 0:
+                        pass_no -= 1
+                    continue
+                if isinstance(out, int):
+                    verdict = ("BOOT_MISMATCH" if out == EXIT_BOOT_MISMATCH
+                               else ("HOLD_MARKER" if out == EXIT_ERROR
+                                     else "BOOT_GATE_STOP"))
+                    self._write_state(self._state_doc(
+                        verdict, verdict, exit_code=out,
+                        boot=self.locked_boot, **_rec_extra(rec)))
+                    return out
                 if rec["verdict"] == "HOLD_OK":
                     proof = rec.get("proof") or {}
                     marker_ok = hold_write_marker(
@@ -4206,43 +4009,6 @@ class RecoveryRunner(object):
                                 await self.sleep(self.backoff_s)
                             continue
                     return EXIT_OK
-                if rec["verdict"] == "BOOT_DEGRADED":
-                    # Confirmed two-BAD revalidation invalidated the GOOD
-                    # lock to degraded.  Only then is auto-reroll allowed:
-                    # re-enter the boot gate (which owns the iPhone-only
-                    # reroll + rebind) instead of exiting.  Never reboot
-                    # while a matching GOOD lock is still good/blocked, and
-                    # never touch a held page.
-                    boot_now = await self._boot_id()
-                    lock_now = rr.boot_lock_state(self.cfg, boot_now)
-                    reroll_on = bool(_ropt(self.opts, "reroll", True))
-                    marker_now = hold_read_marker(self.data)
-                    if (reroll_on
-                            and lock_now.get("state") == "degraded"
-                            and not lock_now.get("blocked")
-                            and marker_now is None and not self.holding):
-                        self._log("BOOT", "BOOT_DEGRADED lock degraded "
-                                  "boot=%s -> re-entering boot gate "
-                                  "(auto-reroll allowed)" % boot_now)
-                        self._write_state(self._state_doc(
-                            "BOOT_DEGRADED", "BOOT_DEGRADED", exit_code=None,
-                            **_rec_extra(rec)))
-                        gate_code = await self._boot_gate(alloc)
-                        if gate_code is None:
-                            self._log("BOOT", "BOOT-DEGRADED recovered: "
-                                      "boot gate GOOD boot=%s"
-                                      % (self.locked_boot or "?"))
-                            continue
-                        if gate_code == EXIT_BOOT_MISMATCH:
-                            verdict = "BOOT_MISMATCH"
-                        elif gate_code == EXIT_ERROR:
-                            verdict = "HOLD_MARKER"
-                        else:
-                            verdict = "BOOT_GATE_STOP"
-                        self._write_state(self._state_doc(
-                            verdict, verdict, exit_code=gate_code,
-                            boot=self.locked_boot))
-                        return gate_code
                 if rec["verdict"] != "HOLD_OK":
                     geo = await self._geometry_reroll(rec, alloc)
                     if geo == "continue":
@@ -4254,7 +4020,7 @@ class RecoveryRunner(object):
                     if geo is not None:
                         return geo
                 if rec["verdict"] in ("DUPLICATE_TAG", "BOOT_MISMATCH",
-                                      "PROOF_FAIL", "BOOT_DEGRADED"):
+                                      "PROOF_FAIL"):
                     if (rec["verdict"] == "DUPLICATE_TAG"
                             and self.max_passes <= 0):
                         self._log("WARN", "PASS %d DUPLICATE_TAG -> retry "
@@ -4267,10 +4033,6 @@ class RecoveryRunner(object):
                         continue
                     code = VERDICT_EXIT.get(rec["verdict"], EXIT_ERROR)
                     self.last_verdict = rec["verdict"]
-                    if rec["verdict"] == "BOOT_DEGRADED":
-                        self._log("WARN", "RECOVER STOP: boot empirically "
-                                  "degraded (probeD BAD-DRAW), lock not good, "
-                                  "no blind reboot (exit %d)" % code)
                     self._write_state(self._state_doc(
                         rec["verdict"], rec["verdict"], exit_code=code,
                         **_rec_extra(rec)))
@@ -4626,17 +4388,14 @@ def _cmd_recover_integrated(fg, cfg, sink, opts, ns):
 
 def cmd_recover(fg, argv):
     import pwn_preflight as pf
-    p = _base("recover", "autonomous recovery state machine: empirical "
-              "probeD boot gate (always probeD, even under a matching GOOD "
-              "lock; confirm-2/settle, same-boot UNKNOWN reprobe, BAD-DRAW "
-              "auto-reboots the iPhone until a confirmed GOOD draw "
-              "[--no-reroll to disable], BAD-DRAW under lock = degraded/no "
-              "reboot) -> fresh tag -> HID open -> "
-              "in-chain stage/uc1+pe and D/gate evidence tracking -> same-boot "
-              "probeD revalidation on bad evidence (nonzero keeps retrying; "
-              "0x0 degrades the lock) -> verified clean_start + explicit "
-              "same-tag reopen on first-load nofake -> second-load gates -> "
-              "hold proof.  With no explicit "
+    p = _base("recover", "autonomous recovery state machine: full-chain-first "
+              "(no probeD boot gate) -> fresh tag -> HID open -> full chain "
+              "with stage/uc1+pe and D/gate evidence tracking -> after 3 "
+              "consecutive draw-shaped full-chain misses, reboot the iPhone "
+              "and try again (unbounded by default; --no-reroll disables, "
+              "positive --reroll-max is an opt-in bound) -> verified "
+              "clean_start + explicit same-tag reopen on first-load nofake -> "
+              "second-load gates -> hold proof.  With no explicit "
               "--attach-server/W18_BASE_URL it starts its own in-process HTTPS "
               "boringfail listener and runs against it (one process, no "
               "external screen/server); explicit attach stays external; "
@@ -4653,10 +4412,8 @@ def cmd_recover(fg, argv):
                         "epoch) and continue live recovery in this invocation; "
                         "never automatic; not applied by --dry-run/--verify-only")
     p.add_argument("--no-probe", dest="skip_boot_gate", action="store_true",
-                   help="testing/known-good-boot expediency: skip the empirical "
-                        "boot-gate probeD/confirm probes and go straight to the "
-                        "roll (still refuses hold markers; no boot-gate probeD "
-                        "evidence or lock validation)")
+                   help="compatibility no-op: recover is always "
+                        "full-chain-first (the probeD gate was removed)")
     p.add_argument("--once", action="store_true",
                    help="one pass only (--max-passes 1)")
     p.add_argument("--max-passes", type=int, default=None, metavar="N",
@@ -4682,6 +4439,10 @@ def cmd_recover(fg, argv):
         "--backoff-s", "--boot-check-s", "--active-window-s", "--eval-sock",
     }
     p.add_argument("--skip-boot-gate", action="store_true",
+                   help=argparse.SUPPRESS)
+    p.add_argument("--boot-miss-probe-after", type=int, default=None,
+                   help=argparse.SUPPRESS)
+    p.add_argument("--geometry-reroll-after", type=int, default=None,
                    help=argparse.SUPPRESS)
     p.add_argument("--skip-health", action="store_true",
                    help=argparse.SUPPRESS)

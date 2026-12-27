@@ -238,30 +238,28 @@ To run the chain, attach an iOS device and execute:
 Bare `./pwn` is the self-contained recovery command: it starts its own
 in-process HTTPS listener and drives the following loop.
 
-1. **Good-boot gate (TZone draw lottery).** The chain relies on the TZone
-   seed, derived from `kern.boottime`, the process name, and the heap
-   reference, then hashed into per-type buckets. The 416-byte group — shared
-   by `PointerEvent`, `RenderButton`, `Style::Resolver`, etc. — has a
-   boot-dependent bucket layout, so some boots are structurally bad for the
-   416-byte allocator no matter how many rolls are attempted. The pwn probes
-   first with `?probe=1&skippool=1` and reads `/probeD`: `{"D":"0x0"}` is
-   BAD-DRAW; any nonzero `D` is GOOD.
-2. **Two-probe lock.** The default policy is `--confirm-probes 2 --settle 20`:
-   two consecutive GOOD probes on the same boot, 20 s apart, lock the boot in.
-   A BAD-DRAW triggers an iPhone-only `pymobiledevice3 diagnostics restart` and
-   the gate runs again after the reboot. UNKNOWN probes do not reboot; they
-   reprobe the same boot and stop `boot-undecided` if no draw appears. Once a
-   boot is locked, it is not rebooted after; recovery re-probes empirically
-   before trusting a lock and revalidates same-boot probeD after in-chain bad
-   evidence.
-3. **Full-chain rolls (separate lottery).** With a good boot locked, the pwn
-   loads the full chain page, drives Safari, tails `/beacon/*`, and gates on
-   `/pl/install`, `/pl/selftest`, and `/pl/phasec`. The full-roll landing
-   geometry is a separate draw from probeD, so this may take a few rolls. On a
-   miss, `no-fake`/`done`, or early death, the pwn force-quits and relaunches
-   Safari and retries with a fresh tag on the **same boot** (no reboot). A
-   successful pass typically takes on the order of a minute or two; the
-   zero-tail pool phase is roughly ~11 s on Air.
+1. **Full-chain-first (no probeD boot gate).** Recovery always runs the full
+   chain. The old probe-first gate (confirm-2/settle/reroll loop) was removed:
+   a probe is ~75 s vs ~101 s for a full pass and repeats the same FQ/HID-open
+   overhead, so it is no longer cheaper than the roll it was protecting.
+   `/probeD` (`?probe=1&skippool=1`) remains in the code as an explicit tool
+   (`./pwn preflight` / `./pwn reroll`).
+2. **Repeated-miss reboot (unbounded).** After 3 consecutive draw-shaped
+   full-chain misses (`D_ZERO`, `D_HIGH`, `D_HIGH_PROBE`, `D_BAD`,
+   `A_PHASE_DIE`, `STAGE_BAD`) with no normal landing, the driver reboots the
+   iPhone only (`pymobiledevice3 diagnostics restart`) and tries the full
+   chain again. Recovery does not run probeD; reboots are unbounded by default
+   (`--no-reroll` disables, positive `--reroll-max` is an opt-in bound). A
+   normal landing/HOLD_OK resets the streak and writes/refreshes the GOOD boot
+   lock.
+3. **Full-chain rolls (separate lottery).** The pwn loads the full chain page,
+   drives Safari, tails `/beacon/*`, and gates on `/pl/install`,
+   `/pl/selftest`, and `/pl/phasec`. The full-roll landing geometry is a
+   separate draw from probeD, so this may take a few rolls. On a miss,
+   `no-fake`/`done`, or early death, the pwn force-quits and relaunches Safari
+   and retries with a fresh tag on the **same boot** (no reboot). A successful
+   pass typically takes on the order of a minute or two; the zero-tail pool
+   phase is roughly ~11 s on Air.
 4. **Hold and launcher.** When the gates pass, the run reaches `HOLD_OK` and
    keeps the listener and held tab live until Ctrl-C/SIGINT/SIGTERM (or
    `--hold-for SECS`). The page's `sl0pra1n` launcher/interface can then be
@@ -293,7 +291,7 @@ in-process HTTPS listener and drives the following loop.
 |---|---|
 | `./pwn --check` | Offline pre-flight (pmd CLI/module 11.75.0, openssl, support, IPv4, data dir, port); exits without touching a device. |
 | `./pwn` | Self-contained recovery (same as `./pwn recover`): in-process HTTPS server + empirical boot gate + rolls + hold. |
-| `./pwn recover [--dry-run\|--verify-only]` | Read-only recovery checks; `--hold-for SECS` bounds the hold, `--no-probe` skips the boot-gate probe for a known-good boot, `--clear-hold` removes a valid HOLD-OK marker with explicit operator approval. |
+| `./pwn recover [--dry-run\|--verify-only]` | Read-only recovery checks; `--hold-for SECS` bounds the hold, `--no-probe` is a compatibility no-op (always full-chain-first), `--clear-hold` removes a valid HOLD-OK marker with explicit operator approval. |
 | `./pwn go [--no-automation] [--confirm-probes 2] [--settle 20]` | Preflight draw probe → reboot-until-good on BAD-DRAW only → supervised roll → hold. |
 | `./pwn --udid <UDID> --rolls 12 [--prefix run]` | Legacy explicit foreground sweep (requires explicit flags). |
 | `./pwn status` / `./pwn hold` / `./pwn defuse` | Local status, hold proof, and defuse all-clear checks. |
