@@ -51,7 +51,7 @@ def test_atomic_and_tolerant(tmp):
     path = os.path.join(tmp, "state", "deep", "phase.json")
     w = P.PhaseWriter(path, meta={"pid": 4242, "udid": "U1", "port": 8443})
     ok(w.enabled, "writer: enabled with a path")
-    ok(w.write(tag="c43a", stage="boot", state="running"),
+    ok(w.write(run="run-0001", stage="boot", state="running"),
        "writer: first write creates the missing dir and lands")
     ok(os.path.isfile(path), "writer: phase.json exists after write")
     ok(not os.path.exists(path + ".tmp"),
@@ -76,15 +76,14 @@ def test_atomic_and_tolerant(tmp):
 def test_schema(tmp):
     path = os.path.join(tmp, "phase.json")
     w = P.PhaseWriter(path, meta={"pid": 4242, "udid": "U1", "port": 8443,
-                                  "target": "air", "prefix": "c43",
-                                  "rolls": 12})
-    w.write(tag="c43d", stage="landing", state="running", attempt=1, roll=4,
+                                  "target": "air", "rolls": 12})
+    w.write(run="run-0004", stage="landing", state="running", attempt=1, roll=4,
             phase_s=174.2, silence_s=17.6, ladder=["nav"],
             last_beacon="pool", verdict=None, next=None)
     doc = P.read_phase(path)
     ok(doc is not None and doc.get("v") == 1, "schema: v is 1")
-    ok(doc["tag"] == "c43d" and doc["stage"] == "landing"
-       and doc["state"] == "running", "schema: tag/stage/state round-trip")
+    ok(doc["run"] == "run-0004" and doc["stage"] == "landing"
+       and doc["state"] == "running", "schema: run/stage/state round-trip")
     ok(doc["pid"] == 4242 and doc["udid"] == "U1" and doc["port"] == 8443,
        "schema: the static meta (pid/udid/port) is carried")
     ok(doc["roll"] == 4 and doc["rolls"] == 12 and doc["attempt"] == 1,
@@ -108,10 +107,10 @@ def test_schema(tmp):
 def test_merge_semantics(tmp):
     path = os.path.join(tmp, "phase.json")
     w = P.PhaseWriter(path)
-    w.write(tag="c43a", stage="boot", state="running", attempt=1)
-    w.write(stage="launch")           # tag/attempt must persist
+    w.write(run="run-0001", stage="boot", state="running", attempt=1)
+    w.write(stage="launch")           # run/attempt must persist
     doc = P.read_phase(path)
-    ok(doc["tag"] == "c43a" and doc["attempt"] == 1,
+    ok(doc["run"] == "run-0001" and doc["attempt"] == 1,
        "merge: unnamed fields are retained across writes")
     ok(doc["stage"] == "launch", "merge: the new stage is the one on file")
     ok(doc["since"] == doc["hb"], "merge: a stage change restamps since")
@@ -146,17 +145,17 @@ def test_reader(tmp):
        "reader: a missing file reads as None")
     torn = os.path.join(tmp, "torn.json")
     with open(torn, "w") as fh:
-        fh.write('{"v":1,"tag":"c43a"')      # torn mid-object
+        fh.write('{"v":1,"run":"run-0001"')  # torn mid-object
     ok(P.read_phase(torn) is None, "reader: a torn file reads as None")
     wrongv = os.path.join(tmp, "wrongv.json")
     with open(wrongv, "w") as fh:
-        fh.write('{"v":2,"tag":"c43a"}')
+        fh.write('{"v":2,"run":"run-0001"}')
     ok(P.read_phase(wrongv) is None, "reader: a future schema version is None")
     path = os.path.join(tmp, "phase.json")
     w = P.PhaseWriter(path)
-    w.write(tag="c43a", stage="boot", state="running")
+    w.write(run="run-0001", stage="boot", state="running")
     doc = P.read_phase(path)
-    ok(doc["tag"] == "c43a", "reader: a valid file round-trips")
+    ok(doc["run"] == "run-0001", "reader: a valid file round-trips")
     # both sides are UTC: the pwn stamps with gmtime, so the epoch twin of a
     # stamp is calendar.timegm (time.mktime would drag the local zone in)
     import calendar
@@ -175,14 +174,14 @@ def test_driver_wiring(tmp):
                    types.SimpleNamespace(_LOCK=None))
     ok(drv.phase.enabled is False,
        "driver: a cfg without state= gets a disabled writer")
-    drv.phase.write(tag="x", stage="boot")
+    drv.phase.write(run="run-x", stage="boot")
     ok(not os.path.exists(os.path.join(os.getcwd(), "phase.json")),
        "driver: the disabled writer writes nothing")
 
     # the real wiring: cfg.state -> data/state/phase.json
     state = os.path.join(tmp, "state")
     cfg = types.SimpleNamespace(state=state, udid="U1", port=8443,
-                                target="air", prefix="c43", rolls=12,
+                                target="air", rolls=12,
                                 w18_automation=True)
     drv = D.Driver(cfg, types.SimpleNamespace(), types.SimpleNamespace(),
                    types.SimpleNamespace(_LOCK=None))
@@ -190,11 +189,11 @@ def test_driver_wiring(tmp):
     ok(drv.phase.enabled and os.path.isfile(path + "") or drv.phase.enabled,
        "driver: the writer is enabled under cfg.state")
     drv._roll_n = 3
-    drv.phase.write(tag="c43c", stage="boot", state="running", attempt=1,
+    drv.phase.write(run="run-0003", stage="boot", state="running", attempt=1,
                     roll=drv._roll_n)
     doc = P.read_phase(path)
-    ok(doc["tag"] == "c43c" and doc["roll"] == 3 and doc["stage"] == "boot",
-       "driver: the boot boundary write carries tag/roll/stage")
+    ok(doc["run"] == "run-0003" and doc["roll"] == 3 and doc["stage"] == "boot",
+       "driver: the boot boundary write carries run/roll/stage")
 
     # _phase_note: a PhaseClock poll rendered into the file
     clock = types.SimpleNamespace(
@@ -223,7 +222,7 @@ def test_driver_wiring(tmp):
        "driver: a healthy poll clears wedge_phase again")
 
     # the decided write: verdict + the NEXT hint
-    drv.phase.write(tag="c43c", stage="decided", state="decided",
+    drv.phase.write(run="run-0003", stage="decided", state="decided",
                     verdict="noland", d="none", wedge_phase=None, rc=0,
                     ladder=["nav", "D"],
                     next=P.NEXT.get("noland", ""))

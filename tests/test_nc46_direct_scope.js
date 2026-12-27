@@ -275,7 +275,7 @@ function runCase(opt) {
       if (re.test(beacons[i][0])) { try { return JSON.parse(beacons[i][1]); } catch (e) { return null; } }
     return null;
   };
-  const rep1d = payload(/\/rep1d$/);
+  const rep1d = payload(/(?:^|\/)rep1d$/);
   const payloads = (re) => {
     const out = [];
     for (const [t, p] of beacons) if (re.test(t)) { try { out.push(JSON.parse(p)); } catch (e) { out.push(null); } }
@@ -284,9 +284,9 @@ function runCase(opt) {
   return {
     heap, R, XA, DP0, DS: opt.DSov ? opt.DSov : DS, RS, SRN, SC, marks, faults, q,
     doctypeRead, headRead,
-    rep0d: payload(/\/rep0d$/), rep1d, rep1s: payload(/\/rep1s$/),
-    rep2d: payload(/\/rep2d$/), order: beacons.map((b) => b[0]),
-    hdrchk: payloads(/\/hdrchk$/), hdrref: payloads(/\/hdrref$/),
+    rep0d: payload(/(?:^|\/)rep0d$/), rep1d, rep1s: payload(/(?:^|\/)rep1s$/),
+    rep2d: payload(/(?:^|\/)rep2d$/), order: beacons.map((b) => b[0]),
+    hdrchk: payloads(/(?:^|\/)hdrchk$/), hdrref: payloads(/(?:^|\/)hdrref$/),
     bget: () => B,
     rec: (i) => ((rep1d && rep1d.recs) || []).find((x) => x.i === i) || null
   };
@@ -431,9 +431,9 @@ function runCase(opt) {
   for (const pat of ['0x5e8n', 'r39direct', 'r39setWin', 'r39shdir', '+0xf8n'])
     chk('F the page carries ' + pat, BLOCK.indexOf(pat) > 0);
   chk('F rep1d is emitted before any shadow sweep, rep1s after it',
-      BLOCK.indexOf("/rep1d") > 0 && BLOCK.indexOf("/rep1s") > 0 &&
-      BLOCK.indexOf("/rep1d") < BLOCK.indexOf("r39shdir()") &&
-      BLOCK.indexOf("r39shdir()") < BLOCK.indexOf("/rep1s"));
+      BLOCK.indexOf("beacon('rep1d'") > 0 && BLOCK.indexOf("beacon('rep1s'") > 0 &&
+      BLOCK.indexOf("beacon('rep1d'") < BLOCK.indexOf("r39shdir()") &&
+      BLOCK.indexOf("r39shdir()") < BLOCK.indexOf("beacon('rep1s'"));
   chk('F the shadow sweep reads the page+frame registries, not a selector walk',
       BLOCK.indexOf('window.__shs') > 0 &&
       BLOCK.indexOf('fw.__shs') > 0 &&
@@ -482,10 +482,10 @@ function runCase(opt) {
       BLOCK.indexOf('(a & 0x3fffn) >= 0x400n') > 0 &&
       BLOCK.indexOf('r39rd(blk+8n)!==r39gvm') > 0 &&
       SRC.indexOf('write64Any(gvm+0x358n,qn)') > 0 &&
-      SRC.indexOf('r39hdrBad') > SRC.indexOf("beacon(PLTAG+'/gckill'"));
+      SRC.indexOf('r39hdrBad') > SRC.indexOf("beacon('gckill'"));
   chk('F advisory #4 B-M2 emits /hdrchk after rep1d for doc cells + arrCell/cellEl',
-      BLOCK.indexOf("/hdrchk") > 0 &&
-      BLOCK.indexOf("/hdrchk") > BLOCK.indexOf("/rep1d") &&
+      BLOCK.indexOf("beacon('hdrchk'") > 0 &&
+      BLOCK.indexOf("beacon('hdrchk'") > BLOCK.indexOf("beacon('rep1d'") &&
       BLOCK.indexOf('r39hchk(r39hcells[') > 0 &&
       BLOCK.indexOf('r39hchk(arrCell)') > 0 &&
       BLOCK.indexOf('r39hchk(cellEl)') > 0);

@@ -19,7 +19,7 @@ Verbs (used by the vPhone backend):
     python3 vphone_lib.py info
     python3 vphone_lib.py wc
     python3 vphone_lib.py crash
-    python3 vphone_lib.py fresh --tag c8a --run <run-dir> --log <loop-log>
+    python3 vphone_lib.py fresh --run <run-dir> --log <loop-log>
     python3 vphone_lib.py selftest
 """
 from __future__ import annotations
@@ -39,6 +39,8 @@ import sys
 import threading
 import time
 import urllib.parse
+
+import pwn_beacon as _pwn_beacon
 
 SAFARI = "com.apple.mobilesafari"
 _GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
@@ -138,7 +140,7 @@ def nowiso():
 #
 # The lock lives on the VM HOST, not in this checkout: mkdir is atomic there, and
 # two drivers may legitimately run on two different machines.  The owner line
-# names host/pid/tag so the refusal can say who to wait for.
+# names host/pid/run label so the refusal can say who to wait for.
 LOCK_ROOT = "/var/tmp/w18-vphone-locks"
 
 
@@ -156,7 +158,7 @@ def _lock_sh(ssh, cmd, timeout=30):
     return ssh_run(ssh, ["/bin/sh", "-c", cmd], timeout)
 
 
-def lock_acquire(vm, tag, ssh=None, steal=False):
+def lock_acquire(vm, label="", ssh=None, steal=False):
     """Take the per-VM lock on the VM host; return a release callable.
 
     `steal` is for a lock whose driver is provably gone (the owner line carries
@@ -176,8 +178,9 @@ def lock_acquire(vm, tag, ssh=None, steal=False):
         _lock_sh(ssh, "rm -rf %s" % q(path))
         _lock_sh(ssh, "mkdir %s" % q(path))
         held = "stolen from " + (held or "unknown owner")
-    owner = "%s pid=%d host=%s tag=%s%s" % (
-        nowiso(), os.getpid(), socket.gethostname(), tag,
+    owner = "%s pid=%d host=%s%s%s" % (
+        nowiso(), os.getpid(), socket.gethostname(),
+        (" label=%s" % label) if label else "",
         (" (%s)" % held) if held else "")
     _lock_sh(ssh, "printf %s > %s/owner" % (q(owner), q(path)))
 
@@ -281,7 +284,7 @@ def _write(path, text):
         fh.write(text)
 
 
-def fresh(tag, rundir, logpath="", vm=None):
+def fresh(label, rundir, logpath="", vm=None):
     """Replace the renderer: terminate + relaunch MobileSafari, record pids.
 
     The vphone twin of campaign8.sh's fresh_safari(): the same per-roll files
@@ -302,16 +305,17 @@ def fresh(tag, rundir, logpath="", vm=None):
 
     procs = vm.procs()
     if procs is None:
-        log("FQ %s RPC-FAIL processes.list (cannot verify a fresh renderer) %s"
-            % (tag, nowiso()))
+        log("FQ %sRPC-FAIL processes.list (cannot verify a fresh renderer) %s"
+            % (("label=%s " % label) if label else "", nowiso()))
         return 2
     sp = safari_pid(procs)
     wp = wc_pids(procs)
     _write(os.path.join(rundir, "saf-pre.txt"), str(sp or 0))
     _write(os.path.join(rundir, "wc-pre.txt"),
            json.dumps([{"pid": p} for p in wp]) + "\n")
-    log("FQ %s safari_pre=[%s] wc_pre=[%s] %s"
-        % (tag, sp or "?", ",".join(str(p) for p in wp), nowiso()))
+    log("FQ %ssafari_pre=[%s] wc_pre=[%s] %s"
+        % (("label=%s " % label) if label else "", sp or "?",
+           ",".join(str(p) for p in wp), nowiso()))
 
     vm.terminate(SAFARI)
     waited, s, w = 0, 1, 1
@@ -323,8 +327,9 @@ def fresh(tag, rundir, logpath="", vm=None):
                 break
         time.sleep(1)
         waited += 1
-    log("FQ-DONE %s wait=%ss safari=%s wc=%s %s"
-        % (tag, waited, s or "?", w, nowiso()))
+    log("FQ-DONE %swait=%ss safari=%s wc=%s %s"
+        % (("label=%s " % label) if label else "", waited, s or "?", w,
+           nowiso()))
 
     rc = 0 if vm.launch(SAFARI) else 1
     waited, s = 0, 0
@@ -337,8 +342,9 @@ def fresh(tag, rundir, logpath="", vm=None):
         time.sleep(1)
         waited += 1
     _write(os.path.join(rundir, "saf-new.txt"), str(s or ""))
-    log("RELAUNCH %s rc=%s safari_new=[%s] wait=%ss %s"
-        % (tag, rc, s or "?", waited, nowiso()))
+    log("RELAUNCH %src=%s safari_new=[%s] wait=%ss %s"
+        % (("label=%s " % label) if label else "", rc, s or "?", waited,
+           nowiso()))
     return 0
 
 
@@ -491,42 +497,17 @@ class Hub:
         return [d for d in parse_notes(self.op([{"type": "show"}]))
                 if d.get("what") == "queue"]
 
-    def for_tag(self):
-        """The hub's --for-tag, read back from its own show note."""
-        for d in self.show():
-            m = re.search(r"for-tag=(?:'([^']*)'|\"([^\"]*)\")", str(d.get("detail")))
-            if m:
-                return m.group(1) if m.group(1) is not None else m.group(2)
-        return None
+    def seal(self, cmds):
+        """Clear, add and seal a queue in the single-user/tagless model.
 
-    def seal(self, tag, cmds):
-        """Clear, add and seal a queue -- but only for a hub that serves TAG.
-
-        queue_clear is GLOBAL on the hub (it is not tag-scoped), so a sweep
-        must never clear a queue staged for another tag.  The hub's own show
-        note carries --for-tag, and that is the guard.  Anything short of a
-        positive match refuses: no answer, no for-tag, another tag, or an
-        unfiltered hub (unless W18_VPHONE_HUB_ANY=1 says it is ours alone).
+        queue_clear is GLOBAL on the hub; the tagless model assumes one active
+        operator/run at a time, so there is no per-run queue filter.
         """
-        notes = [d for d in parse_notes(self.op([{"type": "show"}], settle=1.0))
-                 if d.get("what") == "queue"]
-        if not notes:
-            return False, "hub did not answer show; refusing to touch the queue"
-        m = re.search(r"for-tag=(?:'([^']*)'|\"([^\"]*)\")", str(notes[0].get("detail")))
-        if not m:
-            return False, "hub show did not report for-tag; refusing"
-        ft = m.group(1) if m.group(1) is not None else m.group(2)
-        if ft == "":
-            if os.environ.get("W18_VPHONE_HUB_ANY") != "1":
-                return False, ("hub has no --for-tag; refusing to clear a shared "
-                               "queue (set W18_VPHONE_HUB_ANY=1 if this hub is only ours)")
-        elif ft != tag:
-            return False, "hub --for-tag=%r refuses a queue for %r" % (ft, tag)
         cmds = list(cmds)[:24]
         self.op([{"type": "queue_clear"},
                  {"type": "queue_add", "cmds": cmds},
                  {"type": "seal"}], settle=0.8)
-        return True, "sealed n=%d for-tag=%r" % (len(cmds), ft or "")
+        return True, "sealed n=%d" % len(cmds)
 
 
 def parse_notes(raw):
@@ -677,12 +658,21 @@ BEACON_RE = re.compile(r"^(?:(\S+)\s+(\S+)\s+)?/beacon/([^?\s]+)\??(\S*)")
 
 
 def parse_beacon(raw):
-    """One beacon-log line -> (ts, decoded tag path, q) or None."""
+    """One beacon-log line -> (ts, stage, q) or None.
+
+    Active paths are tagless (`/beacon/<stage>`, fixed child frame
+    `/beacon/f<N>/<stage>`); historical `/beacon/<tag>/<stage>` rows still
+    parse into the same stage for read-only evidence.
+    """
     m = BEACON_RE.match(raw.strip())
     if not m:
         return None
+    if m.group(2) == "127.0.0.1":
+        return None
     ts = m.group(1) or ""
-    dec = urllib.parse.unquote(m.group(3))
+    raw_path = urllib.parse.unquote(m.group(3))
+    _frame, stage, _legacy = _pwn_beacon.classify_target(raw_path)
+    dec = stage or raw_path
     q = None
     if m.group(4):
         try:
@@ -690,14 +680,6 @@ def parse_beacon(raw):
         except Exception:                                     # noqa: BLE001
             q = urllib.parse.unquote(m.group(4))
     return ts, dec, q
-
-
-def own(dec, tag):
-    if dec == tag:
-        return True
-    if not dec.startswith(tag):
-        return False
-    return dec[len(tag)] in "/b"
 
 
 def qget(q, key):
@@ -737,8 +719,9 @@ def truthy(v):
     return False
 
 
-def results_line_tag(line, tag):
-    return "page-in" in line and "| results " in line and ('"tag":"%s"' % tag) in line
+def results_line(line):
+    """True for a page-in results line (tagless: any result in the single run)."""
+    return "page-in" in line and "| results " in line
 
 
 def parse_results_line(line):
@@ -786,22 +769,23 @@ def selftest():
     ts, dec, q = parse_beacon(
         '2026-12-10T09:49:53Z 169.254.1.3 /beacon/c8a%2Fleak?%7B%22R%22%3A%220x1234%22%7D')
     check("air.ts", ts, "2026-12-10T09:49:53Z")
-    check("air.dec", dec, "c8a/leak")
+    check("air.dec", dec, "leak")
     check("air.R", qget(q, "R"), "0x1234")
-    # 2. p4 bare shape
-    ts, dec, q = parse_beacon('/beacon/lc2%2Fstage%2Fpe?%7B%22dump%22%3A%7B%22clientX%22%3A%220x22%22%7D%7D')
+    # 2. p4 bare shape (historical tagged path still parses read-only)
+    ts, dec, q = parse_beacon('/beacon/lc2%2Fstage%2Fpe?%7B%22dump%22%3A%7B%22clientX%22%3A%220x22%22%7D%7D'.replace("%3A", "%3A"))
     check("p4.ts", ts, "")
-    check("p4.dec", dec, "lc2/stage/pe")
+    check("p4.dec", dec, "stage/pe")
     check("p4.clientX", dump_clientx(q), "0x22")
     # 3. p4 clock-only shape
     ts, dec, _q = parse_beacon('14:12:00 169.254.0.20 /beacon/x%2Fprobe?%7B%7D')
     check("p4acc.ts", ts, "14:12:00")
-    check("p4acc.dec", dec, "x/probe")
-    # 4. own(): ar1 must not match ar10
-    check("own.exact", own("c8a", "c8a"), True)
-    check("own.slash", own("c8a/leak", "c8a"), True)
-    check("own.nextchar", own("ar10/leak", "ar1"), False)
-    check("own.other", own("c8b/leak", "c8a"), False)
+    check("p4acc.dec", dec, "probe")
+    # 4. active tagless paths + fixed child frame + loopback skip
+    ts, dec, _q = parse_beacon('/beacon/pl/restored?%7B%7D')
+    check("tagless.dec", dec, "pl/restored")
+    ts, dec, _q = parse_beacon('/beacon/f2/stage%2Fuc1?%7B%7D')
+    check("frame.dec", dec, "stage/uc1")
+    check("loopback.skip", parse_beacon('2026-12-10T09:49:53Z 127.0.0.1 /beacon/drv/hold?%7B%7D'), None)
     # 5. carried-claim rule
     check("carried.hit", carried_claim("0x10", "0x10"), True)
     check("carried.zero", carried_claim("0x0", "0x0"), False)
@@ -825,7 +809,7 @@ def selftest():
         for f_ in fails:
             print("FAIL " + f_)
         return 1
-    print("selftest: 24 checks OK")
+    print("selftest: OK")
     return 0
 
 
@@ -838,7 +822,7 @@ def main(argv=None):
     sub.add_parser("wc")
     sub.add_parser("crash")
     p = sub.add_parser("fresh")
-    p.add_argument("--tag", required=True)
+    p.add_argument("--label", default="")
     p.add_argument("--run", required=True)
     p.add_argument("--log", default="")
     sub.add_parser("selftest")
@@ -873,7 +857,7 @@ def main(argv=None):
         print(json.dumps(r, indent=1, sort_keys=True))
         return 0
     if args.verb == "fresh":
-        return fresh(args.tag, args.run, args.log)
+        return fresh(args.label, args.run, args.log)
     return 2
 
 

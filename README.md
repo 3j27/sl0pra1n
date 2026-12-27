@@ -255,11 +255,15 @@ in-process HTTPS listener and drives the following loop.
 3. **Full-chain rolls (separate lottery).** The pwn loads the full chain page,
    drives Safari, tails `/beacon/*`, and gates on `/pl/install`,
    `/pl/selftest`, and `/pl/phasec`. The full-roll landing geometry is a
-   separate draw from probeD, so this may take a few rolls. On a miss,
+   separate draw from probeD, so this may take a few rolls. The protocol is
+   tagless: one active page at a time, with fixed frame ids (`f1/f2/f3`) and
+   success recognized globally from the beacon log (including a restored tab
+   or page loaded before the current open). `D=0x0` gets a bounded grace window
+   plus one same-URL reload before it counts as a miss. On a miss,
    `no-fake`/`done`, or early death, the pwn force-quits and relaunches Safari
-   and retries with a fresh tag on the **same boot** (no reboot). A successful
-   pass typically takes on the order of a minute or two; the zero-tail pool
-   phase is roughly ~11 s on Air.
+   and retries on the **same boot** (no reboot). A successful pass typically
+   takes on the order of a minute or two; the zero-tail pool phase is roughly
+   ~11 s on Air.
 4. **Hold and launcher.** When the gates pass, the run reaches `HOLD_OK` and
    keeps the listener and held tab live until Ctrl-C/SIGINT/SIGTERM (or
    `--hold-for SECS`). The page's `sl0pra1n` launcher/interface can then be
@@ -276,9 +280,11 @@ in-process HTTPS listener and drives the following loop.
   line per roll/gate/end, and `./pwn status` shows the current run, port, and
   data directory.
 - **Expect failures to be classified, not guessed.** Bad boots, `D_ZERO`,
-  `D_HIGH`, landing misses, and crashes are recorded under `data/runs/<tag>/`
-  and `data/crashes.tsv`; the supervisor retries rolls on the same boot and
-  only reboots for a confirmed BAD-DRAW (or when explicitly asked).
+  `D_HIGH`, landing misses, and crashes are recorded under
+  `data/runs/pass-<N>/` (recovery) or `data/runs/run-<NNNN>/` (legacy
+  foreground) and `data/crashes.tsv`; the supervisor retries rolls on the same
+  boot and only reboots the iPhone after 3 consecutive draw-shaped full-chain
+  misses (or when explicitly asked).
 - **Do not disturb a held page.** Once `HOLD_OK` is reached, leave the phone
   and the Safari tab alone; the listener serves the launcher and eval channel
   until you stop the process. If you need to stop, use Ctrl-C (or
@@ -293,7 +299,7 @@ in-process HTTPS listener and drives the following loop.
 | `./pwn` | Self-contained recovery (same as `./pwn recover`): in-process HTTPS server + empirical boot gate + rolls + hold. |
 | `./pwn recover [--dry-run\|--verify-only]` | Read-only recovery checks; `--hold-for SECS` bounds the hold, `--no-probe` is a compatibility no-op (always full-chain-first), `--clear-hold` removes a valid HOLD-OK marker with explicit operator approval. |
 | `./pwn go [--no-automation] [--confirm-probes 2] [--settle 20]` | Preflight draw probe → reboot-until-good on BAD-DRAW only → supervised roll → hold. |
-| `./pwn --udid <UDID> --rolls 12 [--prefix run]` | Legacy explicit foreground sweep (requires explicit flags). |
+| `./pwn --udid <UDID> --rolls 12` | Legacy explicit foreground sweep (requires explicit flags). |
 | `./pwn status` / `./pwn hold` / `./pwn defuse` | Local status, hold proof, and defuse all-clear checks. |
 | `./pwn eval '<js>'` | Eval channel on a held page (socket CLI also in `tools/ncctl.py`). |
 | `./pwn preflight [--reroll]` / `./pwn reroll` / `./pwn reboot` | Fast TZone draw gate, reboot-until-good, or one iPhone reboot. |
@@ -346,11 +352,11 @@ and the 25-report crash store limit (`RESEARCH.md §3.4.4`).
 
 `data/` is disposable and git-ignored: `beacons.log` (one append-only stream
 per instance), `w18-events.jsonl`, `crashes.tsv`, `logs/pwn-<target>.log`,
-`state/` (pid ledger, sweep-watch, boot/crash baselines), `runs/<tag>/`
-(`run.log`, `class.json`, `status.json`, snapshots, crash diffs), and `tls/`.
-Each roll gets a one-use tag under `runs/<tag>/`; the default `c8` prefix
-auto-advances to the first free `<base><N>`/letter. Keep `data/` and `tmp/`
-out of git.
+`state/` (pid ledger, sweep-watch, boot/crash baselines), `runs/pass-<N>/`
+(recovery; `run.log`, `state.json`, snapshots, crash diffs), legacy
+`runs/run-<NNNN>/` (foreground driver), and `tls/`. There are no per-run tags:
+one active run at a time, with anomaly bundles named `...-pass-<N>` and the
+eval socket under `<run>/eval/ctl.sock`. Keep `data/` and `tmp/` out of git.
 
 ## Capabilities and primitives
 
@@ -529,12 +535,12 @@ manifest is described in [`RESEARCH.md`](RESEARCH.md) entry 3.5.2.
 | `pwn_stream.py` | Beacon stream/tail and log teeing. |
 | `pwn_phase.py` | Roll phase tracking. |
 | `pwn_pagestate.py` | Page-state/reload tracking. |
-| `pwn_preflight.py` | ProbeD draw gate and tag allocation. |
+| `pwn_preflight.py` | Tagless ProbeD draw gate, probe URL helpers, and parse utilities. |
 | `pwn_reroll.py` | Boot lock, geometry reroll, USB wait/rebind. |
 | `pwn_supervisor.py` | Supervisor/retry/crash-store orchestration. |
 | `arroll.py` | Fast-abort roll path used by the pwn driver. |
 | `c8classify.py` | Roll/beacon classification helpers. |
-| `server.py` | In-process HTTPS/HTTP server, static page/asset serving, beacon/event sink, `/status`, `/params`, `/r/<tag>`, manual guide. |
+| `server.py` | In-process HTTPS/HTTP server, static page/asset serving, tagless beacon/event sink, `/status`, `/params`, `/r` short alias, manual guide. |
 | `boringfail.py` | Setup-only CVE-2026-114015 TLS helper (default HTTPS path). |
 | `boringfail_embedded.py` | Offline pinned public wildcard chain/root material for boringfail; no private key. |
 | `serve-ca-profile.py` | Local-CA alternative setup helper: `--create` writes `data/ca.pem`, `data/ca.key` (0600), `data/ca.mobileconfig` (`com.apple.security.root`); serves the profile over plain HTTP. |

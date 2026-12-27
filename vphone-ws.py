@@ -4,13 +4,13 @@
 The interactive wsrepl client needs a TTY; this speaks the same operator
 protocol one shot:
 
-    vphone-ws.py show                    hub pending queue, sealed, for-tag
+    vphone-ws.py show                    hub pending queue, sealed
     vphone-ws.py clear                   drop the pending queue
     vphone-ws.py add 'js one-liner'      buffer one command
     vphone-ws.py add --file cmds.txt     buffer one per line
     vphone-ws.py seal                    deliver at the next matching hello
-    vphone-ws.py publish --tag c8a --file cmds.txt
-    vphone-ws.py results --tag c8a [--wait 300]
+    vphone-ws.py publish --file cmds.txt
+    vphone-ws.py results [--wait 300]
 
 Only the operator messages {"type":"operator"} and show / queue_clear /
 queue_add / seal are ever sent.  Nothing is written INTO a page: the page
@@ -19,9 +19,8 @@ seal() does.  `.show`/`.status` are never piped into anything -- `show` here
 is a request to the hub's operator handler, which is the only reader of the
 pending queue.
 
-Safety: queue_clear is GLOBAL on the hub, not tag-scoped.  `publish` therefore
-refuses unless the hub's own show note reports a --for-tag that matches, the
-same guard vphone_lib.Hub.seal() applies to a driver.
+The queue is single-user/tagless: queue_clear is GLOBAL on the hub, and the
+operator model assumes one active run at a time (no per-run tag filter).
 """
 import argparse
 import json
@@ -57,11 +56,9 @@ def main(argv=None):
     p.add_argument("js", nargs="*")
     p.add_argument("--file", default="")
     p = sub.add_parser("publish")
-    p.add_argument("--tag", required=True)
     p.add_argument("js", nargs="*")
     p.add_argument("--file", default="")
     p = sub.add_parser("results")
-    p.add_argument("--tag", required=True)
     p.add_argument("--wait", type=float, default=0.0,
                    help="keep following the ws log for this many seconds")
     args = ap.parse_args(argv)
@@ -91,21 +88,22 @@ def main(argv=None):
         if not cmds:
             print("vphone-ws: nothing to publish", file=sys.stderr)
             return 2
-        ok, why = hub.seal(args.tag, cmds)
+        ok, why = hub.seal(cmds)
         print(("publish: " + why) if ok else ("publish REFUSED: " + why),
               file=sys.stdout if ok else sys.stderr)
         return 0 if ok else 3
     if args.verb == "results":
         tail = V.Tail(V.cfg_wslog())
-        # from the start: a campaign tag is a run id, so any match is this
-        # run's; starting at EOF would miss the results of a finished roll.
+        # from the start: tagless single-run model, so any results line in
+        # the log belongs to the current run; starting at EOF would miss a
+        # finished roll.
         tail.start(pos="start")
         deadline = time.time() + args.wait
         seen = 0
         try:
             while True:
                 for ln in tail.read().splitlines():
-                    if V.results_line_tag(ln, args.tag):
+                    if V.results_line(ln):
                         outer, inner = V.parse_results_line(ln)
                         if inner is not None:
                             print(json.dumps(inner), flush=True)
@@ -121,7 +119,7 @@ def main(argv=None):
         finally:
             tail.stop()
         if not seen:
-            print("vphone-ws: no results for tag %r" % args.tag, file=sys.stderr)
+            print("vphone-ws: no results in ws log", file=sys.stderr)
             return 1
         return 0
     return 2

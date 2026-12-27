@@ -32,6 +32,8 @@ import re
 import threading
 import time
 from urllib.parse import unquote_plus
+
+import pwn_beacon as _pwn_beacon
 BEACON = "/beacon/"
 IDLE = 60                 # seconds of silence after which a run counts as over
 TERM = ("budget", "done", "write", "xerr", "chase", "nofake", "abort",
@@ -102,28 +104,26 @@ def _payload_dict(body):
 
 
 def decode_beacon(path):
-    """'/beacon/a1b2c%2Fpool?...' -> (tag, event, raw, flat, json).
+    """'/beacon/f1/stage%2Fuc1?...' -> (frame, event, raw, flat, json).
 
-    raw is the payload exactly as the phone sent it (URL-decoded once) - the
-    evidence.  flat is server.py's flattened log form: top-level JSON keys as
-    k=v, nested objects and arrays as compact JSON with long arrays truncated
-    (MAX_ARRAY); the verdict's regexes run on flat, exactly like server.py.
-    json is the parsed top-level dict for display (None when the payload is
-    not JSON - a phone-cut batch3 stays raw and unparsed)."""
+    Tagless parent stages (`/beacon/pl/install`) and fixed child frame ids
+    (`/beacon/f1/stage/uc1`) are the active protocol; historical tagged paths
+    parse into the same stage.  raw is the payload as the phone sent it
+    (URL-decoded once); flat is server.py's flattened log form."""
     p = path.partition("?")[0]
     seg = unquote_plus(p[len(BEACON):]) if p.startswith(BEACON) else unquote_plus(p)
-    tag, _, event = seg.partition("/")
+    frame, event, _legacy = _pwn_beacon.classify_target(seg)
     raw = unquote_plus(path.partition("?")[2])
     if raw[:1] in ("{", "["):
         try:
             value = json.loads(raw)
         except ValueError:
-            return tag, event, raw, raw or "-", None
+            return frame, event, raw, raw or "-", None
         flat = " ".join("%s=%s" % (k, _json(v)) for k, v in value.items()) \
             if isinstance(value, dict) else _json(value)
-        return tag, event, raw, flat or "-", \
+        return frame, event, raw, flat or "-", \
             value if isinstance(value, dict) else {"value": value}
-    return tag, event, raw, " ".join(p for p in raw.split("&") if p) or "-", \
+    return frame, event, raw, " ".join(p for p in raw.split("&") if p) or "-", \
         _payload_dict(raw)
 
 
@@ -199,8 +199,9 @@ def parse_line(line):
     """One raw log line -> a record dict, or None (not a beacon line).
 
     Both formats are accepted, line by line:
-      dated: 2026-12-11T08:59:20Z 203.0.113.3 /beacon/<tag>%2F<ev>?<payload>
-      bare:                                     /beacon/<tag>%2F<ev>?<payload>
+      dated: 2026-12-11T08:59:20Z 203.0.113.3 /beacon/<stage>?<payload>
+      bare:                                     /beacon/<stage>?<payload>
+      legacy tagged `/beacon/<tag>/<stage>` paths still parse read-only.
     A torn or foreign line is skipped, never guessed into a beacon."""
     line = line.strip()
     if not line:
@@ -218,11 +219,11 @@ def parse_line(line):
                 ip = head[1]
         elif IP_RE.match(head[0]):
             ip = head[0]
-    tag, event, raw, flat, js = decode_beacon(path)
-    if not tag:
+    frame, event, raw, flat, js = decode_beacon(path)
+    if not event:
         return None
     return {"ts": ts, "epoch": _epoch_iso(ts) if ts else 0.0, "ip": ip,
-            "path": path, "tag": tag, "event": event, "raw": raw,
+            "path": path, "frame": frame, "event": event, "raw": raw,
             "flat": flat, "json": js}
 
 
@@ -267,18 +268,6 @@ class BeaconLog:
                 self.recs.append(rec)
         self.pos = st.st_size - len(self.remain.encode("utf-8", "replace"))
         self.size, self.mtime = st.st_size, st.st_mtime_ns
-
-    def newest_tag(self):
-        return self.recs[-1]["tag"] if self.recs else ""
-
-    def of_tag(self, tag, exact=False):
-        """The tag's records, oldest first; the family (<tag>b<N>) unless exact."""
-        fam = re.compile(r"^%sb\d+$" % re.escape(tag)) if tag and not exact else None
-        out = []
-        for rec in self.recs:
-            if rec["tag"] == tag or (fam and fam.match(rec["tag"])):
-                out.append(rec)
-        return out
 
 
 # ---- the verdict (server.py's _verdict_fields, beacons-only) ---------------
@@ -338,55 +327,42 @@ def _plog_stage(js):
     return m.group(1) if m else ""
 
 
-def verdict_fields(log, tag, exact=False):
-    """layer1/layer2/verdict for one tag, derived from its beacons only.
-
-    Stage probes may be pushed under the run tag or under its per-batch tag
-    (<tag>b<N>), so both are read; batch/done payloads carrying `stages` are
-    the fallback when the separate stage beacons are absent."""
+def verdict_fields(log):
+    """layer1/layer2/verdict for the latest run, derived from its beacons."""
     uc1 = pe = D = install = selftest = phasec = None
     run_at = ""
     records = 0
     has_d = has_batch = batch3_bad = separate_stage = False
-    # the install path: whether the page reached it at all, and the last thing
-    # on it that reported.  A run that died before /pl never asked, which is a
-    # different fact from "asked and never answered" - the front door needs it.
     pl_last = ""
     pl_seen = []
-    fam = re.compile(r"^%sb\d+$" % re.escape(tag)) if tag and not exact else None
     for rec in log.recs:
-        t, event, flat = rec["tag"], rec["event"], rec["flat"]
-        same = bool(tag) and t == tag
-        family = bool(fam and fam.match(t))
-        if not (same or family):
-            continue
+        event, flat = rec["event"], rec["flat"]
         records += 1
         if event.startswith("stage/"):
             separate_stage = True
-        if same and event == "D":
+        if event == "D":
             has_d = True
-        if same and event.startswith("batch"):
+        if event.startswith("batch"):
             has_batch = True
-        if same and event == "batch3":
+        if event == "batch3":
             try:
                 json.loads(rec["raw"])
             except ValueError:
                 batch3_bad = True
         if event != "preflight" and not event.startswith("drv/"):
             run_at = rec["ts"] or run_at
-        if same:
-            if event == "D":
-                D = _field(flat, "D")
-            elif event == "pl/install":
-                install = _bool_in(flat, "ret")
-            elif event == "pl/selftest":
-                selftest = _bool_in(flat, "ok")
-            elif event == "pl/phasec":
-                phasec = _bool_in(flat, "ok")
-        if same and event.startswith("pl/"):
+        if event == "D":
+            D = _field(flat, "D")
+        elif event == "pl/install":
+            install = _bool_in(flat, "ret")
+        elif event == "pl/selftest":
+            selftest = _bool_in(flat, "ok")
+        elif event == "pl/phasec":
+            phasec = _bool_in(flat, "ok")
+        if event.startswith("pl/"):
             pl_seen.append(event)
             pl_last = event
-        elif same and event == "plog":
+        elif event == "plog":
             stg = _plog_stage(rec["json"])
             if stg:
                 pl_seen.append("plog " + stg)
@@ -453,20 +429,20 @@ def verdict_fields(log, tag, exact=False):
 
 # ---- the run view around the verdict ---------------------------------------
 
-def d_fields(log, tag, exact=False):
+def d_fields(log):
     """The newest /D beacon's payload fields (D, pageY, A)."""
-    for rec in reversed(log.of_tag(tag, exact)):
-        if rec["tag"] == tag and rec["event"] == "D":
+    for rec in reversed(log.recs):
+        if rec["event"] == "D":
             return {"D": _field(rec["flat"], "D"),
                     "pageY": _field(rec["flat"], "pageY"),
                     "A": _field(rec["flat"], "A"), "at": rec["ts"]}
     return None
 
 
-def device_fields(log, tag, exact=False):
+def device_fields(log):
     """The device line from the newest `build` (fallback `preflight`) beacon."""
     build = pre = None
-    for rec in log.of_tag(tag, exact):
+    for rec in log.recs:
         if rec["event"] == "build":
             build = rec
         elif rec["event"] == "preflight":
@@ -485,16 +461,14 @@ def device_fields(log, tag, exact=False):
     return out
 
 
-def run_counts(log, tag, exact=False):
-    """The batch/reclaim counts of the tag's own beacons (server.py rules)."""
+def run_counts(log):
+    """The batch/reclaim counts of the run's beacons (server.py rules)."""
     batches = landed = 0
     spray = False
     stopped = ""
     beacons = 0
     gates = []
-    for rec in log.of_tag(tag, exact):
-        if rec["tag"] != tag:
-            continue
+    for rec in log.recs:
         beacons += 1
         stopped = rec["event"]
         if rec["event"].startswith("batch"):
@@ -593,7 +567,7 @@ def headline(verdict, counts, gates, live=None):
         return {"text": "LANDED \u00b7 chain complete \u00b7 installer never asked",
                 "level": "warn"}
     if not stopped:
-        return {"text": "NOT READY \u00b7 no beacons for this tag", "level": "warn"}
+        return {"text": "NOT READY \u00b7 no beacons yet", "level": "warn"}
     if stopped.startswith("drv/") or stopped in ("preflight", "abort", "xerr"):
         return {"text": "NOT READY \u00b7 run ended before landing (last: %s)"
                         % stopped, "level": "bad"}
@@ -643,21 +617,11 @@ def log_of(path):
         return log
 
 
-def tag_of(query, log):
-    """The tag a request asks for: ?tag=/u=, else the newest run in the log."""
-    tag = (query.get("tag") or query.get("u") or "").strip()
-    if not tag:
-        tag = log.newest_tag()
-    return tag if TAG_RE.match(tag) else ""
-
-
 def summary(query, path):
-    """The header block for one tag: verdict, /D, device, session, counts."""
-    exact = query.get("exact") in ("1", "true")
+    """The header block for the latest log state (tagless, newest by time)."""
     with _LOCK:
         log = log_of(path)
-        tag = tag_of(query, log)
-        recs = log.of_tag(tag, exact)
+        recs = log.recs
         try:
             st = os.stat(log.path)
         except OSError:
@@ -668,14 +632,13 @@ def summary(query, path):
         if last_rec and last_rec.get("epoch"):
             live = (now - last_rec["epoch"]) < IDLE and \
                 last_rec["event"] not in TERM
-        verdict = verdict_fields(log, tag, exact)
-        counts = run_counts(log, tag, exact)
+        verdict = verdict_fields(log)
+        counts = run_counts(log)
         gates = gate_ladder(counts, verdict)
-        return {"ok": True, "log": log.path, "tag": tag,
-                "newest_tag": log.newest_tag(),
+        return {"ok": True, "log": log.path,
                 "verdict": verdict,
-                "D": d_fields(log, tag, exact),
-                "device": device_fields(log, tag, exact),
+                "D": d_fields(log),
+                "device": device_fields(log),
                 "session": session_fields(log.recs),
                 "counts": counts,
                 "gates": gates,
@@ -694,18 +657,16 @@ def summary(query, path):
 
 
 def rows(query, path, limit=50):
-    """The newest-first stream rows for one tag (`n` clamps to 1..2000)."""
-    exact = query.get("exact") in ("1", "true")
+    """The newest-first stream rows (tagless; `n` clamps to 1..2000)."""
     try:
         n = max(1, min(int(query.get("n") or "50"), 2000))
     except (TypeError, ValueError):
         n = 50
     with _LOCK:
         log = log_of(path)
-        tag = tag_of(query, log)
-        recs = log.of_tag(tag, exact)
-    return {"ok": True, "log": os.path.abspath(path), "tag": tag,
-            "exact": exact, "n": n, "total": len(recs),
+        recs = log.recs
+    return {"ok": True, "log": os.path.abspath(path),
+            "n": n, "total": len(recs),
             "newest_first": True, "rows": _rows_view(recs, n)}
 
 
@@ -715,7 +676,7 @@ def _rows_view(recs, limit):
     for rec in reversed(recs[-limit:]):
         js = rec["json"] if isinstance(rec["json"], dict) else None
         out.append({"i": rec["n"], "time": rec["ts"], "ip": rec["ip"],
-                    "tag": rec["tag"], "event": rec["event"],
+                    "frame": rec["frame"], "event": rec["event"],
                     "path": rec["path"], "body": rec["raw"],
                     "flat": rec["flat"], "json": js})
     return out

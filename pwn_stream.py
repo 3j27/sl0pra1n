@@ -71,7 +71,7 @@ def strip_retry_param(extra):
     """Drop any page-level `retry=` parameter from a query suffix.
 
     Page-level retry was removed: a no-fake/done failure must end the attempt
-    so the supervisor can force-quit and retry with a fresh tag.  Keep the
+    so the supervisor can force-quit and retry on the same boot.  Keep the
     suffix byte-for-byte unchanged when no retry key is present.
     """
     s = extra or ""
@@ -328,7 +328,7 @@ class RollTee(object):
                 return
             self.sink.emit(kind, _text_of(line, kind), 1)
         else:
-            # `<ts> <ip> <tag>/<stage> k=v ...` -> `<tag>/<stage> k=v ...`
+            # `<ts> <ip> <stage> k=v ...` -> `<stage> k=v ...`
             f = line.split(" ", 2)
             self.sink.emit("BCN", f[2] if len(f) == 3 else line, 1)
 

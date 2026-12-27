@@ -298,11 +298,11 @@ function runCase(opt) {
   return {
     heap, R, XA, DP0, SP0, NOC, marks, counters, faults,
     q, grows: () => grows,
-    rep0d: payload(/\/rep0d$/), rep1d: payload(/\/rep1d$/),
-    rep1e: payload(/\/rep1e$/), rep2d: payload(/\/rep2d$/),
+    rep0d: payload(/(?:^|\/)rep0d$/), rep1d: payload(/(?:^|\/)rep1d$/),
+    rep1e: payload(/(?:^|\/)rep1e$/), rep2d: payload(/(?:^|\/)rep2d$/),
     recs: (d) => (d && d.recs) || [],
-    allRecs: () => ((payload(/\/rep1d$/) || {}).recs || []).concat((payload(/\/rep1e$/) || {}).recs || []),
-    json: () => JSON.stringify({ a: payload(/\/rep1d$/), b: payload(/\/rep1e$/), c: payload(/\/rep2d$/) })
+    allRecs: () => ((payload(/(?:^|\/)rep1d$/) || {}).recs || []).concat((payload(/(?:^|\/)rep1e$/) || {}).recs || []),
+    json: () => JSON.stringify({ a: payload(/(?:^|\/)rep1d$/), b: payload(/(?:^|\/)rep1e$/), c: payload(/(?:^|\/)rep2d$/) })
   };
 }
 
@@ -398,7 +398,7 @@ function runCase(opt) {
       SRC.indexOf('if(!PDET&&!PDET2) P.appendChild(D);') > 0 &&
       SRC.indexOf('if(!PDET2) GCB.appendChild(P);') > 0 &&
       SRC.indexOf('if(!PDET&&!PDET2) GCB.appendChild(a); window.__preAnchor=a;') > 0 &&
-      SRC.indexOf("beacon(RUNID+'/pdet'") > 0 &&
+      SRC.indexOf("beacon('pdet'") > 0 &&
       SRC.indexOf('if(!PDET&&!PDET2) P.appendChild(D);') < SRC.indexOf('window.__P=P; window.__D=D;'));
   chk('D the default path is still one false test',
       SRC.indexOf('if(ISOND&&plret){') > 0 && SRC.indexOf('?raw=1') > 0);
@@ -422,8 +422,8 @@ function runCase(opt) {
   /* gckill now runs right after install and before the repair block/flush */
   chk('D nc49 gckill is emitted before the repair block and forced style flush',
       SRC.indexOf("cMK('postinst');") > 0 &&
-      SRC.indexOf("cMK('postinst');") < SRC.indexOf("beacon(PLTAG+'/gckill'") &&
-      SRC.indexOf("beacon(PLTAG+'/gckill'") < SRC.indexOf("if(ISOND&&plret){"));
+      SRC.indexOf("cMK('postinst');") < SRC.indexOf("beacon('gckill'") &&
+      SRC.indexOf("beacon('gckill'") < SRC.indexOf("if(ISOND&&plret){"));
   chk('D advisory #4 A-M1/A-M3: /nodes opt-in, __rep gated, y1 before /nodes',
       BLOCK.indexOf("if((PDET||PDET2)&&q.get('nodes')==='1')") > 0 &&
       BLOCK.indexOf("if(q.get('nodes')==='1') try{ window.__rep=") > 0 &&

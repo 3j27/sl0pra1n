@@ -56,7 +56,6 @@ BOOT_EXPECT_AIR = "A8915001-89F2-4231-9C3F-B6940E72938D"
 DEFAULT_PORT = 8443
 PORT_SCAN_LIMIT = 32          # 8443..8475 is enough for a handful of rigs
 TEARDOWN_S = 30.0             # bound on a cancelled roll's release (see amain)
-DEFAULT_PREFIX = "c8"         # legacy foreground sweep default prefix
 
 
 def _port_free(port):
@@ -203,9 +202,6 @@ def build_parser():
                         "(W18_AUTOMATION=off)")
     p.add_argument("--rolls", type=int, default=None,
                    help="rolls to run (0 = serve only, for a smoke test)")
-    p.add_argument("--prefix", help="tag prefix, c8 -> c8a..c8l "
-                   "(W18_TAG_PREFIX); default: the first free c<N>")
-    # NB: an explicit prefix is obeyed; a spent one hard-fails (driver guard)
     p.add_argument("--force", action="store_true",
                    help="support gate is advisory for this run (W18_FORCE=1)")
     p.add_argument("--verbose", type=int, default=None,
@@ -227,9 +223,6 @@ def build_parser():
                         "TUI (visualizer.py --follow); q stops the run.  Needs "
                         "an interactive terminal; without one the pwn runs "
                         "normally and prints the attach command")
-    p.add_argument("--viz-tag", default=None, metavar="TAG",
-                   help="with --visualize: pin one roll tag instead of "
-                        "auto-following the newest one")
     p.add_argument("--viz-poll", type=float, default=0.35, metavar="SECS",
                    help="with --visualize: beacon log poll interval (default "
                         "0.35)")
@@ -266,7 +259,7 @@ class LogFile(object):
     cert warnings, tracebacks) -- so the file holds what the terminal held,
     which is what the hand-redirected `./pwn > pwn-air.log 2>&1` used to give.
     Nothing here is a record: `data/beacons*.log`, `w18-events.jsonl` and
-    `data/runs/<tag>/` are, and they are written BEFORE the stream line.
+    `data/runs/<run>/` are, and they are written BEFORE the stream line.
     """
 
     def __init__(self, path):
@@ -425,7 +418,7 @@ def _running_pwn_pid(cfg):
     """A live pwn already using this data tree, or None.
 
     Refusing here is deliberate: a second pwn would share data/beacons.log,
-    data/runs/<tag>/ and possibly the listener, which is exactly how a live
+    data/runs/<run>/ and possibly the listener, which is exactly how a live
     nc37 roll must never be disturbed.  Watching an existing roll is the
     read-only `./visualizer.py --follow <data>/beacons.log`.
     """
@@ -449,7 +442,7 @@ def _scrub_visualize_argv(argv):
         if name in VIZ_FLAGS:
             i += 1
             continue
-        if name in ("--viz-tag", "--viz-poll"):
+        if name in ("--viz-poll",):
             if "=" in t:
                 i += 1
             else:
@@ -582,9 +575,8 @@ def visualize_run(cfg, argv, a):
 
     sys.stderr.write(
         "pwn: visualizer: pwn pid=%d · stream %s\n"
-        "pwn: following %s%s · q quits (and stops the pwn)\n"
-        % (proc.pid, log_path, beacons,
-           "" if not a.viz_tag else " (tag %s)" % a.viz_tag))
+        "pwn: following %s · q quits (and stops the pwn)\n"
+        % (proc.pid, log_path, beacons))
     sys.stderr.flush()
 
     old_term = old_hup = None
@@ -602,7 +594,7 @@ def visualize_run(cfg, argv, a):
     rc = 0
     try:
         viz.replay_live(
-            beacons, tag=a.viz_tag, speed=1.0,
+            beacons, speed=1.0,
             use_color=(a.color != "never"),
             poll_interval=a.viz_poll)
     except Exception as exc:
@@ -696,13 +688,6 @@ class Config(object):
         self.udid = asked_udid or DEFAULT_UDID
         self.udid_error = None
         self.page = a.page or env.get("W18_PAGE") or DEFAULT_PAGE
-        # Tag prefix: asked-for is obeyed (the driver's reuse guard then
-        # hard-fails, loudly, on a spent prefix); unasked-for DEFAULTS TO THE
-        # FIRST FREE ONE, because a tag is a run id (`data/runs/<tag>/`, and
-        # /status unions its beacons) and the default `c8` was spent long ago.
-        asked_prefix = a.prefix or env.get("W18_TAG_PREFIX") or ""
-        self.prefix_explicit = asked_prefix.strip() != ""
-        self.prefix = asked_prefix.strip() or DEFAULT_PREFIX
         self.rolls = 12 if a.rolls is None else max(0, int(a.rolls))
         self.force = bool(a.force or truthy(env.get("W18_FORCE")))
         self.extra = _stream.strip_retry_param(env.get("W18_EXTRA") or "")
@@ -822,9 +807,6 @@ class Config(object):
             env["W18_HTTP"] = "1"
         beacons = env.get("W18_BEACONS") or os.path.join(self.data,
                                                          "beacons.log")
-        # No historical log/run-dir scan on startup: tags are cheap run ids,
-        # not a global uniqueness registry.
-        env["W18_TAG_PREFIX"] = self.prefix
         env["W18_BEACONS"] = beacons
         # pymobiledevice3 subcommands without --udid (crash ls, processes,
         # developer dvt) follow the SELECTED device, as the legacy sweep did.
@@ -1014,10 +996,10 @@ def serve_in_thread(cfg, sink, server):
             fh.write(banner + "\n")
             if bf_line:
                 fh.write(bf_line + "\n")
-            fh.write("pwn start %s pid=%d log=%s prefix=%s rolls=%d "
+            fh.write("pwn start %s pid=%d log=%s rolls=%d "
                      "verbose=%d\n" % (_stream.stamp(), os.getpid(),
                                        cfg.log_path or "(terminal only)",
-                                       cfg.prefix, cfg.rolls, cfg.verbose))
+                                       cfg.rolls, cfg.verbose))
     except OSError:
         pass
     if bf_line:
@@ -1213,7 +1195,7 @@ def check(cfg, sink):
             msg = "%s (%s)" % (msg, pwn_pmd.INSTALL_HINT)
         err("support table did not resolve: %s" % msg)
 
-    # 5. the URL composes: levers + os= + tag + W18_EXTRA, one source each
+    # 5. the URL composes: levers + os= + W18_EXTRA, one source each
     try:
         ips = s.local_ipv4s() or []
     except Exception:
@@ -1229,7 +1211,7 @@ def check(cfg, sink):
                 % cfg.udid)
         else:
             ok("attach host %s, os=%s" % (display_host, os_key))
-            ok("url %s/r/%sa?%s" % (cfg.attach_server, cfg.prefix, levers))
+            ok("url %s/r?%s" % (cfg.attach_server, levers))
     elif not ip:
         if cfg.ip.startswith("127."):
             err("local IPv4 is loopback (%s) -- no non-loopback IPv4 the "
@@ -1261,9 +1243,9 @@ def check(cfg, sink):
                           "cached/embedded/configured chain (%s); serve will "
                           "stay offline and fall back to CA"
                           % (want_host, why or "unavailable"), 0)
-        ok("url %s://%s:%d/%s?u=%sa&os=%s&%s%s"
+        ok("url %s://%s:%d/%s?os=%s&%s%s"
            % ("http" if cfg.http else "https", display_host, cfg.port, page,
-              cfg.prefix, os_key, levers,
+              os_key, levers,
               ("&" + cfg.extra) if cfg.extra else ""))
 
     # 6. the beacons tree is writable (never touches beacons.log itself)

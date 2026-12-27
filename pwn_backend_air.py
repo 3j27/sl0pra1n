@@ -20,7 +20,7 @@ What changed vs the shell, deliberately and only:
     exact bytes and puts the same lines on the terminal.
   * `bk_status` is built in-process from `server.Handler._run` through a
     document grabber -- the SAME builder that served
-    `curl -sk .../status?json=1&tag=X`, so the bytes in status.json are
+    `curl -sk .../status?json=1`, so the bytes in status.json are
     unchanged and the hardcoded lab IP disappears from the status path.
   * every FQ/RELAUNCH line goes to `data/state/campaign8-loop.log` exactly as
     before AND to the tty.
@@ -309,25 +309,13 @@ def return_key_candidates(env=None):
     return [c.strip() for c in raw.split(",") if c.strip()]
 
 
-def tag_of_url(url):
-    """The run tag a chain URL carries: ?u=<tag>, or the /r/<tag> alias."""
-    try:
-        parts = urllib.parse.urlsplit(url)
-        q = urllib.parse.parse_qs(parts.query)
-        if q.get("u"):
-            return q["u"][0]
-        m = re.match(r"^/r/([A-Za-z0-9_.-]+)$", parts.path)
-        return m.group(1) if m else ""
-    except ValueError:
-        return ""
-
 # ---- chain open-gate evidence helpers ------------------------------------
 # One process-wide lock guards the hold-marker check before every FQ/tap/tab/
 # nav action; a held page's marker is never bypassed by a backend helper.
 _OPEN_GATE_LOCK = threading.RLock()
 _HELD_PAGES = set()
 OPEN_GATE_VERDICTS = ("VERIFIED", "NO_NAV", "NAV_NO_BEACON",
-                      "NAV_WRONG_TAG", "NAV_WRONG_PARAMS", "IN_FLIGHT",
+                      "NAV_WRONG_PARAMS", "IN_FLIGHT",
                       "HOLD_REFUSED", "FQ_REQUIRED")
 
 
@@ -346,15 +334,16 @@ def _row_open_digest(row):
         return None
 
 
-def open_gate_verdict(rows, expected_tag, expected_digest, beacon_seen,
+def open_gate_verdict(rows, expected_digest, beacon_seen,
                       elapsed, verify_s, had_event_file=False):
     """Pure verdict for one open-gate verification snapshot.
 
     rows are the server event rows appended since the pre-commit baseline.
     Parameters m/_pad/retry and os are excluded by the digest comparison.
+    The active protocol is tagless: a /r hop or chain-page GET is judged by
+    its effective-param digest, never by a tag.
     """
     rows = [r for r in (rows or []) if isinstance(r, dict)]
-    tag = expected_tag or ""
     page = "w18-gcquiet4-gck-quiet2-pq.html"
     try:
         import server as _server
@@ -368,46 +357,29 @@ def open_gate_verdict(rows, expected_tag, expected_digest, beacon_seen,
         method = str(r.get("method") or "GET").strip().upper()
         if method != "GET":
             continue
-        if path.startswith("/r/"):
-            htag = str(r.get("tag") or "") or path[3:].split("/", 1)[0]
-            hops.append((htag, _row_open_digest(r), r))
+        if path in ("/r", "/r/") or path.startswith("/r/"):
+            hops.append((_row_open_digest(r), r))
         elif path == "/" + page or path.endswith("/" + page):
-            dtag = str(r.get("tag") or "")
-            docs.append((dtag, _row_open_digest(r), r))
-    # Any chain-page request for a different tag is a wrong-tag navigation
-    # (typically a restored old tab or garbled URL), never ignored.
-    for htag, _dig, _r in hops:
-        if htag and htag != tag:
-            return "NAV_WRONG_TAG"
-    for dtag, _dig, _r in docs:
-        if dtag and dtag != tag:
-            return "NAV_WRONG_TAG"
+            docs.append((_row_open_digest(r), r))
     exp = expected_digest or ""
     target_hops = []
-    for htag, dig, r in hops:
-        if htag == tag:
-            if exp and dig and dig != exp:
-                return "NAV_WRONG_PARAMS"
-            target_hops.append(r)
+    for dig, r in hops:
+        if exp and dig and dig != exp:
+            return "NAV_WRONG_PARAMS"
+        target_hops.append(r)
     target_docs = []
-    for dtag, dig, r in docs:
-        if dtag == tag:
-            if exp and dig and dig != exp:
-                return "NAV_WRONG_PARAMS"
-            target_docs.append(r)
+    for dig, r in docs:
+        if exp and dig and dig != exp:
+            return "NAV_WRONG_PARAMS"
+        target_docs.append(r)
     if beacon_seen:
         if target_docs or not rows:
             return "VERIFIED"
-        # A beacon without the document GET row is still a loaded page when
-        # the event log predates this gate, but when server rows exist the
-        # GET digest is required evidence.
         if not had_event_file:
             return "VERIFIED"
     if target_docs:
         return "IN_FLIGHT" if elapsed < verify_s else "NAV_NO_BEACON"
     if target_hops or docs:
-        # IN_FLIGHT (hop/hung GET, no beacon) waits bounded by verify_s and
-        # then decays to NAV_NO_BEACON -- a hung GET can never block forever.
         return "IN_FLIGHT" if elapsed < verify_s else "NAV_NO_BEACON"
     if elapsed < verify_s:
         return "IN_FLIGHT"
@@ -417,7 +389,7 @@ def open_gate_verdict(rows, expected_tag, expected_digest, beacon_seen,
 def idle_chain_rows(rows):
     """Chain-relevant rows only, from an IDLE pre-commit event tail.
 
-    Only a device GET of a chain hop (/r/<tag>/...) or of the chain page
+    Only a device GET of a chain hop (/r) or of the chain page
     (.../server.PAGE) is restored chain activity.  Background device
     traffic the server also logs during IDLE (/, /params, /live/stream,
     status/assets, beacons) and non-GET methods must not trip IDLE
@@ -438,29 +410,10 @@ def idle_chain_rows(rows):
         if method != "GET":
             continue
         path = str(r.get("path") or "")
-        if (path.startswith("/r/")
+        if (path in ("/r", "/r/") or path.startswith("/r/")
                 or path == "/" + page or path.endswith("/" + page)):
             out.append(r)
     return out
-
-
-def open_row_tag(row):
-    """The chain tag an event row belongs to (path-derived for hops).
-
-    Mirrors open_gate_verdict's hop classification: a /r/<tag>/... row
-    with an empty tag field still names its tag via the path, so a
-    restored old hop is detected as foreign even when the server could
-    not resolve the run tag from the query.
-    """
-    if not isinstance(row, dict):
-        return ""
-    t = str(row.get("tag") or "")
-    if t:
-        return t
-    path = str(row.get("path") or "")
-    if path.startswith("/r/"):
-        return path[3:].split("/", 1)[0]
-    return ""
 
 
 # Policy 2026-12-17: a gated hold is INDEFINITE -- it ends when the renderer
@@ -530,7 +483,6 @@ class AirBackend(object):
         self._needs_fq = False        # set by open-gate fail-closed verdicts
         self._last_fq = {}            # last bk_clean_start structured result
         self._last_epoch = None
-        self._open_held_tag = None
 
     # ------------------------------------------------------------ helpers
     def logline(self, text, kind=None, level=0):
@@ -693,12 +645,13 @@ class AirBackend(object):
         return len(PID_QUOTED.findall(out or "")) == 0
 
     # ---------------------------------------------- verified clean-start
-    def _run_dir(self, tag, run=None):
+    def _run_dir(self, run=None):
         if run:
             return run
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
         return os.path.join(getattr(self.cfg, "runs", "") or
                             os.path.join(getattr(self.cfg, "data", "") or "",
-                                         "runs"), tag)
+                                         "runs"), "run-%s" % stamp)
 
     def _hold_marker_path(self):
         return os.path.join(getattr(self.cfg, "data", "") or "", "state",
@@ -716,12 +669,12 @@ class AirBackend(object):
             # A corrupt marker is still a marker: fail closed.
             return {"path": path, "corrupt": True}
 
-    def _publish_fq(self, tag, epoch, safari_pids, wc_pids, verified,
+    def _publish_fq(self, epoch, safari_pids, wc_pids, verified,
                     source="clean_start", now=None):
         try:
             import server as _server
             return _server.publish_fq_event(
-                getattr(self.cfg, "data", "") or "", tag, epoch,
+                getattr(self.cfg, "data", "") or "", epoch,
                 safari_pids=safari_pids, webcontent_pids=wc_pids,
                 verified=verified, now=now, source=source)
         except Exception:
@@ -867,7 +820,7 @@ class AirBackend(object):
             return True
         return False
 
-    async def _prekill_close_all_tabs(self, tag, steps=None, wait_s=24.0,
+    async def _prekill_close_all_tabs(self, run_label, steps=None, wait_s=24.0,
                                       max_rounds=2, settle_s=1.0,
                                       launch_timeout=25.0):
         """Close restored Safari tabs BEFORE pkill.
@@ -897,8 +850,8 @@ class AirBackend(object):
             if rc != 0:
                 out.update({"ok": False,
                             "detail": "preclose launch rc=%s" % rc})
-                self.logline("FQ-PRECLOSE launch failed tag=%s rc=%s %s"
-                             % (tag, rc, (err or "").strip()[:100]),
+                self.logline("FQ-PRECLOSE launch failed run=%s rc=%s %s"
+                             % (run_label, rc, (err or "").strip()[:100]),
                              "FQ", 0)
                 return out
             out["launched"] = True
@@ -910,9 +863,9 @@ class AirBackend(object):
                 if time.time() - t0 >= launch_timeout:
                     break
                 await asyncio.sleep(1.0)
-            self.logline("FQ-PRECLOSE launched Safari tag=%s pid=[%s] to "
+            self.logline("FQ-PRECLOSE launched Safari run=%s pid=[%s] to "
                          "close restored tabs before kill"
-                         % (tag, pid or "?"), "FQ", 1)
+                         % (run_label, pid or "?"), "FQ", 1)
             if settle_s:
                 await asyncio.sleep(settle_s)
         tabs = None
@@ -925,8 +878,8 @@ class AirBackend(object):
         if tabs is None:
             out["tabs"] = []
             out["cleared"] = True
-            self.logline("FQ-PRECLOSE telemetry unavailable tag=%s -- no "
-                         "inspectable restored tab before kill" % tag,
+            self.logline("FQ-PRECLOSE telemetry unavailable run=%s -- no "
+                         "inspectable restored tab before kill" % run_label,
                          "FQ", 1)
             return out
         out["tabs"] = tabs
@@ -979,7 +932,7 @@ class AirBackend(object):
         out["cleared"] = not self._has_chain_tab(tabs)
         return out
 
-    async def bk_clean_start(self, tag, run=None, hold_released=False,
+    async def bk_clean_start(self, run=None, hold_released=False,
                              now=None, source="clean_start"):
         """Verified clean start: hold guard -> pre-kill close-all tabs ->
         kill -> zero -> launch -> new pid -> no-restored-tab verification
@@ -991,7 +944,8 @@ class AirBackend(object):
         caller must surface it and never spin FQ unbounded.  Unverified
         W18_SKIP_FQ is diagnostic only (verified=false).
         """
-        rd = self._run_dir(tag, run)
+        rd = self._run_dir(run)
+        run_label = os.path.basename(rd.rstrip("/")) or "run"
         try:
             os.makedirs(rd, exist_ok=True)
         except OSError:
@@ -1001,19 +955,17 @@ class AirBackend(object):
             marker = self._read_hold_marker()
             held_pages = bool(_HELD_PAGES)
         if marker is not None and not hold_released:
-            self.logline("FQ-REFUSED tag=%s held marker=%s"
-                         % (tag, self._hold_marker_path()), "FQ", 0)
-            return {"ok": False, "verified": False, "tag": tag,
-                    "verdict": "HOLD_REFUSED", "held": True, "epoch": None,
+            self.logline("FQ-REFUSED run=%s held marker=%s"
+                         % (run_label, self._hold_marker_path()), "FQ", 0)
+            return {"ok": False, "verified": False,                     "verdict": "HOLD_REFUSED", "held": True, "epoch": None,
                     "detail": "valid hold marker exists; release explicitly "
                               "only after a legitimate death transition or "
                               "operator approval with: "
                               "./pwn recover --clear-hold"}
         if held_pages and not hold_released:
-            self.logline("FQ-REFUSED tag=%s held_pages=%s"
-                         % (tag, ",".join(sorted(_HELD_PAGES))), "FQ", 0)
-            return {"ok": False, "verified": False, "tag": tag,
-                    "verdict": "HOLD_REFUSED", "held": True, "epoch": None,
+            self.logline("FQ-REFUSED run=%s held_pages=%s"
+                         % (run_label, ",".join(sorted(_HELD_PAGES))), "FQ", 0)
+            return {"ok": False, "verified": False,                     "verdict": "HOLD_REFUSED", "held": True, "epoch": None,
                     "detail": "in-process held page active"}
         if (os.environ.get("W18_SKIP_FQ") or "").strip().lower() in (
                 "1", "true", "yes", "on"):
@@ -1031,13 +983,13 @@ class AirBackend(object):
                 fh.write(sp or "")
             with open(fq, "a", encoding="utf-8") as fh:
                 fh.write("=== FQ-SKIP %s %s verified=false\n"
-                         % (tag, _stream.stamp()))
+                         % (run_label, _stream.stamp()))
             self.logline("FQ-SKIP %s safari=[%s] wc=[%s] verified=false"
-                         % (tag, sp or "?", ",".join(wp)), "FQ", 1)
-            self._publish_fq(tag, None, [sp] if sp else [], wp, False,
+                         % (run_label, sp or "?", ",".join(wp)), "FQ", 1)
+            self._publish_fq(None, [sp] if sp else [], wp, False,
                              source="fq-skip", now=now)
             return {"ok": False, "verified": False, "diagnostic": True,
-                    "tag": tag, "verdict": "FQ_SKIP_UNVERIFIED",
+                    "verdict": "FQ_SKIP_UNVERIFIED",
                     "epoch": None, "safari_pre": sp or "",
                     "safari_new": sp or "", "safari_pids": [sp] if sp else [],
                     "webcontent_pids": wp, "wc_pre": ",".join(wp),
@@ -1058,10 +1010,9 @@ class AirBackend(object):
             "W18_CLEAN_PRECLOSE_ROUNDS", max(1, max_close))))
 
         def _fail(detail, **extra):
-            self._publish_fq(tag, None, [], [], False,
+            self._publish_fq(None, [], [], False,
                              source="clean-start-fail", now=now)
-            out = {"ok": False, "verified": False, "tag": tag,
-                   "verdict": "FQ_FAIL", "epoch": None, "detail": detail}
+            out = {"ok": False, "verified": False,                    "verdict": "FQ_FAIL", "epoch": None, "detail": detail}
             out.update(extra)
             return out
         last = {}
@@ -1077,26 +1028,25 @@ class AirBackend(object):
                       encoding="utf-8") as fh:
                 fh.write(wc_pre_text or "")
             self.logline("FQ %s cycle=%d safari_pre=[%s] wc_pre=[%s] %s"
-                         % (tag, cycle, saf_pre or "?", ",".join(wp),
+                         % (run_label, cycle, saf_pre or "?", ",".join(wp),
                             _stream.stamp()), "FQ", 1)
             with open(fq, "a", encoding="utf-8") as fh:
                 fh.write("=== FQ %s cycle=%d %s\n"
-                         % (tag, cycle, _stream.stamp()))
+                         % (run_label, cycle, _stream.stamp()))
             steps = []
             # PRE-KILL CLOSE-ALL: clear session-restored tabs before killing
             # Safari so the fresh launch starts with no old chain page to
             # restore.  Hold guard is inside the helper before every action.
             preclose = await self._prekill_close_all_tabs(
-                tag, steps=steps, wait_s=tabs_wait,
+                run_label, steps=steps, wait_s=tabs_wait,
                 max_rounds=preclose_rounds, settle_s=settle_s,
                 launch_timeout=new_timeout)
             if preclose.get("detail") == "held":
-                return {"ok": False, "verified": False, "tag": tag,
-                        "verdict": "HOLD_REFUSED", "held": True,
+                return {"ok": False, "verified": False,                         "verdict": "HOLD_REFUSED", "held": True,
                         "epoch": None, "detail": "hold marker appeared"}
             self.logline("FQ-PRECLOSE %s cycle=%d launched=%s rounds=%d "
                          "cleared=%s remaining=%s %s"
-                         % (tag, cycle, preclose.get("launched"),
+                         % (run_label, cycle, preclose.get("launched"),
                             preclose.get("rounds", 0),
                             preclose.get("cleared"),
                             ",".join(str(e.get("url") or "")
@@ -1125,7 +1075,7 @@ class AirBackend(object):
                 fh.write("rc-pkill-webcontent=%s\n" % rc2)
             if rc1 not in (0, 1) or rc2 not in (0, 1):
                 self.logline("FQ-FAIL %s kill rc safari=%s wc=%s"
-                             % (tag, rc1, rc2), "FQ", 0)
+                             % (run_label, rc1, rc2), "FQ", 0)
                 return _fail("pkill failed safari=%s wc=%s" % (rc1, rc2),
                              cycle=cycle)
             # VERIFY_ZERO (strict bounded poll; no launch on timeout)
@@ -1142,7 +1092,7 @@ class AirBackend(object):
             zero_ok = (not s_pid or s_pid == "0") and not w_live
             self.logline("FQ-DONE %s cycle=%d wait=%.1fs safari=%s wc=%s "
                          "zero=%s %s"
-                         % (tag, cycle, time.time() - t0, s_pid or "?",
+                         % (run_label, cycle, time.time() - t0, s_pid or "?",
                             len(w_live), zero_ok, _stream.stamp()), "FQ", 1)
             with open(fq, "a", encoding="utf-8") as fh:
                 fh.write("zero=%s wait=%.2f\n" % (zero_ok,
@@ -1184,7 +1134,7 @@ class AirBackend(object):
                 fh.write(",".join(w_now))
             self.logline("RELAUNCH %s cycle=%d rc=%s safari_new=[%s] "
                          "wait=%.1fs new_ok=%s %s"
-                         % (tag, cycle, rc3, s_new or "?", time.time() - t1,
+                         % (run_label, cycle, rc3, s_new or "?", time.time() - t1,
                             new_ok, _stream.stamp()), "FQ", 1)
             if not new_ok:
                 return _fail("no verified fresh Safari pid (old=%s new=%s)"
@@ -1212,26 +1162,26 @@ class AirBackend(object):
                 # inspectable tabs" and rely on the open-gate IDLE guard to
                 # fail closed on any restored chain-page GET.
                 telemetry_unavailable = True
-                self.logline("FQ-TAB telemetry unavailable tag=%s cycle=%d "
+                self.logline("FQ-TAB telemetry unavailable run=%s cycle=%d "
                              "-- treating as no inspectable tabs; relying "
                              "on open-gate IDLE guard"
-                             % (tag, cycle), "FQ", 0)
+                             % (run_label, cycle), "FQ", 0)
                 tabs = []
             else:
                 restored = [str(e.get("url") or "") for e in tabs
                             if isinstance(e, dict)]
                 if self._has_chain_tab(tabs):
-                    self.logline("FQ-TAB fresh-launch RESTORED tag=%s "
+                    self.logline("FQ-TAB fresh-launch RESTORED run=%s "
                                  "cycle=%d urls=%s (preclose=%s) -- "
                                  "applying bounded cleanup"
-                                 % (tag, cycle,
+                                 % (run_label, cycle,
                                     ",".join(restored) or "?",
                                     "cleared" if preclose.get("cleared")
                                     else "incomplete"), "FQ", 0)
                 else:
                     self.logline("FQ-TAB fresh-launch clean (no restored "
-                                 "chain tab) tag=%s cycle=%d urls=%s"
-                                 % (tag, cycle,
+                                 "chain tab) run=%s cycle=%d urls=%s"
+                                 % (run_label, cycle,
                                     ",".join(restored) or "-"), "FQ", 1)
             while (self._has_chain_tab(tabs)
                    and rounds_done < max_close):
@@ -1239,12 +1189,11 @@ class AirBackend(object):
                 close_fail = await self._close_tab_round(
                     "close-round-%d" % rounds_done, steps)
                 if close_fail == "held":
-                    return {"ok": False, "verified": False, "tag": tag,
-                            "verdict": "HOLD_REFUSED", "held": True,
+                    return {"ok": False, "verified": False,                             "verdict": "HOLD_REFUSED", "held": True,
                             "epoch": None, "detail": "hold marker appeared"}
                 if close_fail:
-                    self.logline("FQ-TAB close failed tag=%s cycle=%d %s"
-                                 % (tag, cycle, close_fail), "FQ", 0)
+                    self.logline("FQ-TAB close failed run=%s cycle=%d %s"
+                                 % (run_label, cycle, close_fail), "FQ", 0)
                     break
                 # Post-close refresh: poll to the bounded deadline so a
                 # transient telemetry gap cannot leave stale pre-close tabs
@@ -1266,29 +1215,28 @@ class AirBackend(object):
                     telemetry_unavailable = True
                     blank_needed = True
                     self.logline("FQ-TAB telemetry unavailable after close "
-                                 "tag=%s cycle=%d round=%d -- blanking active "
+                                 "run=%s cycle=%d round=%d -- blanking active "
                                  "tab then re-checking"
-                                 % (tag, cycle, rounds_done), "FQ", 0)
+                                 % (run_label, cycle, rounds_done), "FQ", 0)
                     tabs = []
                     break
                 tabs = fresh
             if blank_needed and not self._has_chain_tab(tabs):
                 bfail = await self._blank_active_tab(steps)
                 if bfail == "held":
-                    return {"ok": False, "verified": False, "tag": tag,
-                            "verdict": "HOLD_REFUSED", "held": True,
+                    return {"ok": False, "verified": False,                             "verdict": "HOLD_REFUSED", "held": True,
                             "epoch": None, "detail": "hold marker appeared"}
                 if bfail:
-                    self.logline("FQ-TAB blank failed tag=%s cycle=%d %s"
-                                 % (tag, cycle, bfail), "FQ", 0)
+                    self.logline("FQ-TAB blank failed run=%s cycle=%d %s"
+                                 % (run_label, cycle, bfail), "FQ", 0)
                 else:
                     await asyncio.sleep(0.5)
                     tnew = await self._opened_tabs()
                     if tnew is not None:
                         tabs = tnew
-                    self.logline("FQ-TAB blanked restored active tab tag=%s "
+                    self.logline("FQ-TAB blanked restored active tab run=%s "
                                  "cycle=%d remaining=%s"
-                                 % (tag, cycle,
+                                 % (run_label, cycle,
                                     ",".join(str(e.get("url") or "")
                                              for e in (tabs or [])
                                              if isinstance(e, dict)) or "-"),
@@ -1308,16 +1256,15 @@ class AirBackend(object):
                     fh.write("=== FQ-EPOCH %s epoch=%s verified=true "
                              "safari_pre=%s safari_new=%s wc_pre=%s "
                              "cycles=%d close_rounds=%d\n"
-                             % (tag, epoch, saf_pre or "?", s_new or "?",
+                             % (run_label, epoch, saf_pre or "?", s_new or "?",
                                 ",".join(wp), cycle, rounds_done))
-                self._publish_fq(tag, epoch,
+                self._publish_fq(epoch,
                                  [x for x in (saf_pre, s_new) if x],
                                  wp, True, source=source, now=now)
                 self._needs_fq = False
                 self._last_epoch = epoch
                 self._last_fq = {
-                    "ok": True, "verified": True, "tag": tag,
-                    "verdict": "VERIFIED", "epoch": epoch,
+                    "ok": True, "verified": True,                     "verdict": "VERIFIED", "epoch": epoch,
                     "safari_pre": saf_pre or "",
                     "safari_new": s_new or "",
                     "safari_pids": [x for x in (saf_pre, s_new) if x],
@@ -1330,16 +1277,16 @@ class AirBackend(object):
                     "fq_published": True,
                 }
                 self.logline("FQ-EPOCH %s epoch=%s safari=[%s] verified=true "
-                             "%s" % (tag, epoch, s_new or "?",
+                             "%s" % (run_label, epoch, s_new or "?",
                                      _stream.stamp()), "FQ", 1)
                 return self._last_fq
             last = {"remaining": [
                 str(e.get("url") or "") for e in (tabs or [])
                 if isinstance(e, dict)], "cycles": cycle,
                 "close_rounds": rounds_done}
-            self.logline("FQ-TAB restored tabs remain tag=%s cycle=%d "
+            self.logline("FQ-TAB restored tabs remain run=%s cycle=%d "
                          "rounds=%d remaining=%s"
-                         % (tag, cycle, rounds_done,
+                         % (run_label, cycle, rounds_done,
                             ",".join(last["remaining"]) or "?"), "FQ", 0)
         # Bounded cycles exhausted (restored tabs, or telemetry never became
         # verifiable): PARK and block -- fail closed, never an unbounded FQ
@@ -1349,18 +1296,17 @@ class AirBackend(object):
             park = await self.bk_park()
         except Exception as exc:
             park = {"error": repr(exc)[:160]}
-        self._publish_fq(tag, None, [], [], False, source="clean-start-blocked",
+        self._publish_fq(None, [], [], False, source="clean-start-blocked",
                          now=now)
         telemetry_unverifiable = any(
             "telemetry unavailable" in str(x) for x in
             (last.get("remaining") or []))
-        self.logline("CLEAN-START-BLOCKED tag=%s cycles=%d remaining=%s "
+        self.logline("CLEAN-START-BLOCKED run=%s cycles=%d remaining=%s "
                      "parked=%s -- operator action required"
-                     % (tag, max_cycles,
+                     % (run_label, max_cycles,
                         ",".join(last.get("remaining") or []) or "?",
                         json.dumps(park, sort_keys=True)), "FQ", 0)
-        return {"ok": False, "verified": False, "tag": tag,
-                "verdict": "CLEAN_START_BLOCKED", "blocked": True,
+        return {"ok": False, "verified": False,                 "verdict": "CLEAN_START_BLOCKED", "blocked": True,
                 "parked": park, "epoch": None, "cycles": max_cycles,
                 "remaining": last.get("remaining") or [],
                 "detail": ("opened-tabs telemetry never became available "
@@ -1403,9 +1349,9 @@ class AirBackend(object):
                 "detail": ("restored/extra tab(s): " + ",".join(bad))
                 if bad else ""}
 
-    async def bk_fresh(self, tag, run):
+    async def bk_fresh(self, run):
         """Compatibility wrapper over bk_clean_start (legacy tuple result)."""
-        res = await self.bk_clean_start(tag, run)
+        res = await self.bk_clean_start(run)
         self.last_clean_start = res
         if not res.get("verified"):
             return ("", "", "", "")
@@ -1422,16 +1368,13 @@ class AirBackend(object):
                 or os.path.join(getattr(self.cfg, "data", "") or "",
                                 "beacons.log"))
 
-    def _tag_seen(self, tag, off):
-        """Has any /beacon/<tag> row from the DEVICE appeared since `off`?
+    def _beacon_seen(self, off):
+        """Has any device beacon appeared since byte offset `off`?
 
-        The driver's own bookkeeping rows are written to the same file as
-        `127.0.0.1 /beacon/<tag>/drv/...`; counting one of those would report
-        a navigation that never happened (the open record is written before
-        the page has loaded), so loopback rows are skipped.
+        Driver bookkeeping rows (`127.0.0.1 ... /beacon/drv/...`) are skipped:
+        counting one would report a navigation that never happened.  Active
+        paths are tagless; a fixed child frame beacon also counts.
         """
-        if not tag:
-            return False
         try:
             with open(self._beacons_path(), "r", encoding="utf-8",
                       errors="replace") as fh:
@@ -1439,12 +1382,19 @@ class AirBackend(object):
                 data = fh.read()
         except OSError:
             return False
-        pat = re.compile(r"/beacon/%s(?:%%2F|/)" % re.escape(tag))
         for line in data.splitlines():
             parts = line.split(" ", 2)
-            if len(parts) >= 2 and parts[1] == "127.0.0.1":
+            if len(parts) < 3 or parts[1] == "127.0.0.1":
                 continue
-            if pat.search(line):
+            if "/beacon/" not in parts[2]:
+                continue
+            target = urllib.parse.unquote(parts[2]).split("?", 1)[0]
+            i = target.find("/beacon/")
+            if i < 0:
+                continue
+            import pwn_beacon as _pb
+            _frame, stage, _legacy = _pb.classify_target(target[i + 8:])
+            if stage and not stage.startswith("drv/"):
                 return True
         return False
 
@@ -1495,7 +1445,7 @@ class AirBackend(object):
         except Exception:
             return offset, []
 
-    def _open_guard(self, rec, tag):
+    def _open_guard(self, rec):
         """Hold-marker guard under the shared lock before FQ/tap/tab/nav."""
         with _OPEN_GATE_LOCK:
             doc = self._read_hold_marker()
@@ -1509,13 +1459,12 @@ class AirBackend(object):
                                  "./pwn recover --clear-hold"
                                  if doc is not None else
                                  "in-process held page active")
-                self.logline("OPEN-REFUSED %s tag=%s -- held page never "
-                             "touched" % (rec["detail"], tag or "?"),
-                             "OPEN", 0)
+                self.logline("OPEN-REFUSED %s -- held page never touched"
+                             % rec["detail"], "OPEN", 0)
                 return False
         return True
 
-    async def bk_reload_page(self, tag=""):
+    async def bk_reload_page(self):
         """Reload the unheld no-fake page in place via WebInspector eval.
 
         Proven Air second-load path (Auto2): location.reload() in the same
@@ -1523,8 +1472,7 @@ class AirBackend(object):
         or a fresh HID navigation does not.  Hold marker is checked before
         the eval; callers only invoke this on an unheld no-fake page.
         """
-        import json as _json
-        rec = {"ok": False, "mode": "eval-reload", "tag": tag or "",
+        rec = {"ok": False, "mode": "eval-reload",
                "page_id": "", "detail": ""}
         with _OPEN_GATE_LOCK:
             if self._read_hold_marker() is not None or _HELD_PAGES:
@@ -1544,21 +1492,10 @@ class AirBackend(object):
                 if pt and pt != "web_page":
                     continue
                 u = str(ent.get("url") or "")
-                if tag and (("u=" + tag) in u or ("/r/" + tag) in u):
+                if u and not u.startswith("about:"):
                     page_id = str(ent.get("page_id") or ent.get("page_key")
                                   or "")
                     break
-            if not page_id:
-                for ent in tabs:
-                    if not isinstance(ent, dict):
-                        continue
-                    pt = ent.get("page_type")
-                    u = str(ent.get("url") or "")
-                    if ((not pt or pt == "web_page")
-                            and u and not u.startswith("about:")):
-                        page_id = str(ent.get("page_id")
-                                      or ent.get("page_key") or "")
-                        break
         if not page_id:
             page_id = "1"
         rec["page_id"] = page_id
@@ -1574,15 +1511,13 @@ class AirBackend(object):
                 self._pmd_webinspector("eval", page_id, expr, "10"), 25)
         except Exception as exc:
             rec["detail"] = repr(exc)[:160]
-            self.logline("RELOAD eval error tag=%s %s"
-                         % (tag or "?", rec["detail"]), "OPEN", 0)
+            self.logline("RELOAD eval error %s" % rec["detail"], "OPEN", 0)
             return rec
         rec["ok"] = (rc == 0)
         rec["rc"] = rc
         rec["detail"] = (out or err or "").strip()[:200]
-        self.logline("RELOAD same-page eval page_id=%s tag=%s rc=%s %s"
-                     % (page_id, tag or "?", rc, rec["detail"][:100]),
-                     "OPEN", 0)
+        self.logline("RELOAD same-page eval page_id=%s rc=%s %s"
+                     % (page_id, rc, rec["detail"][:100]), "OPEN", 0)
         return rec
 
     async def bk_open_url(self, url, run=None):
@@ -1593,26 +1528,24 @@ class AirBackend(object):
         verification) -> VERIFYING -> VERIFIED / held registration.
 
         Verdicts:
-          VERIFIED          server saw the matching-tag GET with matching
+          VERIFIED          server saw the chain-page GET with matching
                             effective-param digest AND the page beaconed
           NO_NAV            zero device GET/beacons: bounded retry from IDLE
                             after resetting the URL bar
           NAV_NO_BEACON     server saw the document GET (or an in-flight hop)
                             but no beacon: fail closed, no retry in the same
                             Safari; next attempt requires verified FQ
-          NAV_WRONG_TAG     a chain page/hop for another tag was seen
           NAV_WRONG_PARAMS  effective digest differs from the expected plan
           IN_FLIGHT         waiting bounded by verify_s, then decays to
                             NAV_NO_BEACON (a hung GET cannot block forever)
         """
-        tag = tag_of_url(url)
         mode = (os.environ.get("W18_OPEN_MODE") or "hid").strip().lower()
         if mode not in ("hid", "paste", "auto"):
             mode = "hid"
         rec = {"ok": False, "mode": mode, "seen": None, "return_key": None,
-               "detail": "", "url_len": len(url or ""), "tag": tag,
+               "detail": "", "url_len": len(url or ""),
                "state": "IDLE", "verdict": "", "fq_required": False}
-        if self._open_guard(rec, tag):
+        if self._open_guard(rec):
             pass
         else:
             return rec
@@ -1622,7 +1555,7 @@ class AirBackend(object):
                         "detail": "previous open saw a document GET without "
                                   "a verified beacon; verified FQ required "
                                   "before another open in this Safari"})
-            self.logline("OPEN-REFUSED FQ_REQUIRED tag=%s" % (tag,), "OPEN", 0)
+            self.logline("OPEN-REFUSED FQ_REQUIRED", "OPEN", 0)
             return rec
         try:
             import server as _server
@@ -1643,7 +1576,7 @@ class AirBackend(object):
             await self.bk_ensure_safari()
         except Exception as exc:
             self.logline("SAFARI-ENSURE error: %r" % (exc,), "OPEN", 0)
-        if not self._open_guard(rec, tag):
+        if not self._open_guard(rec):
             return rec
         x = env_float("W18_HID_URLBAR_X", 0.5)
         y = env_float("W18_HID_URLBAR_Y", 0.94)
@@ -1672,7 +1605,7 @@ class AirBackend(object):
         # Opt-in as before; clean_start owns mandatory hygiene for recovery.
         close_tab = (os.environ.get("W18_HID_CLOSE_TAB") or "0").strip().lower()
         if close_tab not in ("0", "false", "no", "off"):
-            if not self._open_guard(rec, tag):
+            if not self._open_guard(rec):
                 return rec
             cx = env_float("W18_HID_CLOSE_TAB_X", 0.85)
             cy = env_float("W18_HID_CLOSE_TAB_Y", 0.918)
@@ -1705,7 +1638,7 @@ class AirBackend(object):
                         ("start-page", sx, sy, sdelay)):
                     crc, cerr = 1, "no attempt"
                     for _try in range(3):
-                        if not self._open_guard(rec, tag):
+                        if not self._open_guard(rec):
                             return "held"
                         crc, _co, cerr = await self._hid(
                             "tap", "--x", hx, "--y", hy)
@@ -1764,14 +1697,14 @@ class AirBackend(object):
             if close_fail:
                 rec["detail"] = close_fail
                 rec["verdict"] = "HID_FAIL"
-                self.logline("OPEN retry close-tab failed: %s tag=%s"
-                             % (close_fail, tag), "OPEN", 0)
+                self.logline("OPEN retry close-tab failed: %s"
+                             % close_fail, "OPEN", 0)
                 return rec
             await asyncio.sleep(step_delay)
 
         warm = (os.environ.get("W18_WARMUP_URL") or "").strip()
         if warm:
-            if not self._open_guard(rec, tag):
+            if not self._open_guard(rec):
                 return rec
             try:
                 # Warmup uses the same pre-commit HID typing sequence.
@@ -1785,7 +1718,7 @@ class AirBackend(object):
                 await asyncio.sleep(env_float("W18_WARMUP_WAIT", 20.0))
             except Exception as exc:
                 rec["warm"] = {"url": warm, "detail": repr(exc)}
-            if not self._open_guard(rec, tag):
+            if not self._open_guard(rec):
                 return rec
             # Warmup is part of IDLE quiescence: its own traffic is not the
             # target navigation, so advance the baseline past it.
@@ -1801,7 +1734,7 @@ class AirBackend(object):
             """ADDR_TAPPED -> typing only; never sends Return."""
             rec["state"] = "ADDR_TAPPED"
             for i in range(taps):
-                if not self._open_guard(rec, tag):
+                if not self._open_guard(rec):
                     return "held"
                 rc, _o, err = await self._hid("tap", "--x", x, "--y", y)
                 steps.append("tap%d rc=%s" % (i + 1, rc))
@@ -1811,7 +1744,7 @@ class AirBackend(object):
                 await asyncio.sleep(step_delay)
             rec["state"] = "TYPING"
             for i in range(backspaces):
-                if not self._open_guard(rec, tag):
+                if not self._open_guard(rec):
                     return "held"
                 rc, _o, err = await self._hid(
                     "key", os.environ.get("W18_HID_BACKSPACE_KEY") or "42")
@@ -1822,7 +1755,7 @@ class AirBackend(object):
             steps.append("backspace x%d" % backspaces)
             typed_use = padded(url_override or url)
             if how == "paste":
-                if not self._open_guard(rec, tag):
+                if not self._open_guard(rec):
                     return "held"
                 rc, _o, err = await self._exec(
                     self._pmd("developer", "core-device", "copy",
@@ -1831,7 +1764,7 @@ class AirBackend(object):
                 if rc != 0:
                     return "pasteboard rc=%s %s" % (rc, err.strip()[:120])
                 hold = env_int("W18_HID_LONGPRESS_MS", 800)
-                if not self._open_guard(rec, tag):
+                if not self._open_guard(rec):
                     return "held"
                 rc, _o, err = await self._hid(
                     "multitouch", "--points", "1:%s:%s" % (x, y),
@@ -1840,7 +1773,7 @@ class AirBackend(object):
                 if rc != 0:
                     return "longpress rc=%s %s" % (rc, err.strip()[:120])
                 await asyncio.sleep(step_delay)
-                if not self._open_guard(rec, tag):
+                if not self._open_guard(rec):
                     return "held"
                 rc, _o, err = await self._hid(
                     "tap", "--x", env_float("W18_HID_PASTE_X", 0.5),
@@ -1856,7 +1789,7 @@ class AirBackend(object):
                 rc, err, nchunks = 0, "", 0
                 for _pi, _part in enumerate(parts):
                     if _pi > 0:
-                        if not self._open_guard(rec, tag):
+                        if not self._open_guard(rec):
                             return "held"
                         rc, _o, err = await self._hid("key", "51", "--shift")
                         if rc != 0:
@@ -1871,7 +1804,7 @@ class AirBackend(object):
                         else:
                             pieces = [_part]
                         for _piece in pieces:
-                            if not self._open_guard(rec, tag):
+                            if not self._open_guard(rec):
                                 return "held"
                             rc, _o, err = await self._hid("text", _piece)
                             nchunks += 1
@@ -1891,7 +1824,7 @@ class AirBackend(object):
 
         async def commit_return():
             """COMMITTED immediately before Return; no taps/typing after."""
-            if not self._open_guard(rec, tag):
+            if not self._open_guard(rec):
                 return "held", None
             rec["state"] = "COMMITTED"
             rec["committed_at"] = round(time.time(), 3)
@@ -1914,7 +1847,7 @@ class AirBackend(object):
                 rec["attempt"] = attempt
                 rec["seen"] = None
                 rec["state"] = "IDLE"
-                if not self._open_guard(rec, tag):
+                if not self._open_guard(rec):
                     fail_closed = True
                     break
                 # IDLE quiescence: capture offsets before any tap/type/Return.
@@ -1934,55 +1867,25 @@ class AirBackend(object):
                 rec["detail"] = detail
                 if detail:
                     rec["verdict"] = "NO_NAV"
-                    self.logline("OPEN retry %s %d/%d: HID type failed "
-                                 "tag=%s: %s" % (how, attempt, tries, tag,
-                                                 detail), "OPEN", 0)
+                    self.logline("OPEN retry %s %d/%d: HID type failed: %s"
+                                 % (how, attempt, tries, detail), "OPEN", 0)
                     continue
-                # IDLE quiescence: no chain GET may appear between the IDLE
-                # baseline and COMMITTED (restored old tab / chain hop);
-                # fail closed instead of typing/navigating over it.  Only
-                # chain-relevant GETs count: unrelated device requests
-                # (/, /params, /live/stream, assets, HEAD) that the server
-                # logs during IDLE must not abort the open.
+                # IDLE quiescence: any chain GET between the IDLE baseline
+                # and COMMITTED is Safari session-restore residue (the
+                # address bar already has our tagless URL typed; Return will
+                # navigate the active tab to the target).  Advance the event
+                # baseline past it; unrelated device traffic never matters.
                 _pre_off, pre_rows = self._read_open_events(ev_off)
                 chain_pre = idle_chain_rows(pre_rows)
                 if chain_pre:
-                    tags_pre = [open_row_tag(r) for r in chain_pre]
-                    # A restored old-tag tab that starts loading after FQ is
-                    # residue from the previous renderer: the address bar is
-                    # already focused with the NEW url typed, so Return will
-                    # navigate that active tab to the target (and stop the old
-                    # page).  Ignore pre-commit foreign rows and advance the
-                    # event baseline past them; same/unknown-tag chain
-                    # activity still fails closed.
-                    only_foreign_old = all(
-                        t and t != tag for t in tags_pre) and not any(
-                        str(r.get("path") or "").startswith("/r/")
-                        for r in chain_pre)
-                    if only_foreign_old:
-                        old_tags = sorted(set(tags_pre))
-                        rec["ignored_idle_tags"] = old_tags
-                        ev_off = _pre_off
-                        self.logline("OPEN IDLE restored-residue ignored "
-                                     "tags=%s target=%s -- committing new URL"
-                                     % (",".join(old_tags), tag or "?"),
-                                     "OPEN", 1)
-                    else:
-                        foreign = any(t not in ("", tag) for t in tags_pre)
-                        rec["verdict"] = ("NAV_WRONG_TAG" if foreign
-                                          else "NAV_NO_BEACON")
-                        rec["state"] = rec["verdict"]
-                        rec["seen"] = False
-                        rec["fq_required"] = True
-                        self._needs_fq = True
-                        rec["idle_chain"] = [
-                            "%s %s" % (str(r.get("method") or "GET"),
-                                       str(r.get("path") or "")[:100])
-                            for r in chain_pre]
-                        rec["detail"] = ("chain GET appeared during IDLE "
-                                         "before commit (restored activity)")
-                        fail_closed = True
-                        break
+                    rec["ignored_idle_chain"] = [
+                        "%s %s" % (str(r.get("method") or "GET"),
+                                   str(r.get("path") or "")[:100])
+                        for r in chain_pre]
+                    ev_off = _pre_off
+                    self.logline("OPEN IDLE restored-residue ignored (%d "
+                                 "chain GETs) -- committing new URL"
+                                 % len(chain_pre), "OPEN", 1)
                 detail, _key = await commit_return()
                 if detail == "held":
                     fail_closed = True
@@ -1990,9 +1893,8 @@ class AirBackend(object):
                 if detail:
                     rec["detail"] = detail
                     rec["verdict"] = "NO_NAV"
-                    self.logline("OPEN retry %s %d/%d: Return not accepted "
-                                 "tag=%s: %s" % (how, attempt, tries, tag,
-                                                 detail), "OPEN", 0)
+                    self.logline("OPEN retry %s %d/%d: Return not accepted: %s"
+                                 % (how, attempt, tries, detail), "OPEN", 0)
                     continue
                 # VERIFYING: no HID taps/typing from here until verdict.
                 rec["state"] = "VERIFYING"
@@ -2001,13 +1903,13 @@ class AirBackend(object):
                 verdict = "IN_FLIGHT"
                 cur_off = ev_off
                 while True:
-                    if not self._open_guard(rec, tag):
+                    if not self._open_guard(rec):
                         fail_closed = True
                         break
                     cur_off, new_rows = self._read_open_events(cur_off)
                     if new_rows:
                         rows.extend(new_rows)
-                    beacon_seen = bool(tag and self._tag_seen(tag, b_off))
+                    beacon_seen = self._beacon_seen(b_off)
                     elapsed = time.time() - t0
                     # Had a real event file/rows? If rows exist we require
                     # the document GET evidence; an empty/missing file keeps
@@ -2015,9 +1917,9 @@ class AirBackend(object):
                     had_ev = bool(rows) or bool(
                         self._open_event_offset() > ev_off)
                     verdict = open_gate_verdict(
-                        rows, tag, expected_digest, beacon_seen, elapsed,
+                        rows, expected_digest, beacon_seen, elapsed,
                         verify_s, had_event_file=had_ev)
-                    if verdict in ("NAV_WRONG_TAG", "NAV_WRONG_PARAMS"):
+                    if verdict == "NAV_WRONG_PARAMS":
                         break
                     if verdict == "VERIFIED":
                         rec["seen"] = True
@@ -2035,19 +1937,15 @@ class AirBackend(object):
                     rec["state"] = "VERIFIED"
                     rec["held_registered"] = True
                     rec["epoch"] = getattr(self, "_last_epoch", None)
-                    with _OPEN_GATE_LOCK:
-                        self._open_held_tag = tag
-                    self.logline("OPEN-GATE VERIFIED tag=%s attempt=%d "
-                                 "digest=%s" % (tag, attempt,
-                                                expected_digest[:12]),
+                    self.logline("OPEN-GATE VERIFIED attempt=%d digest=%s"
+                                 % (attempt, expected_digest[:12]),
                                  "OPEN", 1)
                     break
                 if verdict == "NO_NAV":
                     rec["seen"] = False
-                    self.logline("OPEN retry %s %d/%d: NO_NAV for tag=%s "
+                    self.logline("OPEN retry %s %d/%d: NO_NAV "
                                  "(zero device GET/beacons) -- reset URL "
-                                 "bar" % (how, attempt, tries, tag),
-                                 "OPEN", 0)
+                                 "bar" % (how, attempt, tries), "OPEN", 0)
                     # bounded retry from IDLE after resetting the URL bar
                     continue
                 # Any document/hop evidence without matching verified proof:
@@ -2057,12 +1955,10 @@ class AirBackend(object):
                 rec["fq_required"] = True
                 if verdict == "IN_FLIGHT":
                     rec["verdict"] = "NAV_NO_BEACON"
-                if rec["verdict"] in ("NAV_NO_BEACON", "NAV_WRONG_TAG",
-                                      "NAV_WRONG_PARAMS"):
-                    self.logline("OPEN-GATE %s tag=%s (fail closed; no "
-                                 "retry in same Safari; verified FQ "
-                                 "required)" % (rec["verdict"], tag),
-                                 "OPEN", 0)
+                if rec["verdict"] in ("NAV_NO_BEACON", "NAV_WRONG_PARAMS"):
+                    self.logline("OPEN-GATE %s (fail closed; no retry in "
+                                 "same Safari; verified FQ required)"
+                                 % rec["verdict"], "OPEN", 0)
                 fail_closed = True
                 break
             if rec["ok"] or fail_closed:
@@ -2070,10 +1966,10 @@ class AirBackend(object):
         if not rec.get("verdict"):
             rec["verdict"] = "NO_NAV" if not rec.get("seen") else "VERIFIED"
         self.logline(
-            "OPEN mode=%s ok=%s seen=%s verdict=%s key=%s tag=%s len=%d "
+            "OPEN mode=%s ok=%s seen=%s verdict=%s key=%s len=%d "
             "url=%s %s"
             % (rec["mode"], rec["ok"], rec["seen"], rec.get("verdict"),
-               rec["return_key"], tag, rec["url_len"], url,
+               rec["return_key"], rec["url_len"], url,
                rec["detail"] or "ok"), "OPEN", 0)
         if run:
             try:
@@ -2202,35 +2098,21 @@ class AirBackend(object):
         self.logline("PARK safari_rc=%s wc_rc=%s" % (rc1, rc2), "PARK", 1)
         return {"safari": rc1, "webcontent": rc2}
 
-    async def bk_run_roll(self, tag, url, run):
+    async def bk_run_roll(self, url, run):
         """One roll, in-process: `await arroll.main(...)`, run.log teed."""
-        import arroll                       # lazy: needs W18_BEACONS/W18_PORT
+        import arroll
         rl = open(os.path.join(run, "run.log"), "a", encoding="utf-8")
         tee = _stream.RollTee(rl, self.sink, threading.main_thread())
         old = sys.stdout
         try:
             sys.stdout = tee
-            # Policy 2026-12-17: on a successful full-chain landing the hold
-            # runs INDEFINITELY -- only the renderer dying or the operator
-            # killing the pwn ends it (the hold probes + drv/cap ARE the
-            # observability; nc120a's fixed windows silently ended it).
-            # Failed rolls never reach the hold branch, so the big default is
-            # invisible to them.  W18_HOLD_S bounds a hold on purpose.
             try:
                 hold_s = max(60.0, float(os.environ.get("W18_HOLD_S")
                                         or HOLD_DEFAULT_S))
             except ValueError:
                 hold_s = float(HOLD_DEFAULT_S)
-            # RESEARCH.md §4.4.1: explicit run-dir pass-through so
-            # arroll's eval_dir() lands the eval socket in THIS run's dir even
-            # when the beacon file was overridden.  Restored afterwards so the
-            # variable cannot leak into a later roll in the same process.
             old_run_dir = os.environ.get("W18_RUN_DIR")
             os.environ["W18_RUN_DIR"] = run
-            # arroll's cap_s is the whole-roll wall cap (arroll.py:597).  The
-            # page has no self-retry reload any more: a no-fake/done failure
-            # ends this attempt and the supervisor retries with a fresh tag.
-            # W18_CAP_S overrides the default 560.
             cap_s = env_int("W18_CAP_S", 560)
             try:
                 try:
@@ -2239,7 +2121,7 @@ class AirBackend(object):
                 except Exception:
                     plan = None
                 rc = await arroll.main(
-                    self.cfg.udid, tag, url, hold_s, 180, cap_s,
+                    self.cfg.udid, url, hold_s, 180, cap_s,
                     automation=bool(getattr(self.cfg, "w18_automation", True)),
                     bk=self, plan=plan)
             finally:
@@ -2255,12 +2137,12 @@ class AirBackend(object):
                 pass
         return rc
 
-    def bk_status(self, tag, out_path):
-        """status.json == the bytes `curl .../status?json=1&tag=<tag>` served."""
+    def bk_status(self, out_path):
+        """status.json == the bytes `curl .../status?json=1` served (latest)."""
         srv = self.server
         grab = DocGrab()
         try:
-            srv.Handler._run(grab, tag)
+            srv.Handler._run(grab)
         except Exception as exc:            # never leave a half-written file
             body = json.dumps({"ok": False, "error": repr(exc)[:200]},
                               separators=(",", ":")).encode("utf-8")

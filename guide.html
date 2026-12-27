@@ -30,9 +30,9 @@ h2{font-size:15px;margin:16px 0 6px;color:var(--cyan)}
 .dim{color:var(--dim)}
 .small{font-size:13px;line-height:1.35}
 .mono{font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
-.tagbox{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:8px 0}
+.attemptbox{border:1px solid var(--line);border-radius:12px;padding:10px 12px;margin:8px 0}
 .label{font-size:12px;text-transform:uppercase;letter-spacing:.08em;color:var(--dim)}
-.tag{font:800 26px/1.2 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+.attempt{font:800 26px/1.2 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
   color:var(--fg);word-break:break-all;margin:3px 0}
 .meta{font:12.5px/1.4 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
   color:var(--dim);word-break:break-word}
@@ -72,9 +72,9 @@ pre{white-space:pre-wrap;word-break:break-word;background:#080b0e;
 
 <div class="warnbox"><b>ONE TAB ONLY.</b> Do not switch tabs, do not lock the phone, and set <b>Settings &gt; Display &amp; Brightness &gt; Auto-Lock = Never</b> before a run. The chain page goes blank in the middle by design. Close every other tab once. No WebDriver, no Web Inspector, no HID, no automation session &mdash; you drive Safari by hand.</div>
 
-<div class="tagbox">
-  <div class="label">current tag (fresh per attempt)</div>
-  <div id="tag" class="tag">none</div>
+<div class="attemptbox">
+  <div class="label">current attempt</div>
+  <div id="attempt" class="attempt">none</div>
   <div id="mode" class="meta">mode: &mdash;</div>
   <div id="locknote" class="meta"></div>
   <div id="meta" class="meta">last beacon: &mdash;</div>
@@ -83,7 +83,7 @@ pre{white-space:pre-wrap;word-break:break-word;background:#080b0e;
 <div id="paramsnote" class="meta" style="margin:6px 0 2px">reading /params?json=1 and /params/levers&hellip;</div>
 <button id="btnProbe" class="primary" type="button" disabled>Test draw (fast probe, 30&ndash;90 s)</button>
 <button id="btnFull" class="primary" type="button" disabled>Run the full chain</button>
-<div class="meta small">Test draw uses <span class="mono">probe=1&amp;skippool=1</span> plus the harness/probe levers (<span class="mono">probe_levers</span> from /params, or /r/&lt;tag&gt;?m=probe). Run the full chain uses <span class="mono">LEVERS</span> (<span class="mono">levers</span> from /params, or /r/&lt;tag&gt;?m=full). Every tap generates a NEW tag and navigates this same tab with <span class="mono">location.assign</span>; it never reloads or reuses a tag.</div>
+<div class="meta small">Test draw uses <span class="mono">probe=1&amp;skippool=1</span> plus the harness/probe levers (<span class="mono">probe_levers</span> from /params, or /r?m=probe). Run the full chain uses <span class="mono">LEVERS</span> (<span class="mono">levers</span> from /params, or /r?m=full). Every tap starts a NEW attempt and navigates this same tab with <span class="mono">location.assign</span>.</div>
 
 <div class="state">
   <div id="stateTitle" class="stateTitle">READY</div>
@@ -124,8 +124,8 @@ If it dies: come back here (Back) and I will tell you what to do.</div>
     <li>Tap Safari. Open: <span id="forceUrl" class="mono">https://&lt;mac-ip&gt;:8443/g</span></li>
   </ol>
   <p>This does not change the draw: a fresh Safari keeps the same boot.</p>
-  <p class="small">If the page reloads by itself, wait -- it is the same tag. Come back here only with Safari's Back button (pressing Back twice is discouraged).</p>
-  <button id="btnRetry" class="primary" type="button">Force-quit done &mdash; retry with a fresh tag (same boot, NO REBOOT)</button>
+  <p class="small">If the page reloads by itself, wait -- it is the same attempt. Come back here only with Safari's Back button (pressing Back twice is discouraged).</p>
+  <button id="btnRetry" class="primary" type="button">Force-quit done &mdash; retry with a fresh attempt (same boot, NO REBOOT)</button>
 </div>
 
 <div id="landedBox" class="card good" hidden>
@@ -151,7 +151,7 @@ If it dies: come back here (Back) and I will tell you what to do.</div>
 <div id="defuseBox" class="card good" hidden>
   <h3>Repair / defuse beacon present.</h3>
   <p id="defuseDetail">Reading /defuse&hellip;</p>
-  <p class="small">Repair/defuse rows are read from this tag's beacons. Read the panel on the chain page for the live state; do not reload the landed tab and do not reboot.</p>
+  <p class="small">Repair/defuse rows are read from the current beacons. Read the panel on the chain page for the live state; do not reload the landed tab and do not reboot.</p>
 </div>
 
 <div id="secondBox" class="card bad" hidden>
@@ -167,7 +167,7 @@ If it dies: come back here (Back) and I will tell you what to do.</div>
 
 <h2>Honest limits</h2>
 <ul class="small dim">
-  <li><b>nc/* glue rows are not tag-scoped.</b> They pile under the unprefixed tag <span class="mono">nc</span>, so <span class="mono">/live/log?tag=&lt;tag&gt;</span> cannot show them and this guide never claims a <span class="mono">nc/done</span>. Read the panel on the chain page instead.</li>
+  <li><b>nc/* glue rows are tagless.</b> They arrive as <span class="mono">nc/*</span> stages beside the page's stages (including <span class="mono">nc/done</span>), so <span class="mono">/live/log</span> shows them with the rest of the current run.</li>
   <li><b>A hung renderer is invisible here.</b> The guide only sees beacons; if the screen is frozen and rows stopped, your eyes are the detector: force-quit Safari (same boot, no reboot).</li>
   <li><b>This page polls /live/log every 2 s while visible</b> (not the heavy /status) and reads /params once; it never drives Safari, WebDriver, HID, or the device.</li>
   <li><b>Re-probe after a reboot</b> from the bookmark or the printed <span class="mono">/g</span> URL. Safari restore after force-quit/reboot is unpredictable; do not rely on restored chain tabs.</li>
@@ -237,7 +237,7 @@ function classifyRows(rows, meta){
   meta = meta || {};
   rows = Array.isArray(rows) ? rows : [];
   var base = {
-    state: 'NO-ROWS', mode: meta.mode || '', tag: meta.tag || '',
+    state: 'NO-ROWS', mode: meta.mode || '', attempt: meta.attempt || '',
     d: '', probeD: '', landed: false, good: false, bad: false,
     gates: {install: null, selftest: null, phasec: null,
             hasInstall: false, hasSelftest: false, hasPhasec: false},
@@ -325,31 +325,31 @@ function classifyRows(rows, meta){
   return base;
 }
 
-function newTag(nowMs, ctr){
+function newAttempt(nowMs, ctr){
   var t = (nowMs === undefined || nowMs === null) ? Date.now() : Number(nowMs);
   var c = (ctr === undefined || ctr === null) ? 0 : Number(ctr);
   if (!isFinite(t) || t < 0) t = Date.now();
   if (!isFinite(c) || c < 0) c = 0;
-  return 'm' + Math.floor(t).toString(36) + '.' + Math.floor(c).toString(36);
+  return 'a' + Math.floor(t).toString(36) + '.' + Math.floor(c).toString(36);
 }
-function nextTagValue(lastTag, ctr, nowMs){
+function nextAttemptValue(lastAttempt, ctr, nowMs){
   var c = Number(ctr);
   if (!isFinite(c) || c < 0) c = 0;
   c = Math.floor(c);
   var t = (nowMs === undefined || nowMs === null) ? Date.now() : Number(nowMs);
   if (!isFinite(t) || t < 0) t = Date.now();
-  var tag;
+  var attempt;
   for (var i = 0; i < 100000; i++) {
     c += 1;
-    tag = newTag(t, c);
-    if (!lastTag || tag !== lastTag) break;
+    attempt = newAttempt(t, c);
+    if (!lastAttempt || attempt !== lastAttempt) break;
   }
-  return {tag: tag, ctr: c};
+  return {attempt: attempt, ctr: c};
 }
 function paramsReady(P){
   return !!(P && P.page && P.levers && /^\d+\.\d+/.test(String(P.os || '')));
 }
-function buildChainUrl(P, tag, mode){
+function buildChainUrl(P, mode){
   var m = (mode === 'probe') ? 'probe' : 'full';
   if (P && P.page && /^\d+\.\d+/.test(String(P.os || ''))) {
     var lv = (m === 'probe') ? P.probe_levers : P.levers;
@@ -363,19 +363,18 @@ function buildChainUrl(P, tag, mode){
       }
     }
     if (lv) {
-      return String(P.page) + '?u=' + encodeURIComponent(tag) +
-        '&os=' + encodeURIComponent(P.os) + '&' + lv;
+      return String(P.page) + '?os=' + encodeURIComponent(P.os) + '&' + lv;
     }
   }
-  return '/r/' + encodeURIComponent(tag) + '?m=' + m;
+  return '/r?m=' + m;
 }
 
 G.GUIDE = {
   classify: classifyRows,
   judgeDefuse: judgeDefuse,
   isZeroHex: isZeroHex,
-  newTag: newTag,
-  nextTagValue: nextTagValue,
+  newAttempt: newAttempt,
+  nextAttemptValue: nextAttemptValue,
   buildChainUrl: buildChainUrl,
   paramsReady: paramsReady,
   PROBE_TAIL: 'probe=1&skippool=1'
@@ -404,36 +403,33 @@ function readJson(k){ var s = sget(k); if (!s) return null; try { return JSON.pa
 function readLast(){
   var last = readJson(LAST_KEY);
   if (last && typeof last === 'object' &&
-      /^[A-Za-z0-9_.-]+$/.test(String(last.tag || ''))) {
-    return {tag: String(last.tag), mode: last.mode === 'full' ? 'full' : 'probe',
+      /^[A-Za-z0-9_.-]+$/.test(String(last.attempt || ''))) {
+    return {attempt: String(last.attempt),
+            mode: last.mode === 'full' ? 'full' : 'probe',
             at: String(last.at || '')};
-  }
-  var qs = new URLSearchParams(location.search || '');
-  var qt = (qs.get('tag') || qs.get('u') || '').trim();
-  if (qt && /^[A-Za-z0-9_.-]+$/.test(qt)) {
-    return {tag: qt, mode: qs.get('m') === 'full' ? 'full' : 'probe', at: ''};
   }
   return null;
 }
-function writeLast(tag, mode){
-  sset(LAST_KEY, JSON.stringify({tag: tag, mode: mode, at: new Date().toISOString()}));
+function writeLast(attempt, mode){
+  sset(LAST_KEY, JSON.stringify({attempt: attempt, mode: mode,
+                                 at: new Date().toISOString()}));
 }
-function nextTag(){
+function nextAttempt(){
   var last = readLast();
   var ctr = parseInt(sget(CTR_KEY) || '0', 10);
   if (!isFinite(ctr) || ctr < 0) ctr = 0;
   if (memCtr > ctr) ctr = memCtr;
-  var out = nextTagValue(last ? last.tag : '', ctr, Date.now());
+  var out = nextAttemptValue(last ? last.attempt : '', ctr, Date.now());
   memCtr = out.ctr;
   sset(CTR_KEY, String(out.ctr));
-  return out.tag;
+  return out.attempt;
 }
 function readGood(){
   var g = readJson(GOOD_KEY);
-  return (g && typeof g === 'object' && g.tag) ? g : null;
+  return (g && typeof g === 'object' && g.d) ? g : null;
 }
-function writeGood(d, tag){
-  sset(GOOD_KEY, JSON.stringify({tag: tag, d: String(d || ''), at: new Date().toISOString()}));
+function writeGood(d){
+  sset(GOOD_KEY, JSON.stringify({d: String(d || ''), at: new Date().toISOString()}));
 }
 function clearGood(){ sdel(GOOD_KEY); }
 function isHttps(){ return location.protocol === 'https:'; }
@@ -482,9 +478,9 @@ function startAttempt(mode){
     $('stateBody').textContent = 'Manual guide needs os= and levers from /params. Check the server/device and reload /g.';
     return;
   }
-  var tag = nextTag();
-  writeLast(tag, mode === 'full' ? 'full' : 'probe');
-  var url = buildChainUrl(P, tag, mode);
+  var attempt = nextAttempt();
+  writeLast(attempt, mode === 'full' ? 'full' : 'probe');
+  var url = buildChainUrl(P, mode);
   navigating = true;
   updateButtons();
   location.assign(url);
@@ -513,7 +509,7 @@ function renderAim(){
     var obj = JSON.parse(raw);
     if (obj && Array.isArray(obj.log)) {
       var lines = obj.log.slice(-20);
-      el.textContent = (obj.u ? 'tag ' + obj.u + '\n' : '') + lines.join('\n');
+      el.textContent = lines.join('\n');
     } else if (obj && typeof obj === 'object') {
       el.textContent = JSON.stringify(obj).slice(-2000);
     } else {
@@ -528,7 +524,7 @@ function render(last, cls, rows){
   if (originEl) originEl.textContent = 'origin: ' + location.origin +
     (isHttpsSafe() ? ' (https)' : ' (PLAIN HTTP -- refused)');
   var nw = $('netwarn'); if (nw) nw.hidden = isHttps();
-  var tagEl = $('tag'); if (tagEl) tagEl.textContent = last ? last.tag : 'none';
+  var attemptEl = $('attempt'); if (attemptEl) attemptEl.textContent = last ? last.attempt : 'none';
   var modeEl = $('mode');
   if (modeEl) modeEl.textContent = 'mode: ' + (last ? last.mode : '-') +
     (last && last.at ? ' / started ' + last.at : '');
@@ -544,7 +540,7 @@ function render(last, cls, rows){
   var lockEl = $('locknote');
   var g = readGood();
   if (lockEl) {
-    lockEl.textContent = g ? ('GOOD-DRAW LOCK: tag ' + g.tag + ' D=' + g.d +
+    lockEl.textContent = g ? ('GOOD-DRAW LOCK: D=' + g.d +
       ' at ' + g.at + ' -- do not reboot for any reason') : '';
   }
   hideBoxes();
@@ -563,14 +559,14 @@ function render(last, cls, rows){
     $('rebootUrl').textContent = location.origin + '/g  (this guide; bookmark it)';
     if (g) {
       $('secondBox').hidden = false;
-      $('secondText').textContent = 'A GOOD draw was locked earlier (tag ' + g.tag +
-        ', D=' + g.d + '). Rebooting spends that good boot. Second confirmation required.';
+      $('secondText').textContent = 'A GOOD draw was locked earlier (D=' + g.d +
+        '). Rebooting spends that good boot. Second confirmation required.';
     } else {
       $('rebootBox').hidden = false;
     }
   } else if (st === 'GOOD-DRAW') {
     var hadGood = readGood();
-    if (!hadGood || hadGood.tag !== last.tag || hadGood.d !== d) writeGood(d, last.tag);
+    if (!hadGood || hadGood.d !== d) writeGood(d);
     $('stateTitle').textContent = 'GOOD DRAW -- keep this boot';
     $('stateBody').textContent = 'The draw is good; the chain may still fail and then it is a retry, not a reboot. Do not reboot for any reason. Tap Run the full chain.';
     $('goodD').textContent = d;
@@ -588,7 +584,7 @@ function render(last, cls, rows){
     $('forceBox').hidden = false;
   } else if (st === 'NOFAKE') {
     $('stateTitle').textContent = 'PAGE FAILED (no-fake/fonts/API) -- force-quit and retry, NO REBOOT';
-    $('stateBody').textContent = 'This is not a draw verdict. Force-quit Safari and retry with a fresh tag; same boot, no reboot.';
+    $('stateBody').textContent = 'This is not a draw verdict. Force-quit Safari and retry with a fresh attempt; same boot, no reboot.';
     $('nofakeBox').hidden = false;
     $('forceBox').hidden = false;
     $('forceUrl').textContent = location.origin + '/g';
@@ -615,25 +611,25 @@ function render(last, cls, rows){
   }
   var rt = $('btnRetry');
   if (rt) rt.textContent = (last.mode === 'full') ?
-    'Force-quit done -- retry FULL CHAIN with a fresh tag (same boot, NO REBOOT)' :
-    'Force-quit done -- retry TEST DRAW with a fresh tag (same boot, NO REBOOT)';
+    'Force-quit done -- retry FULL CHAIN with a fresh attempt (same boot, NO REBOOT)' :
+    'Force-quit done -- retry TEST DRAW with a fresh attempt (same boot, NO REBOOT)';
   updateButtons();
 }
 function isHttpsSafe(){ return isHttps(); }
 function refreshLog(){
   var last = readLast();
   if (!last) { lastClass = null; render(null, null, []); renderAim(); return Promise.resolve(); }
-  var url = '/live/log?tag=' + encodeURIComponent(last.tag) + '&n=200';
+  var url = '/live/log?n=200';
   return fetch(url, {cache: 'no-store'})
     .then(function(r){ return r.json(); })
     .then(function(d){
       var rows = (d && Array.isArray(d.rows)) ? d.rows : [];
-      lastClass = classifyRows(rows, {mode: last.mode, tag: last.tag});
+      lastClass = classifyRows(rows, {mode: last.mode, attempt: last.attempt});
       render(last, lastClass, rows);
       renderAim();
     })
     .catch(function(){
-      lastClass = {state: 'NO-ROWS', mode: last.mode, tag: last.tag,
+      lastClass = {state: 'NO-ROWS', mode: last.mode, attempt: last.attempt,
                    d: '', failed: [], defuse: null, lastEvent: '', lastTime: ''};
       render(last, lastClass, []);
       renderAim();

@@ -188,7 +188,7 @@ def main():
     ok(any("screen blanks now" in s for s in sites),
        "call sites: the final 'blanks now' line")
     # the spawn call is post-beacon (payload timing) and hand-gated
-    ok(re.search(r"beacon\(RUNID\+'/spawn'\+idx, 'spray='\+spray\);\s*\n"
+    ok(re.search(r"beacon\('spawn'\+idx, 'spray='\+spray\);\s*\n"
                  r"\s*/\* A1:.*?\*/\s*\n\s*if\(!hand\) stage\(", html, re.S)
        is not None,
        "call sites: the spawn status write is after the /spawn beacon and "

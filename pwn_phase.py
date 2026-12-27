@@ -41,7 +41,7 @@ Schema (v1, keys in this order, stable for human readers):
    "stage": "landing",             boot|launch|nav|landing|install|rows|
                                    restored|hold|decided|idle
    "since": "2026-12-19T12:47:05Z" when the current stage began
-   "tag": "c43d",                  the roll's tag (a run id)
+   "run": "run-0004",              the roll's run dir / attempt label
    "attempt": 1, "roll": 4, "rolls": 12,
    "phase_s": 174.2,               seconds inside the current stage
    "silence_s": 17.6,              seconds since the roll's last own evidence
@@ -50,9 +50,9 @@ Schema (v1, keys in this order, stable for human readers):
    "verdict": "",                  set when state=decided: the class
    "d": null, "death": "", "wedge_phase": null, "hold_s": null, "rc": null,
    "next": "",                     the one-line NEXT hint (see NEXT below)
-   "dir": "data/runs/c43d",        this roll's evidence directory
+   "dir": "data/runs/run-0004",    this roll's evidence directory
    "pid": 73355, "udid": "...", "port": 8443,
-   "target": "air", "prefix": "c43"}
+   "target": "air"}
 
 `pct` is deliberately absent: the honest progress signal today is the
 ladder + phase_s + silence_s trio; a future slice may parse the /pool beacon
@@ -70,7 +70,7 @@ Usage (pwn_driver.py already wires this):
     import pwn_phase
     pw = pwn_phase.PhaseWriter(os.path.join(cfg.state, "phase.json"),
                                meta={"pid": os.getpid(), ...})
-    pw.write(tag="c43a", stage="boot", state="running")   # never raises
+    pw.write(run="run-0001", stage="boot", state="running")   # never raises
     doc = pwn_phase.read_phase(path)
 """
 
@@ -157,10 +157,10 @@ class PhaseWriter(object):
     False return is never an error the driver should act on).
     """
 
-    KEYS = ("v", "hb", "state", "stage", "since", "tag", "attempt", "roll",
+    KEYS = ("v", "hb", "state", "stage", "since", "run", "attempt", "roll",
             "rolls", "phase_s", "silence_s", "last_beacon", "ladder",
             "verdict", "d", "death", "wedge_phase", "hold_s", "rc", "next",
-            "dir", "pid", "udid", "port", "target", "prefix",
+            "dir", "pid", "udid", "port", "target",
             # RESEARCH.md §3.3.4 (additive): the page-level liveness verdict
             # and the crash summary the hold ended/samples with
             "page_state", "page_reloads", "crashes_today")
@@ -172,7 +172,7 @@ class PhaseWriter(object):
         self._last_stage = None
         if meta:
             # static identity: the same facts target.env publishes
-            for k in ("pid", "udid", "port", "target", "prefix", "rolls"):
+            for k in ("pid", "udid", "port", "target", "rolls"):
                 if meta.get(k) is not None:
                     self.doc[k] = meta[k]
         if self.enabled:

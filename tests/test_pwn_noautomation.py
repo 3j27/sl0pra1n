@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Offline tests for the W18_AUTOMATION=off mode -- no device, no network.
 
-Covers the pieces that are pure on purpose: the /r/<tag> server alias, the
+Covers the pieces that are pure on purpose: the tagless /r server alias, the
 automation flag/env plumbing, the HID argv helpers, the lockstate reading, the
 run.log hold fallback and one in-process arroll roll with a fake backend.
 
@@ -63,17 +63,17 @@ def test_short_route(tmp):
         server.target_device = lambda refresh=False: {
             "os": "27.0", "build": "24A437", "model": "iPhone18,4",
             "udid": "U", "source": "test", "why": "", "at": ""}
-        h = FakeHandler("/r/c8a")
+        h = FakeHandler("/r")
         server.Handler._route(h)
         want = ("https://192.0.2.3:8443/"
-                "w18-gcquiet4-gck-quiet2-pq.html?u=c8a&os=27.0&"
+                "w18-gcquiet4-gck-quiet2-pq.html?os=27.0&"
                 + server.LEVERS)
-        ok(h.moved == want, "alias: /r/<tag> 302s to the canonical chain URL")
-        ok(h.moved.index("u=c8a") < h.moved.index("os=27.0")
-           < h.moved.index(server.LEVERS),
-           "alias: u, os, LEVERS in the driver's order")
+        ok(h.moved == want, "alias: /r 302s to the canonical tagless chain URL")
+        ok("u=" not in h.moved and
+           h.moved.index("os=27.0") < h.moved.index(server.LEVERS),
+           "alias: os, LEVERS in the driver's order (no tag)")
 
-        h = FakeHandler("/r/c9b?probe=1&skippool=1")
+        h = FakeHandler("/r?probe=1&skippool=1")
         server.Handler._route(h)
         ok(h.moved.endswith("&" + server.LEVERS + "&probe=1&skippool=1"),
            "alias: the caller's own query is appended verbatim AFTER the "
@@ -81,7 +81,7 @@ def test_short_route(tmp):
         ok(h.moved.startswith("https://192.0.2.3:8443/"),
            "alias: the Host header the device dialed is the origin")
 
-        h = FakeHandler("/r/c9b")
+        h = FakeHandler("/r")
         os.environ["W18_HTTP"] = "1"
         server.Handler._route(h)
         ok(h.moved.startswith("http://192.0.2.3:8443/"),
@@ -91,23 +91,23 @@ def test_short_route(tmp):
         server.target_device = lambda refresh=False: {
             "os": "", "build": "", "model": "", "udid": "", "source": "",
             "why": "no device", "at": ""}
-        h = FakeHandler("/r/c9c")
+        h = FakeHandler("/r")
         server.Handler._route(h)
         ok(h.moved and "os=" not in h.moved,
            "alias: an unknown ProductVersion adds no os= (never a 27.0 guess)")
 
-        for bad in ("/r/", "/r/bad%20tag", "/r/a/b"):
+        for bad in ("/r/c8a", "/r/bad%20tag", "/r/a/b"):
             h = FakeHandler(bad)
             server.Handler._route(h)
             ok(h.sent and h.sent[0] == 404 and h.moved is None,
                "alias: %s is a clean 404" % bad)
 
-        ok(server.chain_url("https://h:1", "t1", "27.0", "a=1")
-           == ("https://h:1/w18-gcquiet4-gck-quiet2-pq.html?u=t1&os=27.0&"
+        ok(server.chain_url("https://h:1", "27.0", "a=1")
+           == ("https://h:1/w18-gcquiet4-gck-quiet2-pq.html?os=27.0&"
                + server.LEVERS + "&a=1"),
            "chain_url: origin, os and extra compose the one spelling")
-        ok(server.chain_url("https://h:1/", "t1") ==
-           "https://h:1/w18-gcquiet4-gck-quiet2-pq.html?u=t1&" + server.LEVERS,
+        ok(server.chain_url("https://h:1/") ==
+           "https://h:1/w18-gcquiet4-gck-quiet2-pq.html?" + server.LEVERS,
            "chain_url: no os/extra leaves no dangling &")
     finally:
         server.target_device = old_td
@@ -205,13 +205,8 @@ def test_hid_helpers():
        "hid: Return candidates default to 40,return,Return")
     ok(B.return_key_candidates({"W18_HID_RETURN_KEYS": "enter, 40 ,,"}) ==
        ["enter", "40"], "hid: W18_HID_RETURN_KEYS overrides the list")
-    ok(B.tag_of_url("https://1.2.3.4:8443/w18-gcquiet4-gck-quiet2-pq.html"
-                    "?u=c8a&os=27.0&x=1") == "c8a",
-       "hid: tag from the canonical URL")
-    ok(B.tag_of_url("https://1.2.3.4:8443/r/c9b?probe=1") == "c9b",
-       "hid: tag from the /r alias")
-    ok(B.tag_of_url("https://1.2.3.4:8443/index.html") == "",
-       "hid: no tag -> empty")
+    ok(not hasattr(B, "tag_of_url"),
+       "hid: URL tag parser removed (tagless protocol)")
     old = os.environ.get("W18_FLOAT_X")
     try:
         os.environ["W18_FLOAT_X"] = "not-a-number"
@@ -239,7 +234,7 @@ def test_lockstate():
 
 # ------------------------------------------------- status hold from run.log
 def test_hold_from_runlog(tmp):
-    rd = os.path.join(tmp, "runs", "g1a")
+    rd = os.path.join(tmp, "runs", "run-0001")
     os.makedirs(rd)
     rl = os.path.join(rd, "run.log")
     ok(C.hold_from_runlog(rd) is None, "status: no run.log -> no hold")
@@ -252,7 +247,7 @@ def test_hold_from_runlog(tmp):
         fh.write("2026-01-01T00:05:30Z HOLD-NOPROBE t=+330 (no JS probe: "
                  "WebContent pid + crash store watched by the driver)\n")
     h = C.hold_from_runlog(rd)
-    ok(h and h["tag"] == "g1a" and "HOLD-NOPROBE" in h["payload"],
+    ok(h and h["run"] == "run-0001" and "HOLD-NOPROBE" in h["payload"],
        "status: a no-probe hold is read from run.log when no drv/holdprobe "
        "row exists")
     with open(rl, "a") as fh:
@@ -273,21 +268,21 @@ def test_driver_short_url():
                        types.SimpleNamespace(_LOCK=None))
         ok(drv.open_short is True and drv.automation is False,
            "driver: no-automation defaults to the short /r URL")
-        ok(drv._short_url("c8a") == "https://192.0.2.9:8443/r/c8a"
+        ok(drv._short_url() == "https://192.0.2.9:8443/r"
            "?probe=1&skippool=1",
-           "driver: /r/<tag> keeps the W18_EXTRA query")
+           "driver: /r keeps the W18_EXTRA query")
         cfg.extra = "probe=1&skippool=1&retry=2"
         ok(drv._extra_query() == "probe=1&skippool=1",
            "driver: retry= is stripped from W18_EXTRA")
-        ok(drv._short_url("c8a") == "https://192.0.2.9:8443/r/c8a"
+        ok(drv._short_url() == "https://192.0.2.9:8443/r"
            "?probe=1&skippool=1",
-           "driver: /r/<tag> never carries retry=")
+           "driver: /r never carries retry=")
         cfg.extra = "retry=2"
         ok(drv._extra_query() == "" and
-           drv._short_url("c8a") == "https://192.0.2.9:8443/r/c8a",
+           drv._short_url() == "https://192.0.2.9:8443/r",
            "driver: retry-only extra leaves no dangling ?")
         cfg.extra = "probe=1&skippool=1"
-        ok(drv._short_url("c8a") == "https://192.0.2.9:8443/r/c8a"
+        ok(drv._short_url() == "https://192.0.2.9:8443/r"
            "?probe=1&skippool=1",
            "driver: clean W18_EXTRA composes the query byte for byte")
         os.environ["W18_OPEN_SHORT"] = "0"
@@ -300,6 +295,22 @@ def test_driver_short_url():
                        types.SimpleNamespace(_LOCK=None))
         ok(drv.open_short is False,
            "driver: automation on never uses the short path")
+        ok(drv._run_seq == 0, "driver: run sequence counter initialised")
+        dcfg = types.SimpleNamespace(runs="/tmp/runs-test")
+        id1, d1 = drv._pick_run_dir(dcfg, None, 1)
+        id2, d2 = drv._pick_run_dir(dcfg, None, 2)
+        ok(id1 == "run-0001" and id2 == "run-0002" and d1 != d2 and
+           drv._run_seq == 2,
+           "driver: successive rolls get distinct run dirs")
+        drv2 = D.Driver(cfg, types.SimpleNamespace(), FakeBk(),
+                        types.SimpleNamespace(_LOCK=None))
+        idf, df = drv2._pick_run_dir(dcfg, "/tmp/runs-test/forced", 1)
+        idn, dn = drv2._pick_run_dir(dcfg, "/tmp/runs-test/forced", 2)
+        ok(idf == "forced" and df == "/tmp/runs-test/forced" and
+           idn == "run-0001" and dn != df,
+           "driver: forced W18_RUN_DIR applies to attempt 1 only")
+        ok("W18_RUN_DIR" not in os.environ,
+           "driver: run_one never re-sets W18_RUN_DIR in its own env")
     finally:
         if old is not None:
             os.environ["W18_OPEN_SHORT"] = old
@@ -342,21 +353,21 @@ class FakeRollBk(object):
 
 
 GATED_ROWS = (
-    "2026-01-01T00:00:00Z 1.2.3.4 /beacon/nat1a%2FD?%7B%22pageY%22%3A"
+    "2026-01-01T00:00:00Z 1.2.3.4 /beacon/D?%7B%22pageY%22%3A"
     "%220x1%22%7D 204 -\n"
-    "2026-01-01T00:00:01Z 1.2.3.4 /beacon/nat1a/pl/install?{\"ret\":true} "
+    "2026-01-01T00:00:01Z 1.2.3.4 /beacon/pl/install?{\"ret\":true} "
     "204 -\n"
-    "2026-01-01T00:00:02Z 1.2.3.4 /beacon/nat1a/pl/selftest?{\"ok\":true} "
+    "2026-01-01T00:00:02Z 1.2.3.4 /beacon/pl/selftest?{\"ok\":true} "
     "204 -\n"
-    "2026-01-01T00:00:03Z 1.2.3.4 /beacon/nat1a/pl/phasec?{\"ok\":true} "
+    "2026-01-01T00:00:03Z 1.2.3.4 /beacon/pl/phasec?{\"ok\":true} "
     "204 -\n")
 QUIET_ROWS = (
-    "2026-01-01T00:00:00Z 1.2.3.4 /beacon/nat2a%2FD?%7B%22pageY%22%3A"
+    "2026-01-01T00:00:00Z 1.2.3.4 /beacon/D?%7B%22pageY%22%3A"
     "%220x1%22%7D 204 -\n")
 
 
-def _run_roll(tmp, tag, rows, hold_s=1, quiet_s=180):
-    bcn = os.path.join(tmp, "beacons-%s.log" % tag)
+def _run_roll(tmp, label, rows, hold_s=1, quiet_s=180):
+    bcn = os.path.join(tmp, "beacons-%s.log" % label)
     open(bcn, "w").close()
     bk = FakeRollBk(bcn, rows)
     old_ble, old_marker = arroll.BLE, arroll.marker
@@ -366,7 +377,7 @@ def _run_roll(tmp, tag, rows, hold_s=1, quiet_s=180):
     try:
         with contextlib.redirect_stdout(buf):
             rc = asyncio.run(arroll.main(
-                "UDID-TEST", tag, "https://192.0.2.9:8443/r/%s" % tag,
+                "UDID-TEST", "https://192.0.2.9:8443/r",
                 hold_s, quiet_s, 30, automation=False, bk=bk))
     finally:
         arroll.BLE, arroll.marker = old_ble, old_marker
@@ -384,7 +395,7 @@ def test_arroll_noautomation(tmp):
        "arroll: AROUT keeps the classifier's gates/exit_reason shape")
     ok(rec.get("automation") is False and "tab" not in rec,
        "arroll: no tab/session fields when automation is off")
-    ok(bk.opened == "https://192.0.2.9:8443/r/nat1a",
+    ok(bk.opened == "https://192.0.2.9:8443/r",
        "arroll: the URL is handed to the backend's open path")
     ok(bk.power and bk.released,
        "arroll: power-assert is taken and released around the roll")
@@ -508,7 +519,7 @@ class _HidBk(B.AirBackend):
             return 0, json.dumps(self.tab_lists[i]), ""
         return 0, "", ""
 
-    def _tag_seen(self, tag, off):
+    def _beacon_seen(self, off):
         self.seen_calls += 1
         return self.seen_ok
 
@@ -537,7 +548,7 @@ def test_hid_transient_and_first_beacon(tmp):
         })
         bk = _HidBk(cfg, sink, beacons, seen_ok=True)
         rec = asyncio.run(bk.bk_open_url(
-            "https://example.test:8443/r/h1a?probe=1"))
+            "https://example.test:8443/r?probe=1"))
         ok(rec["ok"] is True and rec["seen"] is True and
            rec.get("attempt", 1) >= 2,
            "hid: transient xpc failure retries and first-beacon verifies")
@@ -571,7 +582,7 @@ def test_hid_transient_and_first_beacon(tmp):
                   "url": "about:blank"}]
         bk3.tab_lists = [chain1, chain2, blank]
         rec3 = asyncio.run(bk3.bk_open_url(
-            "https://example.test:8443/r/h3a?probe=1"))
+            "https://example.test:8443/r?probe=1"))
         ok(rec3["ok"] is True and rec3.get("close_tab_rounds") == 2,
            "hid: opened-tabs loop closes each restored chain tab")
         ok(bk3.tab_calls == 3,
@@ -587,7 +598,7 @@ def test_hid_transient_and_first_beacon(tmp):
         bk2 = _HidBk(cfg, sink, beacons, seen_ok=False)
         bk2.fail_returns = 0
         rec2 = asyncio.run(bk2.bk_open_url(
-            "https://example.test:8443/r/h2a"))
+            "https://example.test:8443/r"))
         ok(rec2["ok"] is False and rec2["seen"] is False,
            "hid: missing first beacon fails the open (no blind success)")
     finally:
@@ -615,7 +626,7 @@ def test_hid_text_chunking(tmp):
         http=False, port=8443)
     sink = types.SimpleNamespace(emit=lambda *a, **k: None)
     url = ("https://web--169-254-14-203.wnemaa4u.07151129.xyz:8443"
-           "/r/chunk1a?probe=1")
+           "/r?probe=1")
     old_env = dict(os.environ)
     slept = []
     real_sleep = B.asyncio.sleep
@@ -684,13 +695,13 @@ def test_hid_text_chunking(tmp):
         ok(slept.count(0.05) >= len(pieces2) - 1,
            "hid text chunks: W18_HID_TEXT_CHUNK_DELAY overrides pacing")
 
-        # Bare /r/<tag> URLs (server-default levers, no query) must absorb the
-        # tail pad with '?', never '&' (which made /r/<tag>&_pad -> 404).
+        # Bare /r URLs (server-default levers, no query) must absorb the
+        # tail pad with '?', never '&' (which made /r&_pad -> 404).
         os.environ.pop("W18_HID_PAD", None)
         os.environ.pop("W18_HID_TEXT_CHUNK", None)
         os.environ.pop("W18_HID_TEXT_CHUNK_DELAY", None)
         bare = ("https://web--169-254-14-203.wnemaa4u.07151129.xyz:8443"
-                "/r/bare1a")
+                "/r")
         bk3 = _HidBk(cfg, sink, beacons, seen_ok=True)
         bk3.fail_returns = 0
         bk3.tab_lists = []
@@ -708,7 +719,7 @@ def test_hid_text_chunking(tmp):
         ok(rec3["ok"] is True and
            typed3.startswith(bare + "?_pad=0000000000000000") and
            "&_pad" not in typed3,
-           "hid text chunks: bare /r/<tag> pad uses ? (no 404 path)")
+           "hid text chunks: bare /r pad uses ? (no 404 path)")
     finally:
         B.asyncio.sleep = real_sleep
         os.environ.clear()
@@ -719,27 +730,27 @@ def test_hid_text_chunking(tmp):
 # --------------------------------------------------- chain_plan / provenance
 def test_chain_plan_matrix():
     S = server
-    p0 = S.chain_plan("t1", "", "27.0")
-    ok(p0["query"] == "u=t1&os=27.0&" + S.LEVERS,
-       "chain_plan: default is u, server os, canonical LEVERS")
+    p0 = S.chain_plan("", "27.0")
+    ok(p0["query"] == "os=27.0&" + S.LEVERS,
+       "chain_plan: default is server os, canonical LEVERS (tagless)")
     ok(p0["effective_query"] == p0["query"] and p0["pairs"] and
-       p0["pairs"][0] == ("u", "t1") and p0["pairs"][1] == ("os", "27.0"),
-       "chain_plan: ordered pairs preserve u/os/levers order")
+       p0["pairs"][0] == ("os", "27.0"),
+       "chain_plan: ordered pairs preserve os/levers order")
     ok(isinstance(p0["digest"], str) and len(p0["digest"]) == 64 and
        p0["provenance"].get("levers") == "full",
        "chain_plan: digest + provenance returned")
-    pp = S.chain_plan("t1", "m=probe", "27.0")
-    ok(pp["query"] == "u=t1&os=27.0&" + S.PROBE_LEVERS and
+    pp = S.chain_plan("m=probe", "27.0")
+    ok(pp["query"] == "os=27.0&" + S.PROBE_LEVERS and
        pp["provenance"].get("mode") == "probe",
        "chain_plan: m=probe selects PROBE_LEVERS")
-    pf = S.chain_plan("t1", "m=full", "27.0")
+    pf = S.chain_plan("m=full", "27.0")
     ok(pf["query"] == p0["query"] and pf["provenance"].get("mode") == "full",
        "chain_plan: m=full selects full LEVERS")
-    ok(S.chain_plan("t1", "", "27.0", mode="probe")["query"]
+    ok(S.chain_plan("", "27.0", mode="probe")["query"]
        == pp["query"],
        "chain_plan: explicit mode=probe works without m in query")
     try:
-        S.chain_plan("t1", "m=bogus", "27.0")
+        S.chain_plan("m=bogus", "27.0")
         bad = False
     except ValueError:
         bad = True
@@ -747,8 +758,8 @@ def test_chain_plan_matrix():
     # strip m/_pad/retry, ignore client u/os, preserve extra verbatim/order
     raw = ("u=evil&os=1.0&m=probe&_pad=000&retry=2&"
            "stages=uc1&stages=uc2&foo=a%20b")
-    pe = S.chain_plan("t1", raw, "27.0")
-    ok(pe["query"] == ("u=t1&os=27.0&" + S.PROBE_LEVERS +
+    pe = S.chain_plan(raw, "27.0")
+    ok(pe["query"] == ("os=27.0&" + S.PROBE_LEVERS +
                        "&stages=uc1&stages=uc2&foo=a%20b"),
        "chain_plan: strips m/_pad/retry, ignores client u/os, appends "
        "remaining extra verbatim in order")
@@ -763,23 +774,23 @@ def test_chain_plan_matrix():
        "chain_plan: appended stages= keeps canonical first-match and "
        "duplicate-key order (no dedupe/merge)")
     # legacy self-append dedupe
-    leg_full = S.chain_plan("t1", S.LEVERS, "27.0")
-    ok(leg_full["query"] == "u=t1&os=27.0&" + S.LEVERS and
+    leg_full = S.chain_plan(S.LEVERS, "27.0")
+    ok(leg_full["query"] == "os=27.0&" + S.LEVERS and
        leg_full["provenance"].get("legacy_dedupe") is True,
        "chain_plan: legacy extra equal to full LEVERS is not appended twice")
-    leg_probe = S.chain_plan("t1", S.PROBE_LEVERS, "27.0")
-    ok(leg_probe["query"] == "u=t1&os=27.0&" + S.PROBE_LEVERS and
+    leg_probe = S.chain_plan(S.PROBE_LEVERS, "27.0")
+    ok(leg_probe["query"] == "os=27.0&" + S.PROBE_LEVERS and
        leg_probe["provenance"].get("levers") == "probe",
        "chain_plan: legacy extra equal to PROBE_LEVERS dedupes to probe base")
-    leg_tail = S.chain_plan("t1", "probe=1&skippool=1", "27.0")
+    leg_tail = S.chain_plan("probe=1&skippool=1", "27.0")
     ok(leg_tail["query"].endswith("&" + S.LEVERS + "&probe=1&skippool=1"),
        "chain_plan: legacy probe tail still appends after full LEVERS")
     # digest exclusions: m/_pad/retry/os do not change digest
-    da = S.chain_plan("t1", "", "27.0")
-    db = S.chain_plan("t1", "m=full&_pad=xyz&retry=9&os=9.9", "27.0")
+    da = S.chain_plan("", "27.0")
+    db = S.chain_plan("m=full&_pad=xyz&retry=9&os=9.9", "27.0")
     ok(da["digest"] == db["digest"],
        "chain_plan: digest excludes m/_pad/retry and server-resolved os")
-    dc = S.chain_plan("t1", "cap=0", "27.0")
+    dc = S.chain_plan("cap=0", "27.0")
     ok(da["digest"] != dc["digest"],
        "chain_plan: effective extra params change the digest")
     # /r route event carries the same digest/provenance as chain_plan
@@ -788,9 +799,9 @@ def test_chain_plan_matrix():
         S.target_device = lambda refresh=False: {
             "os": "27.0", "build": "", "model": "", "udid": "U",
             "source": "test", "why": "", "at": ""}
-        h = FakeHandler("/r/plan1?m=probe&foo=bar")
+        h = FakeHandler("/r?m=probe&foo=bar")
         S.Handler._route(h)
-        want = S.chain_plan("plan1", "m=probe&foo=bar", "27.0")
+        want = S.chain_plan("m=probe&foo=bar", "27.0")
         ok(h.moved.endswith("?" + want["query"]) and
            h.moved_event and h.moved_event.get("digest") == want["digest"]
            and h.moved_event.get("provenance", {}).get("source") ==
@@ -801,19 +812,19 @@ def test_chain_plan_matrix():
     # event-tail evidence helper: GET-only hop + page GET + effective digest
     with tempfile.TemporaryDirectory() as td:
         ev = os.path.join(td, "w18-events.jsonl")
-        plan = S.chain_plan("ev1", "", "27.0")
+        plan = S.chain_plan("", "27.0")
         rows = [
-            {"kind": "req", "path": "/r/ev1", "tag": "ev1",
-             "method": "GET", "q": {"u": "ev1"}, "digest": plan["digest"]},
-            {"kind": "req", "path": "/" + S.PAGE, "tag": "ev1",
+            {"kind": "req", "path": "/r",
+             "method": "GET", "q": {}, "digest": plan["digest"]},
+            {"kind": "req", "path": "/" + S.PAGE,
              "method": "GET", "q": dict(plan["pairs"])},
-            {"kind": "req", "path": "/" + S.PAGE, "tag": "ev1",
+            {"kind": "req", "path": "/" + S.PAGE,
              "method": "HEAD", "q": dict(plan["pairs"])},
         ]
         with open(ev, "w", encoding="utf-8") as fh:
             for r in rows:
                 fh.write(json.dumps(r) + "\n")
-        evidence = S.chain_event_evidence(td, tag="ev1", offset=0)
+        evidence = S.chain_event_evidence(td, offset=0)
         ok(len(evidence["hops"]) == 1 and len(evidence["gets"]) == 1 and
            evidence["gets"][0]["digest"] == plan["digest"] and
            evidence["offset"] == os.path.getsize(ev),
@@ -893,12 +904,12 @@ class _CleanBk(B.AirBackend):
         self.tab_i += 1
         return self.tabs[i]
 
-    async def _prekill_close_all_tabs(self, tag, steps=None, **kw):
+    async def _prekill_close_all_tabs(self, run_label, steps=None, **kw):
         if self.pre_tabs is None:
             return {"ok": True, "launched": False, "rounds": 0,
                     "tabs": [], "detail": "", "cleared": True}
         return await super(_CleanBk, self)._prekill_close_all_tabs(
-            tag, steps=steps, **kw)
+            run_label, steps=steps, **kw)
 
     async def bk_park(self):
         self.parked = True
@@ -934,8 +945,7 @@ def test_clean_start_policy(tmp):
         # happy path: kill/zero/launch/new pid/tab clean/epoch published
         cfg = _clean_cfg(tmp, "clean_ok")
         bk = _CleanBk(cfg, sink)
-        r = asyncio.run(bk.bk_clean_start("ct1a", os.path.join(
-            cfg.runs, "ct1a")))
+        r = asyncio.run(bk.bk_clean_start(run=os.path.join(cfg.runs, "ct1a")))
         ok(r["ok"] is True and r["verified"] is True and
            r["epoch"] is not None and r["safari_pre"] == "100" and
            r["safari_new"] == "300",
@@ -949,40 +959,36 @@ def test_clean_start_policy(tmp):
         evs = [json.loads(x) for x in open(
             os.path.join(cfg.data, "w18-events.jsonl")) if x.strip()]
         fq = [e for e in evs if e.get("kind") == "fq"]
-        ok(fq and fq[-1].get("tag") == "ct1a" and
+        ok(fq and "tag" not in fq[-1] and
            fq[-1].get("verified") is True and
            fq[-1].get("epoch") == r["epoch"] and fq[-1].get("safari_pids"),
-           "clean-start: kind=fq epoch record carries tag/epoch/pids/"
-           "verified=true")
+           "clean-start: kind=fq epoch record carries epoch/pids/"
+           "verified=true (no tag)")
         # pkill rc=1 tolerated when independently confirmed zero
         cfg2 = _clean_cfg(tmp, "clean_rc1")
         bk2 = _CleanBk(cfg2, sink, kill_rc=(1, 1))
-        r2 = asyncio.run(bk2.bk_clean_start("ct2a", os.path.join(
-            cfg2.runs, "ct2a")))
+        r2 = asyncio.run(bk2.bk_clean_start(run=os.path.join(cfg2.runs, "ct2a")))
         ok(r2["verified"] is True,
            "clean-start: pkill rc=1 tolerated when verify-zero confirms "
            "nothing is there")
         # pkill rc=1 with survivors -> fail, no launch
         cfg3 = _clean_cfg(tmp, "clean_survive")
         bk3 = _CleanBk(cfg3, sink, kill_rc=(1, 1), kill_effect=False)
-        r3 = asyncio.run(bk3.bk_clean_start("ct3a", os.path.join(
-            cfg3.runs, "ct3a")))
+        r3 = asyncio.run(bk3.bk_clean_start(run=os.path.join(cfg3.runs, "ct3a")))
         ok(r3["verdict"] == "FQ_FAIL" and not r3["verified"] and
            not any("launch" in c for c in bk3.calls),
            "clean-start: survivors after pkill rc=1 -> FQ_FAIL, no launch")
         # real pkill failure -> fail no launch
         cfg4 = _clean_cfg(tmp, "clean_killfail")
         bk4 = _CleanBk(cfg4, sink, kill_rc=(2, 0))
-        r4 = asyncio.run(bk4.bk_clean_start("ct4a", os.path.join(
-            cfg4.runs, "ct4a")))
+        r4 = asyncio.run(bk4.bk_clean_start(run=os.path.join(cfg4.runs, "ct4a")))
         ok(r4["verdict"] == "FQ_FAIL" and
            not any("launch" in c for c in bk4.calls),
            "clean-start: real pkill failure -> FQ_FAIL, no launch")
         # no new pid (same old pid) -> fail
         cfg5 = _clean_cfg(tmp, "clean_nonew")
         bk5 = _CleanBk(cfg5, sink, launch_saf="100")
-        r5 = asyncio.run(bk5.bk_clean_start("ct5a", os.path.join(
-            cfg5.runs, "ct5a")))
+        r5 = asyncio.run(bk5.bk_clean_start(run=os.path.join(cfg5.runs, "ct5a")))
         ok(r5["verdict"] == "FQ_FAIL" and not r5["verified"],
            "clean-start: Safari pid unchanged/zero -> FQ_FAIL (new pid "
            "required)")
@@ -993,8 +999,7 @@ def test_clean_start_policy(tmp):
         blank = [{"page_id": 9, "page_type": "web_page",
                   "url": "about:blank"}]
         bk6 = _CleanBk(cfg6, sink, tabs=[chain])
-        r6 = asyncio.run(bk6.bk_clean_start("ct6a", os.path.join(
-            cfg6.runs, "ct6a")))
+        r6 = asyncio.run(bk6.bk_clean_start(run=os.path.join(cfg6.runs, "ct6a")))
         ok(r6["verdict"] == "CLEAN_START_BLOCKED" and r6.get("blocked") and
            r6.get("parked") and bk6.parked and r6.get("cycles") == 2,
            "clean-start: restored tabs after bounded cycles -> PARK + "
@@ -1006,8 +1011,7 @@ def test_clean_start_policy(tmp):
            "(4 rounds = 8 approved taps)")
         cfg7 = _clean_cfg(tmp, "clean_tabs_ok")
         bk7 = _CleanBk(cfg7, sink, tabs=[chain, blank])
-        r7 = asyncio.run(bk7.bk_clean_start("ct7a", os.path.join(
-            cfg7.runs, "ct7a")))
+        r7 = asyncio.run(bk7.bk_clean_start(run=os.path.join(cfg7.runs, "ct7a")))
         ok(r7["verified"] is True and r7.get("close_rounds") == 1,
            "clean-start: one telemetry-guided close round clears restored "
            "tab then verifies")
@@ -1016,8 +1020,7 @@ def test_clean_start_policy(tmp):
         # (never an immediate FQ_FAIL on the first None -- live 014a/016a)
         cfg11 = _clean_cfg(tmp, "clean_tabs_transient")
         bk11 = _CleanBk(cfg11, sink, tabs=[None, [blank]])
-        r11 = asyncio.run(bk11.bk_clean_start("ct11a", os.path.join(
-            cfg11.runs, "ct11a")))
+        r11 = asyncio.run(bk11.bk_clean_start(run=os.path.join(cfg11.runs, "ct11a")))
         ok(r11["verified"] is True and r11["epoch"] is not None and
            r11.get("close_rounds") == 0,
            "clean-start: transient opened-tabs None recovers after the "
@@ -1027,8 +1030,7 @@ def test_clean_start_policy(tmp):
         # PARK; the open-gate IDLE guard remains the restored-chain backstop.
         cfg12 = _clean_cfg(tmp, "clean_tabs_none")
         bk12 = _CleanBk(cfg12, sink, tabs=[])
-        r12 = asyncio.run(bk12.bk_clean_start("ct12a", os.path.join(
-            cfg12.runs, "ct12a")))
+        r12 = asyncio.run(bk12.bk_clean_start(run=os.path.join(cfg12.runs, "ct12a")))
         ok(r12["verified"] is True and r12.get("epoch") is not None and
            r12.get("telemetry_unavailable") is True and
            not bk12.parked,
@@ -1042,8 +1044,7 @@ def test_clean_start_policy(tmp):
         # Page has no inspectable page) is treated as clean, not stale.
         cfg13 = _clean_cfg(tmp, "clean_tabs_stale")
         bk13 = _CleanBk(cfg13, sink, tabs=[chain, None])
-        r13 = asyncio.run(bk13.bk_clean_start("ct13a", os.path.join(
-            cfg13.runs, "ct13a")))
+        r13 = asyncio.run(bk13.bk_clean_start(run=os.path.join(cfg13.runs, "ct13a")))
         ok(r13["verified"] is True and r13.get("close_rounds") == 1 and
            r13.get("telemetry_unavailable") is True and
            not bk13.parked,
@@ -1056,8 +1057,7 @@ def test_clean_start_policy(tmp):
                      "url": "https://example.test:8443/"
                             "w18-gcquiet4-gck-quiet2-pq.html?u=oldtag"}]
         bk14 = _CleanBk(cfg14, sink, tabs=[old_page])
-        r14 = asyncio.run(bk14.bk_clean_start("ct14a", os.path.join(
-            cfg14.runs, "ct14a")))
+        r14 = asyncio.run(bk14.bk_clean_start(run=os.path.join(cfg14.runs, "ct14a")))
         ok(r14["verdict"] == "CLEAN_START_BLOCKED" and bk14.parked and
            r14.get("cycles") == 2 and
            any("oldtag" in str(u) for u in (r14.get("remaining") or [])),
@@ -1073,8 +1073,7 @@ def test_clean_start_policy(tmp):
         cfg15 = _clean_cfg(tmp, "clean_preclose")
         bk15 = _CleanBk(cfg15, sink, pre_tabs=[chain, None],
                         tabs=[blank])
-        r15 = asyncio.run(bk15.bk_clean_start("ct15a", os.path.join(
-            cfg15.runs, "ct15a")))
+        r15 = asyncio.run(bk15.bk_clean_start(run=os.path.join(cfg15.runs, "ct15a")))
         pre15 = r15.get("preclose") or {}
         tap_idx = [i for i, c in enumerate(bk15.calls)
                    if c and c[0] == "hid" and len(c) > 1 and
@@ -1091,8 +1090,7 @@ def test_clean_start_policy(tmp):
         cfg16 = _clean_cfg(tmp, "clean_preclose_dead")
         bk16 = _CleanBk(cfg16, sink, saf_pre="0",
                         pre_tabs=[chain, None], tabs=[blank])
-        r16 = asyncio.run(bk16.bk_clean_start("ct16a", os.path.join(
-            cfg16.runs, "ct16a")))
+        r16 = asyncio.run(bk16.bk_clean_start(run=os.path.join(cfg16.runs, "ct16a")))
         pre16 = r16.get("preclose") or {}
         ok(r16["verified"] is True and pre16.get("launched") is True and
            pre16.get("cleared") is True,
@@ -1101,10 +1099,9 @@ def test_clean_start_policy(tmp):
         # held marker refusal before any kill/hid/launch
         cfg8 = _clean_cfg(tmp, "clean_held")
         with open(os.path.join(cfg8.state, "recovery-HOLD-OK.json"), "w") as fh:
-            json.dump({"v": 1, "ok": True, "tag": "held1a"}, fh)
+            json.dump({"v": 1, "ok": True, "epoch": 1.0}, fh)
         bk8 = _CleanBk(cfg8, sink)
-        r8 = asyncio.run(bk8.bk_clean_start("ct8a", os.path.join(
-            cfg8.runs, "ct8a")))
+        r8 = asyncio.run(bk8.bk_clean_start(run=os.path.join(cfg8.runs, "ct8a")))
         ok(r8["verdict"] == "HOLD_REFUSED" and not r8["verified"] and
            bk8.calls == [] and
            "./pwn recover --clear-hold" in str(r8.get("detail") or "") and
@@ -1115,8 +1112,7 @@ def test_clean_start_policy(tmp):
         cfg9 = _clean_cfg(tmp, "clean_skip")
         bk9 = _CleanBk(cfg9, sink)
         os.environ["W18_SKIP_FQ"] = "1"
-        r9 = asyncio.run(bk9.bk_clean_start("ct9a", os.path.join(
-            cfg9.runs, "ct9a")))
+        r9 = asyncio.run(bk9.bk_clean_start(run=os.path.join(cfg9.runs, "ct9a")))
         ok(r9["verified"] is False and r9.get("diagnostic") is True and
            r9["verdict"] == "FQ_SKIP_UNVERIFIED" and bk9.calls == [],
            "clean-start: W18_SKIP_FQ returns verified=false diagnostic, "
@@ -1125,8 +1121,7 @@ def test_clean_start_policy(tmp):
         # legacy bk_fresh wrapper returns tuple on success, empty on failure
         cfg10 = _clean_cfg(tmp, "clean_wrap")
         bk10 = _CleanBk(cfg10, sink)
-        tup = asyncio.run(bk10.bk_fresh("ct10a", os.path.join(
-            cfg10.runs, "ct10a")))
+        tup = asyncio.run(bk10.bk_fresh(run=os.path.join(cfg10.runs, "ct10a")))
         ok(tup[0] == "100" and tup[1] == "300" and bk10.last_clean_start[
             "verified"] is True,
            "clean-start: bk_fresh is a compatibility wrapper over "
@@ -1164,9 +1159,9 @@ class _GateBk(B.AirBackend):
                                    "url": "about:blank"}]), ""
         return 0, "", ""
 
-    async def bk_clean_start(self, tag, run=None, hold_released=False):
+    async def bk_clean_start(self, run=None, hold_released=False):
         self._needs_fq = False
-        return {"ok": True, "verified": True, "tag": tag,
+        return {"ok": True, "verified": True,
                 "verdict": "VERIFIED", "epoch": 42.0,
                 "safari_pids": ["2"], "webcontent_pids": []}
 
@@ -1191,9 +1186,9 @@ class _IdleBk(_GateBk):
         return super(_IdleBk, self)._read_open_events(offset)
 
 
-def _gate_row(path, tag, q=None, digest=None, method="GET"):
+def _gate_row(path, q=None, digest=None, method="GET"):
     r = {"ts": "2026-12-24T00:00:00.000Z", "kind": "req", "path": path,
-         "tag": tag, "q": q or {}, "method": method, "status": 200}
+         "q": q or {}, "method": method, "status": 200}
     if digest:
         r["digest"] = digest
     return r
@@ -1206,83 +1201,67 @@ def _write_rows(cfg, rows):
             fh.write(json.dumps(r) + "\n")
 
 
-def _write_device_beacon(cfg, tag):
+def _write_device_beacon(cfg):
     with open(os.path.join(cfg.data, "beacons.log"), "a",
               encoding="utf-8") as fh:
-        fh.write("2026-12-24T00:00:01Z 1.2.3.4 /beacon/%s/probe?{} 204 -\n"
-                 % tag)
+        fh.write("2026-12-24T00:00:01Z 1.2.3.4 /beacon/probe?{} 204 -\n")
 
 
-def _gate_url(tag):
-    return "https://example.test:8443/r/%s" % tag
+def _gate_url():
+    return "https://example.test:8443/r"
 
 
 def test_open_gate_matrix(tmp):
-    # pure verdict table
     G = B.open_gate_verdict
-    tag = "og1a"
-    plan = server.chain_plan(tag, "", "")
+    plan = server.chain_plan("", "")
     dig = plan["digest"]
-    hop = _gate_row("/r/" + tag, tag, digest=dig)
-    doc = _gate_row("/w18-gcquiet4-gck-quiet2-pq.html", tag, digest=dig)
-    ok(G([hop, doc], tag, dig, True, 1.0, 20.0) == "VERIFIED",
+    hop = _gate_row("/r", digest=dig)
+    doc = _gate_row("/w18-gcquiet4-gck-quiet2-pq.html", digest=dig)
+    ok(G([hop, doc], dig, True, 1.0, 20.0) == "VERIFIED",
        "open-gate: matching hop+doc digest+beacon => VERIFIED")
-    ok(G([hop, doc], tag, dig, False, 1.0, 20.0) == "IN_FLIGHT",
+    ok(G([hop, doc], dig, False, 1.0, 20.0) == "IN_FLIGHT",
        "open-gate: doc GET while verify window open => IN_FLIGHT")
-    ok(G([hop, doc], tag, dig, False, 21.0, 20.0) == "NAV_NO_BEACON",
+    ok(G([hop, doc], dig, False, 21.0, 20.0) == "NAV_NO_BEACON",
        "open-gate: doc GET no beacon at deadline => NAV_NO_BEACON")
-    ok(G([hop], tag, dig, False, 21.0, 20.0) == "NAV_NO_BEACON",
+    ok(G([hop], dig, False, 21.0, 20.0) == "NAV_NO_BEACON",
        "open-gate: hung IN_FLIGHT hop decays to NAV_NO_BEACON (bounded)")
-    ok(G([], tag, dig, False, 21.0, 20.0) == "NO_NAV",
+    ok(G([], dig, False, 21.0, 20.0) == "NO_NAV",
        "open-gate: zero GET/beacon at deadline => NO_NAV")
-    ok(G([_gate_row("/w18-gcquiet4-gck-quiet2-pq.html", "other",
-                    digest=dig)], tag, dig, True, 1.0, 20.0)
-       == "NAV_WRONG_TAG",
-       "open-gate: chain page for another tag => NAV_WRONG_TAG")
-    bad_doc = _gate_row("/w18-gcquiet4-gck-quiet2-pq.html", tag,
-                        q={"u": tag, "cap": "0"})
-    ok(G([hop, bad_doc], tag, dig, True, 1.0, 20.0) == "NAV_WRONG_PARAMS",
+    bad_doc = _gate_row("/w18-gcquiet4-gck-quiet2-pq.html",
+                        q={"cap": "0"})
+    ok(G([hop, bad_doc], dig, True, 1.0, 20.0) == "NAV_WRONG_PARAMS",
        "open-gate: effective param digest mismatch => NAV_WRONG_PARAMS")
-    # digest ignores _pad/retry/os/m and server os
-    p_pad = server.chain_plan(tag, "_pad=000&retry=2&m=full&os=9.9", "27.0")
+    p_pad = server.chain_plan("_pad=000&retry=2&m=full&os=9.9", "27.0")
     ok(p_pad["digest"] == dig,
        "open-gate: digest excludes m/_pad/retry and server-resolved os")
     q_extra = dict(plan["pairs"])
     q_extra.update({"_pad": "x", "retry": "2", "os": "27.0"})
-    ok(G([hop, _gate_row("/w18-gcquiet4-gck-quiet2-pq.html", tag,
-                         q=q_extra)], tag, dig, True, 1.0, 20.0)
+    ok(G([hop, _gate_row("/w18-gcquiet4-gck-quiet2-pq.html",
+                         q=q_extra)], dig, True, 1.0, 20.0)
        == "VERIFIED",
        "open-gate: _pad/retry/os extras do not change the effective "
        "digest comparison")
-    # HEAD is not a document
-    head = _gate_row("/w18-gcquiet4-gck-quiet2-pq.html", tag,
+    head = _gate_row("/w18-gcquiet4-gck-quiet2-pq.html",
                      digest=dig, method="HEAD")
-    ok(G([head], tag, dig, False, 21.0, 20.0) == "NO_NAV",
+    ok(G([head], dig, False, 21.0, 20.0) == "NO_NAV",
        "open-gate: HEAD is not a document GET")
-
-    # IDLE quiescence filter: only chain GETs are chain-relevant.  The
-    # server logs background device requests during IDLE (/, /params,
-    # /live/stream, assets, beacons) and those must never abort an open.
     pg = "w18-gcquiet4-gck-quiet2-pq.html"
-    noise = [_gate_row("/", ""),
-             _gate_row("/params", "", q={"json": "1"}),
-             _gate_row("/live/stream", ""),
-             _gate_row("/frames/f1.css", ""),
-             _gate_row("/beacon/og0a/probe", ""),
-             _gate_row("/" + pg, "", method="HEAD"),
-             _gate_row("/" + pg, "", method="POST")]
+    noise = [_gate_row("/"),
+             _gate_row("/params", q={"json": "1"}),
+             _gate_row("/live/stream"),
+             _gate_row("/frames/f1.css"),
+             _gate_row("/beacon/probe"),
+             _gate_row("/" + pg, method="HEAD"),
+             _gate_row("/" + pg, method="POST")]
     ok(B.idle_chain_rows(noise) == [],
        "open-gate: IDLE quiescence ignores unrelated device GETs, beacons "
        "and non-GET methods")
-    kept = B.idle_chain_rows(noise + [_gate_row("/r/og0a", "og0a"),
-                                      _gate_row("/" + pg, "og0a")])
+    kept = B.idle_chain_rows(noise + [_gate_row("/r"),
+                                      _gate_row("/" + pg)])
     ok(len(kept) == 2,
        "open-gate: IDLE quiescence keeps only the /r hop + chain page GETs")
-    ok(B.open_row_tag({"path": "/r/t9/x", "tag": ""}) == "t9" and
-       B.open_row_tag({"path": "/" + pg, "tag": ""}) == "" and
-       B.open_row_tag({"path": "/r/x", "tag": "tt"}) == "tt" and
-       B.open_row_tag("junk") == "",
-       "open-gate: hop rows without a tag field resolve the tag from path")
+    ok(not hasattr(B, "open_row_tag"),
+       "open-gate: per-tag row resolver removed")
 
     old = dict(os.environ)
     try:
@@ -1294,210 +1273,110 @@ def test_open_gate_matrix(tmp):
             "W18_OPEN_MODE": "hid",
         })
         sink = types.SimpleNamespace(emit=lambda *a, **k: None)
-        cfg = _clean_cfg(tmp, "gate")
-        open(os.path.join(cfg.data, "beacons.log"), "w").close()
-        open(os.path.join(cfg.data, "w18-events.jsonl"), "w").close()
 
-        def write_good(b):
-            t = tag
-            p = server.chain_plan(t, "", "")
-            _write_rows(cfg, [_gate_row("/r/" + t, t, digest=p["digest"]),
-                              _gate_row("/w18-gcquiet4-gck-quiet2-pq.html",
-                                        t, q=dict(p["pairs"]),
-                                        digest=p["digest"])])
-            _write_device_beacon(cfg, t)
+        def fresh_cfg(name):
+            c = _clean_cfg(tmp, name)
+            os.makedirs(c.data, exist_ok=True)
+            open(os.path.join(c.data, "beacons.log"), "w").close()
+            open(os.path.join(c.data, "w18-events.jsonl"), "w").close()
+            return c
 
-        # NO_NAV first attempt -> bounded retry -> VERIFIED
-        cfg1 = _clean_cfg(tmp, "gate_nav")
-        os.makedirs(cfg1.data, exist_ok=True)
-        open(os.path.join(cfg1.data, "beacons.log"), "w").close()
-        open(os.path.join(cfg1.data, "w18-events.jsonl"), "w").close()
-        cfg = cfg1
+        def write_good(cfg):
+            def fn(b):
+                p = server.chain_plan("", "")
+                _write_rows(cfg, [_gate_row("/r", digest=p["digest"]),
+                                  _gate_row("/" + pg, q=dict(p["pairs"]),
+                                            digest=p["digest"])])
+                _write_device_beacon(cfg)
+            return fn
 
-        def write_good1(b):
-            t = "og1a"
-            p = server.chain_plan(t, "", "")
-            _write_rows(cfg, [_gate_row("/r/" + t, t, digest=p["digest"]),
-                              _gate_row("/w18-gcquiet4-gck-quiet2-pq.html",
-                                        t, q=dict(p["pairs"]),
-                                        digest=p["digest"])])
-            _write_device_beacon(cfg, t)
-
-        bk = _GateBk(cfg, sink, [lambda b: None, write_good1])
-        rec = asyncio.run(bk.bk_open_url(_gate_url("og1a")))
+        cfg1 = fresh_cfg("gate_nav")
+        bk = _GateBk(cfg1, sink, [lambda b: None, write_good(cfg1)])
+        rec = asyncio.run(bk.bk_open_url(_gate_url()))
         ok(rec["ok"] is True and rec["verdict"] == "VERIFIED" and
            rec["attempt"] == 2 and bk.returns == 2,
            "open-gate: NO_NAV retries from IDLE and succeeds on attempt 2")
-        # doc GET no beacon -> fail closed, no retry; next needs FQ
-        cfg2 = _clean_cfg(tmp, "gate_nobeacon")
-        os.makedirs(cfg2.data, exist_ok=True)
-        open(os.path.join(cfg2.data, "beacons.log"), "w").close()
-        open(os.path.join(cfg2.data, "w18-events.jsonl"), "w").close()
 
+        cfg2 = fresh_cfg("gate_nobeacon")
         def write_doc_only(b):
-            t = "og2a"
-            p = server.chain_plan(t, "", "")
-            _write_rows(cfg2, [_gate_row("/r/" + t, t, digest=p["digest"]),
-                               _gate_row("/w18-gcquiet4-gck-quiet2-pq.html",
-                                         t, q=dict(p["pairs"]),
+            p = server.chain_plan("", "")
+            _write_rows(cfg2, [_gate_row("/r", digest=p["digest"]),
+                               _gate_row("/" + pg, q=dict(p["pairs"]),
                                          digest=p["digest"])])
-
         bk2 = _GateBk(cfg2, sink, [write_doc_only, write_doc_only])
-        rec2 = asyncio.run(bk2.bk_open_url(_gate_url("og2a")))
+        rec2 = asyncio.run(bk2.bk_open_url(_gate_url()))
         ok(rec2["ok"] is False and rec2["verdict"] == "NAV_NO_BEACON" and
            rec2["fq_required"] is True and bk2.returns == 1,
            "open-gate: NAV_NO_BEACON fails closed with no retry in same "
            "Safari")
         hid_n = len(bk2.hid_calls)
-        rec2b = asyncio.run(bk2.bk_open_url(_gate_url("og2b")))
+        rec2b = asyncio.run(bk2.bk_open_url(_gate_url()))
         ok(rec2b["verdict"] == "FQ_REQUIRED" and
            len(bk2.hid_calls) == hid_n,
            "open-gate: next open refuses until verified FQ (no tap/type)")
-        asyncio.run(bk2.bk_clean_start("og2b", os.path.join(cfg2.runs, "og2b")))
+        asyncio.run(bk2.bk_clean_start(run=os.path.join(cfg2.runs, "og2b")))
         ok(bk2._needs_fq is False,
            "open-gate: verified clean_start clears the FQ-required state")
-        # wrong params -> fail closed
-        cfg3 = _clean_cfg(tmp, "gate_params")
-        os.makedirs(cfg3.data, exist_ok=True)
-        open(os.path.join(cfg3.data, "beacons.log"), "w").close()
-        open(os.path.join(cfg3.data, "w18-events.jsonl"), "w").close()
 
+        cfg3 = fresh_cfg("gate_params")
         def write_wrong_params(b):
-            t = "og3a"
             _write_rows(cfg3, [
-                _gate_row("/w18-gcquiet4-gck-quiet2-pq.html", t,
-                          q={"u": t, "cap": "0"}),
-                _gate_row("/w18-gcquiet4-gck-quiet2-pq.html", t,
-                          q={"u": t, "cap": "0"})])
-            _write_device_beacon(cfg3, t)
-
+                _gate_row("/" + pg, q={"cap": "0"}),
+                _gate_row("/" + pg, q={"cap": "0"})])
+            _write_device_beacon(cfg3)
         bk3 = _GateBk(cfg3, sink, [write_wrong_params])
-        rec3 = asyncio.run(bk3.bk_open_url(_gate_url("og3a")))
+        rec3 = asyncio.run(bk3.bk_open_url(_gate_url()))
         ok(rec3["verdict"] == "NAV_WRONG_PARAMS" and
            rec3["fq_required"] is True and bk3.returns == 1,
            "open-gate: NAV_WRONG_PARAMS fails closed, no retry")
-        # wrong tag -> fail closed
-        cfg4 = _clean_cfg(tmp, "gate_tag")
-        os.makedirs(cfg4.data, exist_ok=True)
-        open(os.path.join(cfg4.data, "beacons.log"), "w").close()
-        open(os.path.join(cfg4.data, "w18-events.jsonl"), "w").close()
 
-        def write_wrong_tag(b):
-            _write_rows(cfg4, [_gate_row(
-                "/w18-gcquiet4-gck-quiet2-pq.html", "othertag",
-                q={"u": "othertag"})])
-            _write_device_beacon(cfg4, "og4a")
-
-        bk4 = _GateBk(cfg4, sink, [write_wrong_tag])
-        rec4 = asyncio.run(bk4.bk_open_url(_gate_url("og4a")))
-        ok(rec4["verdict"] == "NAV_WRONG_TAG" and rec4["fq_required"],
-           "open-gate: NAV_WRONG_TAG fails closed, no retry")
-        # hung GET / hop only decays bounded by verify_s
-        cfg5 = _clean_cfg(tmp, "gate_hung")
-        os.makedirs(cfg5.data, exist_ok=True)
-        open(os.path.join(cfg5.data, "beacons.log"), "w").close()
-        open(os.path.join(cfg5.data, "w18-events.jsonl"), "w").close()
-
+        cfg5 = fresh_cfg("gate_hung")
         def write_hop_only(b):
-            t = "og5a"
-            p = server.chain_plan(t, "", "")
-            _write_rows(cfg5, [_gate_row("/r/" + t, t,
-                                         digest=p["digest"])])
-
+            p = server.chain_plan("", "")
+            _write_rows(cfg5, [_gate_row("/r", digest=p["digest"])])
         bk5 = _GateBk(cfg5, sink, [write_hop_only])
-        rec5 = asyncio.run(bk5.bk_open_url(_gate_url("og5a")))
+        rec5 = asyncio.run(bk5.bk_open_url(_gate_url()))
         ok(rec5["verdict"] == "NAV_NO_BEACON" and rec5["fq_required"] and
            rec5["state"] == "NAV_NO_BEACON",
            "open-gate: hung IN_FLIGHT hop decays to NAV_NO_BEACON after "
            "verify_s (never blocks forever)")
-        # IDLE quiescence: unrelated device GETs during IDLE (/, /params,
-        # /live/stream, assets, HEAD) do NOT abort -- the open proceeds to
-        # Return and verifies normally (live-run regression).
-        cfg7 = _clean_cfg(tmp, "gate_idle_ok")
-        os.makedirs(cfg7.data, exist_ok=True)
-        open(os.path.join(cfg7.data, "beacons.log"), "w").close()
-        open(os.path.join(cfg7.data, "w18-events.jsonl"), "w").close()
-        idle_noise = [_gate_row("/", ""),
-                      _gate_row("/params", "", q={"json": "1"}),
-                      _gate_row("/live/stream", ""),
-                      _gate_row("/frames/f1.css", ""),
-                      _gate_row("/" + pg, "og7a", digest=dig, method="HEAD")]
 
-        def write_good7(b):
-            t = "og7a"
-            p = server.chain_plan(t, "", "")
-            _write_rows(cfg7, [_gate_row("/r/" + t, t, digest=p["digest"]),
-                               _gate_row("/" + pg, t, q=dict(p["pairs"]),
-                                         digest=p["digest"])])
-            _write_device_beacon(cfg7, t)
-
-        bk7 = _IdleBk(cfg7, sink, [write_good7], idle_noise)
-        rec7 = asyncio.run(bk7.bk_open_url(_gate_url("og7a")))
+        cfg7 = fresh_cfg("gate_idle_ok")
+        idle_noise = [_gate_row("/"),
+                      _gate_row("/params", q={"json": "1"}),
+                      _gate_row("/live/stream"),
+                      _gate_row("/frames/f1.css"),
+                      _gate_row("/" + pg, method="HEAD")]
+        bk7 = _IdleBk(cfg7, sink, [write_good(cfg7)], idle_noise)
+        rec7 = asyncio.run(bk7.bk_open_url(_gate_url()))
         ok(rec7["ok"] is True and rec7["verdict"] == "VERIFIED" and
            bk7.returns == 1 and not rec7.get("fq_required"),
            "open-gate: unrelated device GETs during IDLE do not abort; "
            "Return is sent and the open verifies")
-        # IDLE quiescence: a restored old-tab chain page GET before commit
-        # is pre-open residue from the previous renderer; ignore it, commit
-        # the already-typed target URL over the active tab, and verify the
-        # target load (not NAV_WRONG_TAG livelock).
-        cfg8 = _clean_cfg(tmp, "gate_idle_oldtag")
-        os.makedirs(cfg8.data, exist_ok=True)
-        open(os.path.join(cfg8.data, "beacons.log"), "w").close()
-        open(os.path.join(cfg8.data, "w18-events.jsonl"), "w").close()
-        idle_old = [_gate_row("/", ""), _gate_row("/live/stream", ""),
-                    _gate_row("/" + pg, "oldtag", q={"u": "oldtag"})]
-        def write_good8(bk):
-            t8 = "og8a"
-            p8 = server.chain_plan(t8, "", "")
-            _write_rows(cfg8, [
-                _gate_row("/r/" + t8, t8, digest=p8["digest"]),
-                _gate_row("/" + pg, t8, q=dict(p8["pairs"]),
-                          digest=p8["digest"])])
-            _write_device_beacon(cfg8, t8)
-        bk8 = _IdleBk(cfg8, sink, [write_good8], idle_old)
-        rec8 = asyncio.run(bk8.bk_open_url(_gate_url("og8a")))
+
+        cfg8 = fresh_cfg("gate_idle_restore")
+        idle_old = [_gate_row("/"), _gate_row("/live/stream"),
+                    _gate_row("/" + pg)]
+        bk8 = _IdleBk(cfg8, sink, [write_good8 := write_good(cfg8)], idle_old)
+        rec8 = asyncio.run(bk8.bk_open_url(_gate_url()))
         ok(rec8["ok"] is True and rec8["verdict"] == "VERIFIED" and
-           bk8.returns == 1 and
-           rec8.get("ignored_idle_tags") == ["oldtag"],
-           "open-gate: restored old-tag chain page GET during IDLE is "
-           "ignored pre-commit; Return commits target and verifies")
-        # A restored /r hop whose tag is only in the path (empty row tag)
-        # is still foreign -> NAV_WRONG_TAG.
-        cfg9 = _clean_cfg(tmp, "gate_idle_hop")
-        os.makedirs(cfg9.data, exist_ok=True)
-        open(os.path.join(cfg9.data, "beacons.log"), "w").close()
-        open(os.path.join(cfg9.data, "w18-events.jsonl"), "w").close()
-        bk9 = _IdleBk(cfg9, sink, [],
-                      [_gate_row("/r/oldtag9/probe", "")])
-        rec9 = asyncio.run(bk9.bk_open_url(_gate_url("og9a")))
-        ok(rec9["verdict"] == "NAV_WRONG_TAG" and rec9["fq_required"] and
-           bk9.returns == 0,
-           "open-gate: path-tagged /r hop during IDLE is foreign "
-           "(NAV_WRONG_TAG)")
-        # Same-tag / unknown chain activity during IDLE -> NAV_NO_BEACON
-        # fail closed (never typed/navigated over), but not a wrong-tag.
-        cfg10 = _clean_cfg(tmp, "gate_idle_same")
-        os.makedirs(cfg10.data, exist_ok=True)
-        open(os.path.join(cfg10.data, "beacons.log"), "w").close()
-        open(os.path.join(cfg10.data, "w18-events.jsonl"), "w").close()
-        bk10 = _IdleBk(cfg10, sink, [],
-                       [_gate_row("/r/og10a", "og10a"),
-                        _gate_row("/" + pg, "")])
-        rec10 = asyncio.run(bk10.bk_open_url(_gate_url("og10a")))
-        ok(rec10["verdict"] == "NAV_NO_BEACON" and
-           rec10["fq_required"] is True and bk10.returns == 0,
-           "open-gate: same/unknown chain GET during IDLE -> NAV_NO_BEACON "
-           "fail closed before Return")
-        # held marker refuses before any hid/tap/nav
-        cfg6 = _clean_cfg(tmp, "gate_held")
-        os.makedirs(cfg6.data, exist_ok=True)
-        open(os.path.join(cfg6.data, "beacons.log"), "w").close()
-        open(os.path.join(cfg6.data, "w18-events.jsonl"), "w").close()
+           bk8.returns == 1 and rec8.get("ignored_idle_chain"),
+           "open-gate: restored chain page GET during IDLE is ignored "
+           "pre-commit; Return commits target and verifies")
+
+        cfg9 = fresh_cfg("gate_idle_hop")
+        bk9 = _IdleBk(cfg9, sink, [write_good(cfg9)], [_gate_row("/r")])
+        rec9 = asyncio.run(bk9.bk_open_url(_gate_url()))
+        ok(rec9["ok"] is True and rec9["verdict"] == "VERIFIED" and
+           bk9.returns == 1 and rec9.get("ignored_idle_chain"),
+           "open-gate: restored /r hop during IDLE is ignored pre-commit; "
+           "commit proceeds")
+
+        cfg6 = fresh_cfg("gate_held")
         with open(os.path.join(cfg6.state, "recovery-HOLD-OK.json"), "w") as fh:
-            json.dump({"v": 1, "ok": True, "tag": "held1a"}, fh)
+            json.dump({"v": 1, "ok": True, "epoch": 1.0}, fh)
         bk6 = _GateBk(cfg6, sink, [])
-        rec6 = asyncio.run(bk6.bk_open_url(_gate_url("og6a")))
+        rec6 = asyncio.run(bk6.bk_open_url(_gate_url()))
         ok(rec6["verdict"] == "HOLD_REFUSED" and bk6.hid_calls == [] and
            os.path.getsize(os.path.join(cfg6.data, "w18-events.jsonl")) == 0,
            "open-gate: valid hold marker refuses before any FQ/tap/nav")
@@ -1511,13 +1390,13 @@ def test_open_gate_matrix(tmp):
 
 # ----------------------------------------- host-side effective-pair consumers
 def test_host_plan_consumers():
-    ok(arroll.cap_wanted("https://x/r/t?nc=1") is True,
+    ok(arroll.cap_wanted("https://x/r?nc=1") is True,
        "host: cap_wanted resolves short /r levers via effective plan (cap=1)")
-    ok(arroll.cap_wanted("https://x/r/t", plan={"pairs": [("cap", "0")]})
+    ok(arroll.cap_wanted("https://x/r", plan={"pairs": [("cap", "0")]})
        is False,
        "host: transaction plan overrides short-URL re-parsing for cap")
-    ok(arroll.halfboard_wanted("https://x/r/t?halfauto=0") is False and
-       arroll.halfboard_wanted("https://x/r/t?halfauto=0",
+    ok(arroll.halfboard_wanted("https://x/r?halfauto=0") is False and
+       arroll.halfboard_wanted("https://x/r?halfauto=0",
                                plan={"pairs": [("halfauto", "1")]}) is True,
        "host: halfboard_wanted consumes plan pairs (override no longer "
        "lost on a short URL)")

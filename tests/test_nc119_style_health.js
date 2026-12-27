@@ -71,7 +71,7 @@ ok(/o\.hx\.first=\{rs:one\.rs,buf:one\.buf,szn:one\.szn\}/.test(pageSrc),
    'C the first stale sample is kept verbatim (rs/buf/szn)');
 
 /* ---- /rep2d rides hx + rd ---- */
-const rep2 = pageSrc.indexOf("beacon(PLTAG+'/rep2d',JSON.stringify({");
+const rep2 = pageSrc.indexOf("beacon('rep2d',JSON.stringify({");
 ok(rep2 > 0, 'D /rep2d beacon found');
 const rep2Body = pageSrc.slice(rep2, pageSrc.indexOf('}catch(e){}', rep2));
 ok(/hx:\(r39shdo\?r39shdo\.hx:null\)/.test(rep2Body), 'D /rep2d books hx (null-safe when the walk did not run)');
@@ -155,7 +155,7 @@ const rhFn = new Function('XA', 'r39rd', 'r39low', 'r39hz', 'r39p', 'HEX',
 /* ---- regressions: the document-scope rhealth calls are untouched ---- */
 ok((pageSrc.match(/r39rhealth\(/g) || []).length >= 3,
    'F r39rhealth call sites: >=3 (document scopes kept, shadow added)');
-ok(pageSrc.indexOf("beacon(PLTAG+'/rep1d'") > 0, 'F /rep1d unchanged');
+ok(pageSrc.indexOf("beacon('rep1d'") > 0, 'F /rep1d unchanged');
 
 console.log(`\n${pass} checks, ${failn} failed`);
 process.exit(failn ? 1 : 0);

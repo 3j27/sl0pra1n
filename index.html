@@ -3,11 +3,11 @@
      The wild dogs cry out in the night, as they grow restless, longing for
      some solitary company. -->
 
-Shows, for one run tag: the device + the log-gap boot session, the two-key
+Shows the latest run: the device + the log-gap boot session, the two-key
 verdict (boot_mode + recovery), the /D fields, THE CHAIN LADDER (a1..a6,
 anchor, e2/e5/e7, D) as a tick per rung reached and a dim dash for the rest,
 the three READY gates (pl/install, pl/selftest, pl/phasec), and THE FULL BEACON
-STREAM for that run - newest first, pushed by the server.  A dash is not a
+STREAM - newest first, pushed by the server.  A dash is not a
 failure: it means the run ended before that stage reported, so the rung was
 never tested.
 
@@ -25,11 +25,11 @@ beacons are written to, so the stream can never be a frozen copy of another
 checkout and there is no https -> http iframe a browser would block.
 
 Endpoints it reads (same origin, server.py):
-  /live/stream?tag=&n= event-stream: `summary` + `log` frames, same JSON
-  /live/summary?tag=   the verdict fields + device/session/counts (fallback)
-  /live/log?tag=&n=    the parsed beacon rows, newest first (fallback)
-Nothing on this page writes anything anywhere.  ?u=<tag> selects a run, the
-same query key the chain pages use, so a URL from a sweep works here. -->
+  /live/stream?n=      event-stream: `summary` + `log` frames, same JSON
+  /live/summary        the verdict fields + device/session/counts (fallback)
+  /live/log?n=         the parsed beacon rows, newest first (fallback)
+Nothing on this page writes anything anywhere.  The active protocol is
+tagless: one active run at a time, newest by timestamp. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -82,10 +82,10 @@ h1 .live.on{background:var(--ok)}
 #runman[disabled]{border-color:#3a4552;background:#1a212a;color:var(--dim);font-weight:600}
 #mannote{flex:1 1 12em;min-width:0;font-size:11.5px;line-height:1.3}
 #mannote.warn{color:var(--warn)}
-form#tagform{margin-top:7px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
+form#nform{margin-top:7px;display:flex;gap:6px;align-items:center;flex-wrap:wrap}
 input{background:#141a21;border:1px solid #3a4552;color:var(--fg);
   border-radius:8px;padding:6px 9px;font:inherit;min-width:0}
-#tag{width:9.5em}#n{width:4.2em}
+#n{width:4.2em}
 button{background:#1a212a;border:1px solid #3a4552;color:var(--fg);
   border-radius:8px;padding:6px 12px;font:inherit}
 button:active{opacity:.65}
@@ -129,9 +129,7 @@ footer{margin-top:6px}
   <div class="row"><b>/D</b><span id="d">&hellip;</span></div>
   <div class="row"><b>gates</b><span id="gates" class="chips">&hellip;</span></div>
   <div class="row"><b>ready</b><span id="ready" class="chips">&hellip;</span></div>
-  <form id="tagform" autocomplete="off">
-    <label class="dim" for="tag">tag</label>
-    <input id="tag" name="tag" placeholder="newest" spellcheck="false">
+  <form id="nform" autocomplete="off">
     <label class="dim" for="n">n</label>
     <input id="n" name="n" value="50" inputmode="numeric">
     <button type="submit">show</button>
@@ -147,9 +145,7 @@ var q0 = new URLSearchParams(location.search);
 
 var GATE_RE = /^(?:a[0-9]+[a-z0-9]*|anchor|e[257][a-z0-9]*|D|budget)$/;
 var $ = function (id) { return document.getElementById(id); };
-var tag = (q0.get('tag') || q0.get('u') || '').trim();
 var n = Math.min(Math.max(parseInt(q0.get('n') || '50', 10) || 50, 1), 500);
-$('tag').value = tag;
 $('n').value = String(n);
 
 function esc(s){
@@ -248,7 +244,7 @@ function rowHTML(r){
     su = esc(String(r.flat || '').slice(0, 160));
   }
   if (cut) su += ' <span class="dim">\u27f2cut@3400</span>';
-  var tg = (tag && r.tag !== tag) ? '<span class="tg">' + esc(r.tag.slice(tag.length)) + '</span>' : '';
+  var tg = r.frame ? '<span class="tg">[' + esc(r.frame) + ']</span>' : '';
   return '<div class="row" data-i="' + r.i + '">' +
     '<span class="t">' + esc(hhmmss(r.time)) + '</span>' + tg +
     ' <span class="ev ' + evClass(ev) + '">' + esc(ev || '-') + '</span> ' +
@@ -321,7 +317,7 @@ function renderHeader(s){
     ? '#' + esc(ses.n) + ' since ' + esc(hhmmss(ses.since)) +
       ' <span class="dim">(' + esc(ses.def) + ')</span>'
     : '<span class="dim">n/a (log has no per-line stamps)</span>';
-  $('run').innerHTML = '<b class="plain">' + esc(s.tag || '(no tag)') + '</b>' +
+  $('run').innerHTML = '<b class="plain">latest run</b>' +
     (s.last ? ' <span class="dim">last ' + esc(s.last.event) +
       (s.last.ago_s != null ? ' ' + Math.round(s.last.ago_s) + 's ago' : '') + '</span>' : '') +
     ' <span class="dim">' + esc((s.counts || {}).beacons || 0) + ' beacons</span>';
@@ -348,17 +344,19 @@ function renderHeader(s){
 
 /* ---- polling ---- */
 var maxI = -1;                       /* the newest rendered row's log index */
-var renderedTag = null;
 var box = $('stream');
 
 function trim(){
   while (box.children.length > n) box.removeChild(box.lastChild);
 }
 function renderLog(d){
-  if (d.tag !== renderedTag) { box.innerHTML = ''; maxI = -1; renderedTag = d.tag; }
   var rows = d.rows || [];
+  if (rows.length && d.total < maxI + 1) {
+    /* log rotated/restarted: start over */
+    box.innerHTML = ''; maxI = -1;
+  }
   if (!rows.length && maxI < 0) {
-    box.innerHTML = '<div class="row dim">no beacons for this tag yet</div>';
+    box.innerHTML = '<div class="row dim">no beacons yet</div>';
     return;
   }
   var frag = document.createDocumentFragment();
@@ -402,15 +400,13 @@ function stopStream(){
   if (es) { try { es.close(); } catch (x) {} es = null; }
 }
 function streamUrl(){
-  /* n can change with the tag form; a reconnect must carry the same view */
-  return '/live/stream?tag=' + encodeURIComponent(tag) + '&n=' + n;
+  return '/live/stream?n=' + n;
 }
 function onSummary(ev){
   lastHeard = Date.now();
   var s;
   try { s = JSON.parse(ev.data); } catch (x) { return; }
   if (!s || s.ok === false) { fail('summary'); return; }
-  if (!tag && s.tag) { tag = s.tag; $('tag').placeholder = 'newest (' + s.tag + ')'; }
   var snap = JSON.stringify(s);
   if (snap !== lastHdr) { renderHeader(s); lastHdr = snap; }
   $('st').textContent = '';
@@ -455,30 +451,26 @@ setInterval(function () {
 }, 10000);
 
 function poll(){
-  var t = encodeURIComponent(tag);
-  fetch('/live/summary?tag=' + t, {cache: 'no-store'})
+  fetch('/live/summary', {cache: 'no-store'})
     .then(function (r) { return r.json(); })
     .then(function (s) {
-      if (!tag && s.tag) { tag = s.tag; $('tag').placeholder = 'newest (' + s.tag + ')'; }
       var snap = JSON.stringify(s);
       if (snap !== lastHdr) { renderHeader(s); lastHdr = snap; }
       $('st').textContent = '';
     })
     .catch(function () { fail('summary'); });
-  fetch('/live/log?tag=' + t + '&n=' + n, {cache: 'no-store'})
+  fetch('/live/log?n=' + n, {cache: 'no-store'})
     .then(function (r) { return r.json(); })
     .then(renderLog)
     .catch(function () { fail('stream'); });
 }
 
-$('tagform').addEventListener('submit', function (e) {
+$('nform').addEventListener('submit', function (e) {
   e.preventDefault();
-  tag = $('tag').value.trim();
   var nn = parseInt($('n').value, 10);
   n = Math.min(Math.max(isNaN(nn) ? 50 : nn, 1), 500);
-  var qs = tag ? '?tag=' + encodeURIComponent(tag) : '';
-  try { history.replaceState('', '', location.pathname + qs); } catch (x) {}
-  maxI = -1; renderedTag = null; box.innerHTML = ''; lastHdr = '';
+  try { history.replaceState('', '', location.pathname + '?n=' + n); } catch (x) {}
+  maxI = -1; box.innerHTML = ''; lastHdr = '';
   if (mode === 'sse') startStream(); else poll();
 });
 
@@ -489,10 +481,9 @@ $('tagform').addEventListener('submit', function (e) {
    is two answers to "what was this sweep run with".  os= is the device's real
    ProductVersion read host-side with pymobiledevice3 -- never a UA parse
    (both phones ship a frozen "iPhone OS 18_7" compat token) and never a
-   27.0 default.  u= is the only per-click value; the driver refuses a reused
-   tag, so it carries the second of the click. */
+   27.0 default.  The chain URL is tagless; a timestamp `_pad` keeps clicks
+   distinct without changing the effective params digest. */
 var P = null;                        /* the /params answer, once read */
-var lastManual = '';
 function note(cls, txt){
   var el = $('mannote');
   el.className = cls;
@@ -527,21 +518,9 @@ function readParams(cb){
       if (cb) cb(false);
     });
 }
-function pad2(n){ return (n < 10 ? '0' : '') + n; }
-function manualTag(){
-  var d = new Date();
-  var id = 'manual-' + d.getUTCFullYear() + pad2(d.getUTCMonth() + 1) +
-    pad2(d.getUTCDate()) + 'T' + pad2(d.getUTCHours()) + pad2(d.getUTCMinutes()) +
-    pad2(d.getUTCSeconds());
-  /* two clicks inside one second must still be two tags: a reused tag is
-     REFUSED by the driver's ledger, and the second click would go nowhere */
-  if (id === lastManual) id += '-' + ('00' + d.getUTCMilliseconds()).slice(-3);
-  lastManual = id;
-  return id;
-}
 function manualUrl(){
-  return P.page + '?u=' + encodeURIComponent(manualTag()) +
-    '&os=' + encodeURIComponent(P.os) + '&' + P.levers;
+  return P.page + '?os=' + encodeURIComponent(P.os) + '&' + P.levers +
+    '&_pad=' + Date.now().toString(36);
 }
 $('runman').addEventListener('click', function () {
   /* re-read on the click: the device can be re-cabled/replaced between
@@ -550,7 +529,7 @@ $('runman').addEventListener('click', function () {
 });
 readParams();
 
-/* one EventSource for the whole page life; every re-subscribe (the tag form)
+/* one EventSource for the whole page life; every re-subscribe (the n form)
    reopens it with the new query, and any failure lands on the 2 s poll */
 startStream();
 })();

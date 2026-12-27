@@ -34,6 +34,8 @@ import re
 import time
 import urllib.parse
 
+import pwn_beacon as _pwn_beacon
+
 # ---- outcome classes (plan 1.1) -------------------------------------------
 INFRA = "INFRA-FAIL"
 PRE_INSTALL = "PRE-INSTALL-DEATH"
@@ -284,15 +286,15 @@ def gate_evidence(lines):
     return out
 
 
-def gate_evidence_for_tag(beacons_path, tag):
-    """Read one tag's beacon rows from beacons.log and return gate_evidence."""
-    pat = re.compile(r"/beacon/%s(?:%%2F|/)" % re.escape(tag))
+def gate_evidence_for_log(beacons_path, since=None):
+    """Read gate rows from beacons.log (all rows, or timestamp >= since)."""
     rows = []
     try:
         with open(beacons_path, "r", encoding="utf-8", errors="replace") as fh:
             for line in fh:
-                if pat.search(line):
-                    rows.append(line.rstrip("\n"))
+                if since and line[:1].isdigit() and line[:19] < str(since)[:19]:
+                    continue
+                rows.append(line.rstrip("\n"))
     except OSError:
         pass
     return gate_evidence(rows)
@@ -377,9 +379,8 @@ class CrashLedger(object):
 
     NAME = "crash-receipt.json"
 
-    def __init__(self, run_dir, baseline=None, tag=""):
+    def __init__(self, run_dir, baseline=None):
         self.run_dir = run_dir
-        self.tag = tag
         self.path = os.path.join(run_dir, self.NAME)
         self.baseline = list(dict.fromkeys(baseline or []))
         self.seen = list(self.baseline)
@@ -393,9 +394,9 @@ class CrashLedger(object):
         self.updated = ""
 
     @classmethod
-    def load(cls, run_dir, baseline=None, tag=""):
+    def load(cls, run_dir, baseline=None):
         obj = _read_json(os.path.join(run_dir, cls.NAME))
-        led = cls(run_dir, baseline, tag)
+        led = cls(run_dir, baseline)
         if isinstance(obj, dict):
             for k in ("baseline", "seen", "new", "pulled", "pending", "lost"):
                 v = obj.get(k)
@@ -444,7 +445,7 @@ class CrashLedger(object):
     def save(self):
         self.updated = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
         _write_json(self.path, {
-            "tag": self.tag, "updated": self.updated,
+            "updated": self.updated,
             "baseline": self.baseline, "seen": self.seen,
             "new": self.new, "pulled": self.pulled,
             "pending": self.pending, "lost": self.lost,
@@ -460,7 +461,7 @@ class CrashLedger(object):
         return out
 
 
-async def pull_crash(bk, cfg, run_dir, tag="", now_path=None, baseline=None):
+async def pull_crash(bk, cfg, run_dir, now_path=None, baseline=None):
     """Immediately archive new crash-store entries into <run>/ips/.
 
     Called on EVERY death path -- hold sample, gate/hold end, row/install
@@ -478,7 +479,7 @@ async def pull_crash(bk, cfg, run_dir, tag="", now_path=None, baseline=None):
     now_path = now_path or os.path.join(run_dir, ".crash-now.txt")
     if baseline is None:
         baseline = crash_names(getattr(cfg, "crash_base", "") or "")
-    led = CrashLedger.load(run_dir, baseline, tag)
+    led = CrashLedger.load(run_dir, baseline)
     last = None
     for t in CRASH_LS_RETRY_S:
         if t:
@@ -511,8 +512,8 @@ async def pull_crash(bk, cfg, run_dir, tag="", now_path=None, baseline=None):
         except OSError:
             pass
         adopt_crash_baseline(getattr(cfg, "crash_base", ""), now_path, boot_now)
-        led = CrashLedger(run_dir, crash_names(getattr(cfg, "crash_base", "")),
-                          tag)
+        led = CrashLedger(run_dir,
+                          crash_names(getattr(cfg, "crash_base", "")))
         led.save()
         return True, [], led
     names = crash_names(now_path)
@@ -744,10 +745,9 @@ class PhaseClock(object):
 
     ORDER = ["NAV", "LANDING", "INSTALL", "ROWS", "RESTORED", "HOLD"]
 
-    def __init__(self, run_dir, beacons, tag, deadlines=None, now=None):
+    def __init__(self, run_dir, beacons, deadlines=None, now=None):
         self.run_log = os.path.join(run_dir, "run.log")
         self.beacons = beacons
-        self.tag = tag
         self.deadlines = dict(PHASE_DEADLINES)
         if deadlines:
             self.deadlines.update(deadlines)
@@ -757,18 +757,16 @@ class PhaseClock(object):
         self.last_progress = self.t0
         self.marks = {}
         self._off_run = 0
-        # a unique tag means old beacon lines can never match: start near the
-        # end instead of re-reading a possibly huge beacons.log every attempt
+        # Start at the current EOF: the active protocol is tagless and one
+        # attempt at a time, so only beacons appended after this attempt
+        # starts belong to it.
         try:
-            self._off_bcn = max(0, os.path.getsize(beacons) - 65536)
+            self._off_bcn = os.path.getsize(beacons)
         except OSError:
             self._off_bcn = 0
-        self._tag_re = re.compile(r"/beacon/%s(?:%%2F|/)"
-                                  % re.escape(tag))
-        self._run_re = re.compile(r"/beacon/%s(?:%%2F|/)" % re.escape(tag))
 
     # -- one incremental read of a growing file ---------------------------
-    def _tail(self, path, off, tag_re, own_prefix):
+    def _tail(self, path, off):
         try:
             with open(path, "r", encoding="utf-8", errors="replace") as fh:
                 fh.seek(off)
@@ -776,33 +774,28 @@ class PhaseClock(object):
                 new_off = fh.tell()
         except OSError:
             return off, []
-        out = []
-        for line in data.splitlines():
-            if tag_re and not tag_re.search(line):
-                continue
-            if own_prefix:
-                out.append(line)
-            else:
-                out.append(line)
-        return new_off, out
+        return new_off, data.splitlines()
 
     def _bcn_names(self, line):
-        """['pl/install']-style names carried by one beacon line for our tag."""
+        """[(frame, stage)] pairs carried by one beacon line.
+
+        frame is "" for the parent page and "f<N>" for a child frame.  Child
+        frame /done is normal completion of a release frame, NOT the parent's
+        terminal done/nofake signal.
+        """
         i = line.find("/beacon/")
         if i < 0:
             return []
         body = urllib.parse.unquote(line[i + 8:]).strip()
-        if not body.startswith(self.tag):
-            return []
-        rest = body[len(self.tag):].lstrip("/")
-        rest = rest.split("?")[0].split(" ")[0]
-        return [rest] if rest else []
+        target = body.split("?", 1)[0].split(" ", 1)[0]
+        frame, stage, _legacy = _pwn_beacon.classify_target(target)
+        return [(frame, stage)] if stage else []
 
     def poll(self):
         self._off_run, run_lines = self._tail(
-            self.run_log, self._off_run, None, True)
+            self.run_log, self._off_run)
         self._off_bcn, bcn_lines = self._tail(
-            self.beacons, self._off_bcn, self._tag_re, False)
+            self.beacons, self._off_bcn)
         progressed = False
         info = {}
         for ln in run_lines:
@@ -815,7 +808,7 @@ class PhaseClock(object):
             if "HOLD-END" in ln:
                 self.marks["holdend"] = True
         for ln in bcn_lines:
-            for nm in self._bcn_names(ln):
+            for frame, nm in self._bcn_names(ln):
                 info[nm] = info.get(nm, 0) + 1
                 progressed = True
                 if nm == "D":
@@ -832,9 +825,9 @@ class PhaseClock(object):
                     self.marks["hold"] = True
                 elif nm == "holdend":
                     self.marks["holdend"] = True
-                elif nm == "nofake":
+                elif not frame and nm == "nofake":
                     self.marks["nofake"] = True
-                elif nm == "done":
+                elif not frame and nm == "done":
                     self.marks["done"] = True
         m = self.marks
         idx = 0
@@ -887,7 +880,7 @@ class Supervisor(object):
         self.counts = {}
         self.consec_infra = 0
         self.terminal_state = None
-        self.terminal_tag = None
+        self.terminal_run = None
         self.hold_target = self.sc.hold_target
         self.attempts_path = os.path.join(cfg.state, "attempts.jsonl")
         self.state_path = os.path.join(cfg.state, "supervisor.json")
@@ -960,26 +953,17 @@ class Supervisor(object):
         return PRE_INSTALL
 
     # ------------------------------------------------------------ evidence
-    def _beacon_slice(self, tag):
-        """Every beacon row for this tag seen since the last slice.
-
-        Tags are unique, so an offset that only moves forward loses nothing;
-        the first call starts 4 MiB before EOF to bound the scan on a
-        months-old beacons.log.
-        """
+    def _beacon_slice(self):
+        """Every beacon row appended since the attempt started (tagless)."""
         path = os.path.join(self.cfg.data, "beacons.log")
         if not hasattr(self, "_slice_off"):
-            try:
-                self._slice_off = max(0, os.path.getsize(path) - 4 * 1024 * 1024)
-            except OSError:
-                self._slice_off = 0
+            self._slice_off = 0
         out = []
-        pat = re.compile(r"/beacon/%s(?:%%2F|/)" % re.escape(tag))
         try:
             with open(path, "r", encoding="utf-8", errors="replace") as fh:
                 fh.seek(self._slice_off)
                 for line in fh:
-                    if pat.search(line):
+                    if "/beacon/" in line:
                         out.append(line.rstrip("\n"))
                 self._slice_off = fh.tell()
         except OSError:
@@ -995,32 +979,32 @@ class Supervisor(object):
                 out[name] = _md5(p)
         return out
 
-    async def _pull_crash(self, tag, run_dir, pre_md5=None):
+    async def _pull_crash(self, run_dir, pre_md5=None):
         """New crash-store entries -> run_dir/ips/.  Returns (ok, names).
 
         Name-based through pull_crash(): a 25-cap rollover (one new receipt,
         one evicted) can leave a count/md5 unchanged, but never the NAME set.
         """
         ok, pulled, led = await pull_crash(
-            self.drv.bk, self.cfg, run_dir, tag=tag,
+            self.drv.bk, self.cfg, run_dir,
             baseline=crash_names(getattr(self.cfg, "crash_base", "") or ""))
         if led is not None and led.lost:
-            self.drv.logline("CRASH-LOST tag=%s names=%s (rolled off the "
+            self.drv.logline("CRASH-LOST names=%s (rolled off the "
                              "25-cap before the pull) %s"
-                             % (tag, ",".join(led.lost),
+                             % (",".join(led.lost),
                                 time.strftime("%Y-%m-%dT%H:%M:%SZ",
                                               time.gmtime())),
                              "SUPERVISOR", 0)
         self._last_crash_ledger = led
         return ok, pulled
 
-    async def capture(self, tag, outcome, info):
+    async def capture(self, run_id, outcome, info):
         """Write attempt.json + the evidence the next rotation would erase."""
         run_dir = info.get("dir") or self.drv.run_dir
         rec = {
             "attempt": self.n_attempts,
             "retry_index": self.retry_index,
-            "tag": tag,
+            "run": run_id,
             "outcome": outcome,
             "rc": info.get("rc"),
             "cls": info.get("cls"),
@@ -1049,7 +1033,7 @@ class Supervisor(object):
         ev_ok = True
         notes = []
         try:
-            slice_lines = self._beacon_slice(tag)
+            slice_lines = self._beacon_slice()
             p = os.path.join(run_dir, "beacons-slice.txt")
             with open(p, "w", encoding="utf-8") as fh:
                 fh.write("\n".join(slice_lines) + ("\n" if slice_lines else ""))
@@ -1071,7 +1055,7 @@ class Supervisor(object):
             notes.append("slice:%r" % (exc,))
         try:
             pre = info.get("crash_pre_md5")
-            ok, names = await self._pull_crash(tag, run_dir, pre)
+            ok, names = await self._pull_crash(run_dir, pre)
             rec["ips"] = names
             led = getattr(self, "_last_crash_ledger", None)
             if led is not None:
@@ -1103,7 +1087,7 @@ class Supervisor(object):
     def _save_state(self):
         st = {"attempts": self.n_attempts, "counts": self.counts,
               "retry_index": self.retry_index,
-              "terminal": self.terminal_state, "terminal_tag": self.terminal_tag,
+              "terminal": self.terminal_state, "terminal_run": self.terminal_run,
               "updated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}
         try:
             tmp = self.state_path + ".tmp"
@@ -1114,26 +1098,26 @@ class Supervisor(object):
             pass
 
     # ------------------------------------------------------------ terminal
-    def terminal(self, state, tag, note=""):
+    def terminal(self, state, run_id="", note=""):
         self.terminal_state = state
-        self.terminal_tag = tag
-        self.drv.logline("SUP TERMINAL %s tag=%s %s" % (state, tag, note),
+        self.terminal_run = run_id
+        self.drv.logline("SUP TERMINAL %s run=%s %s" % (state, run_id, note),
                          "SUPERVISOR", 0)
-        self.drv.mile("SUP-TERMINAL %s %s" % (state, tag))
+        self.drv.mile("SUP-TERMINAL %s %s" % (state, run_id))
         self._save_state()
 
     # ------------------------------------------------------------- the loop
-    async def attempts(self, planned_tag, url_for, alloc):
-        """Yield (tag_used, rc, outcome) per attempt until a terminal state.
-
-        Never returns on a live HOLD: the hold is inside run_one and by
-        policy runs until the renderer dies or the operator stops the pwn.
-        """
-        tag = planned_tag
+    async def attempts(self, url_for):
+        """Yield (run_id, rc, outcome) per attempt until a terminal state."""
         self.retry_index = 0
         while True:
             self.n_attempts += 1
-            tag_used, rc = await self.drv.run_one(tag, url_for, alloc)
+            try:
+                path = os.path.join(self.cfg.data, "beacons.log")
+                self._slice_off = os.path.getsize(path)
+            except OSError:
+                self._slice_off = 0
+            run_used, rc = await self.drv.run_one(url_for)
             if self.terminal_state == T_HOLDING:
                 self.terminal_state = None       # the hold is over
             info = dict(self.drv.last_info)
@@ -1144,25 +1128,25 @@ class Supervisor(object):
                 self.consec_infra += 1
             else:
                 self.consec_infra = 0
-            rec = await self.capture(tag_used, outcome, info)
+            rec = await self.capture(run_used, outcome, info)
             if not rec.get("evidence_ok", True):
-                self.terminal(T_EVIDENCE, tag_used,
+                self.terminal(T_EVIDENCE, run_used,
                               "crash/beacon evidence could not be captured")
-                yield tag_used, rc, outcome
+                yield run_used, rc, outcome
                 return
             dec = self.policy(outcome)
-            yield tag_used, rc, outcome
+            yield run_used, rc, outcome
             if outcome == HOLD_SUSTAINED and not self.cfg.keep_rolling:
-                self.terminal(T_HOLD_SUSTAINED, tag_used,
+                self.terminal(T_HOLD_SUSTAINED, run_used,
                               "hold_s=%s target=%s" % (info.get("hold_s"),
                                                        self.hold_target))
                 return
             if not dec["retry"]:
-                self.terminal(dec["terminal"], tag_used,
+                self.terminal(dec["terminal"], run_used,
                               "outcome=%s capped=%s" % (outcome, dec["capped"]))
                 return
             if self.n_attempts >= self.sc.max_attempts:
-                self.terminal(T_BUDGET, tag_used,
+                self.terminal(T_BUDGET, run_used,
                               "attempts=%d max=%d" % (self.n_attempts,
                                                       self.sc.max_attempts))
                 return
@@ -1172,11 +1156,10 @@ class Supervisor(object):
                                  "10 min pause" % INFRA, "SUPERVISOR", 0)
                 backoff = max(backoff, 600.0)
                 self.consec_infra = 0
-            self.drv.logline("SUP RETRY after %s tag=%s backoff=%.0fs "
-                             "attempt=%d" % (outcome, tag_used, backoff,
+            self.drv.logline("SUP RETRY after %s run=%s backoff=%.0fs "
+                             "attempt=%d" % (outcome, run_used, backoff,
                                              self.n_attempts),
                              "SUPERVISOR", 0)
-            self.drv.mile("SUP-RETRY %s after %s" % (tag_used, outcome))
+            self.drv.mile("SUP-RETRY %s after %s" % (run_used, outcome))
             await asyncio.sleep(backoff)
-            tag = alloc.fresh_retry(tag_used)
             self.retry_index += 1

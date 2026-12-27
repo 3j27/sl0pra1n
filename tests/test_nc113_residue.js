@@ -241,12 +241,12 @@ for (const TYP of [0x3000, 0x7000]) {
   }
   ok(/PW\[54\.\.61\]\) are the D\+0x48/.test(page),
     'page: the batch comment names the last-8 group PW[54..61]');
-  ok(/beacon\(RUNID\+'\/pw', JSON\.stringify\(\{n:PW\.length/.test(page),
+  ok(/beacon\('pw', JSON\.stringify\(\{n:PW\.length/.test(page),
     'page: /pw beacon books n:PW.length (62 on device)');
   ok(/p10:\(function\(\)\{ try\{ var v=read64Any\(window\.__SH\.P\+0x10n\)/.test(page) &&
      /p18:\(function\(\)\{ try\{ var v=read64Any\(window\.__SH\.P\+0x18n\)/.test(page),
     'page: /vs beacon books p10 and p18 through read64Any');
-  ok(/PLTAG\+'\/vs', JSON\.stringify\(\{w:'postinst'/.test(page), 'page: /vs stays on the postinst path');
+  ok(/beacon\('vs', JSON\.stringify\(\{w:'postinst'/.test(page), 'page: /vs stays on the postinst path');
   ok(/gk\.p10=gkh\(read64Any\(window\.__SH\.P\+0x10n\)\)/.test(page),
     'page: the gckill p10 booking is kept (0 pops, proven nc105a/107a/112a)');
   ok(!/rd\('p10'/.test(page) && !/rd\("p10"/.test(page),

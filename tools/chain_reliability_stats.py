@@ -77,7 +77,7 @@ def good1a():
         print("SKIP tmp/good1a/reboot-good.log (absent)")
         return None
     txt = open(path, encoding="utf-8", errors="replace").read()
-    rows = re.findall(r"== round (\d+) boot=(\S+) tag=(\S+)", txt)
+    rows = re.findall(r"== round (\d+) boot=(\S+)(?: (?:run|tag)=\S+)?", txt)
     verdicts = re.findall(r"probeD: probeD\?\{\"D\":\"(0x[0-9a-f]+)\"", txt)
     bad = sum(1 for v in verdicts if int(v, 16) == 0)
     good = sum(1 for v in verdicts if int(v, 16) != 0)

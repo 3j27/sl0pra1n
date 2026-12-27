@@ -79,7 +79,7 @@ ok(offSrc !== null && offSrc[0].indexOf('if(i<=LIM) return i;') >= 0,
    '1 off() keeps the LIM fast tier');
 ok(offSrc !== null && offSrc[0].indexOf('FARI') >= 0,
    '1 off() consults FARI above LIM');
-const h5 = idx("beacon(RUNID+'/h5'");
+const h5 = idx("beacon('h5'");
 ok(h5 > limDef && pageSrc.slice(h5, h5 + 220).indexOf('lim:LIM') >= 0,
    '1 /h5 still books lim:LIM (unchanged shape)');
 
@@ -134,7 +134,7 @@ ok(idx('gk.p10=gkh(read64Any(window.__SH.P+0x10n))') !== null,
 const hopGone = idx('let hopOk=null;') === null;
 ok(hopGone, '1d the hop block is removed');
 ok(idx("write64(arrCell+0x08n,alt)") === null, '1d no hop write to Barr+8 remains');
-ok(idx("beacon(RUNID+'/hopstuck'") === null, '1d no /hopstuck (unreachable)');
+ok(idx("beacon('hopstuck'") === null, '1d no /hopstuck (unreachable)');
 ok(idx("hop:'removed'") !== null, '1d /h7 books hop:removed');
 ok(idx("lok,hop:'removed',") !== null, '1d /e5 books the removal marker');
 
@@ -156,7 +156,7 @@ ok(rrIdx > 0 && prims.slice(rrIdx, rrIdx + 400).indexOf('if (inside(a)) {') > 0,
    '1e the fast path stays inside the inside(a) gate');
 ok(prims.indexOf('if (!P2OK()) return v;') > rrIdx,
    '1e the retarget loop is gated on P2OK (fail-closed pre-P2, nc102b)');
-ok(prims.indexOf('S.tag + "/wcell"') > 0,
+ok(prims.indexOf('env.beacon("wcell"') > 0,
    '1e a w.cell failure books the carrier geometry (/wcell, 0 pops)');
 
 /* ---- 2. the harness: real off() + the page read64/write64 over a mock

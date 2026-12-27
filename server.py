@@ -24,7 +24,7 @@ per beacon, appended with a single O_APPEND write (atomic under 4 KiB), so the
 8443 and 8081 servers write the same file and a reader greps one file instead
 of three.  Fields, in this order:
 
-    ts, kind (req|beacon), port, ip, path, q, status, bytes, tag, stage,
+    ts, kind (req|beacon), port, ip, path, q, status, bytes, stage,
     verdict, critical
 
 `beacons.log` is unchanged: it stays the `kind:"beacon"` view with its exact
@@ -41,7 +41,8 @@ history, but readers skip them, so they cannot taint a run).
 - GET /beacon/<anything>: the raw path+query is appended to beacons.log as
   "<ISO-8601 UTC> <client IP> <path>" and answered 204.  The same beacon also
   goes to beacons-decoded.log as one readable line
-  `<UTC> <client IP> <tag> <event> <decoded payload>`
+  `<UTC> <client IP> <frame> <event> <decoded payload>` (frame is `-`
+  for the parent page, `f<N>` for a fixed child frame)
   (URL-decoded, top-level JSON as k=v) and is echoed to stdout, so
   "tail -f server.log" shows what the phones are doing.
 - GET / and /index.html: the pwn's front door (index.html) - the LAST RUN
@@ -49,11 +50,12 @@ history, but readers skip them, so they cannot taint a run).
   run's device, log-gap boot session, verdict (boot_mode + recovery), /D
   fields, gates and its full beacon stream, newest first, refreshed every 2 s.
   Same origin, in-process, read from THIS server's beacons.log.
-- GET /live/summary?tag=<tag> and /live/log?tag=<tag>&n=<n>: the two JSON
-  views behind that page, rendered by w18live.py (a port of the read-only
-  :8092 status server).  Read-only, not assets, never a 500 - an empty or
-  missing log is an empty view.  `?tag=`/`?u=` empty means the newest run.
-- GET /status: small JSON {count,last,at,ip,tag,stage,verdict} read from
+- GET /live/summary and /live/log?n=<n>: the two JSON views behind that
+  page, rendered by w18live.py (a port of the read-only :8092 status server).
+  Read-only, not assets, never a 500 - an empty or missing log is an empty
+  view.  The active model is tagless: both views derive the newest run by
+  timestamp; historical `?tag=`/`?u=` queries are accepted and ignored.
+- GET /status: small JSON {count,last,at,ip,stage,verdict} read from
   beacons.log; not logged.  `verdict` keeps its old meaning (the run reached a
   gate).  The derived boot/document view is added under NEW keys:
   `boot` + `boot_mode` (layer 1), `recovery` (the lever) and `doc` (layer 2)
@@ -61,10 +63,10 @@ history, but readers skip them, so they cannot taint a run).
   (`good` / `bad(bucket)` / `bad(no-class)` / `unknown`) and `recovery` is the
   fix beside it (`none` / `reload` / `page` / `reboot` / `langcheck`); the two
   states are never one string, and nothing splits on "/".
-  GET /status?human=1: the same in one plain line - tag, last event, gate
+  GET /status?human=1: the same in one plain line - last event, gate
   reached, count, then boot / doc / run_verdict.
-  GET /status?tag=<tag>&json=1: ONE run's state plus the same derived keys;
-  `?tag=` (empty) means the newest run in the log.
+  GET /status?json=1 / ?tag=<legacy>&json=1: the latest run's state plus the
+  same derived keys; legacy `?tag=` is accepted and ignored.
 - Any other GET maps to a regular file under ROOT; no directory listing and
   no path escape.  .mobileconfig is served as application/x-apple-aspen-config
   so iOS offers the profile install.
@@ -82,8 +84,8 @@ history, but readers skip them, so they cannot taint a run).
   opt-in and ?nostatus=1 always opts out.  The preflight page at / is not
   timing-sensitive and is served as is.
 
-Readable views: beacons-decoded.log, /status?tag=<tag>, /status?human=1,
-/live/summary?tag=<tag>, /live/log?tag=<tag>, /live/stream (the same two
+Readable views: beacons-decoded.log, /status, /status?human=1,
+/live/summary, /live/log?n=<n>, /live/stream (the same two
 views as server-sent events), w18-events.jsonl and the live log view
 (whose --preflight refuses a run when a same-origin asset is not 200,
 before the ~200 s prewarm).
@@ -105,6 +107,7 @@ from urllib.parse import parse_qsl, quote, unquote, unquote_plus, urlencode, url
 
 import boringfail as _boringfail
 import pwn_pmd
+import pwn_beacon as _pwn_beacon
 
 # The tree this file lives in is the document root, so a checkout runs in
 # place; W18_ROOT still points it at a legacy flat-layout deployment.
@@ -665,7 +668,7 @@ FRAMES = b'<script src="/frames.js"></script>'
 # ?nc=1 -> the native-call glue (native-call/airpage.py -> nc-native.js).  It is
 # a separate file on purpose: the chain page must stay byte-identical, and the
 # glue only survives being *after* the page's own script by polling for it --
-# this tag is injected before <body>'s script, which is what the poll expects.
+# this script is injected before <body>'s script, which is what the poll expects.
 # Opt-in (?nc=1, not in LEVERS), because a roll without it is the proven path.
 NCJS = b'<script src="/nc-native.js"></script>'
 
@@ -690,17 +693,17 @@ def _flag(query, name, value=None):
 #
 # _event() is the one writer: one line, one O_APPEND write, so the 8443 server
 # and the 8081 sidecar (a separate process) interleave whole lines and never a
-# half one.  Readers are w18log, /status?tag= and the run summaries below.
+# half one.  Readers are w18log, /status and the run summaries below.
 
 FIELDS = ("ts", "kind", "port", "ip", "path", "q", "status", "bytes",
-          "tag", "stage", "verdict", "critical")
+          "stage", "verdict", "critical")
 
 _ev_lock = threading.Lock()
-_missing = {}               # run tag -> set of asset paths that did not return 200
+_missing = {}               # asset path -> time of last non-200 (single active run)
 # Explicit whole-history queries only (never startup or /status).  Live status,
 # summaries and telemetry below read bounded tails instead, so history size
 # cannot slow a restart or a beacon.
-_EV_CACHE = {"stamp": None, "rows": [], "by_tag": {}}
+_EV_CACHE = {"stamp": None, "rows": []}
 
 
 def _stamp():
@@ -804,16 +807,15 @@ def _tail_event_rows(max_bytes=_TAIL_BYTES):
     return out
 
 
-def _tail_beacon_recs(tag=None, max_bytes=_TAIL_BYTES):
-    """(stamp, event, flat) beacon records from the log tail for one tag."""
+def _tail_beacon_recs(max_bytes=_TAIL_BYTES):
+    """(stamp, event, flat) beacon records from the log tail (all frames)."""
     out = []
     for line in _tail_lines(LOG, max_bytes):
         f = line.rstrip("\n").split(" ", 2)
         if len(f) != 3 or not f[2].startswith(BEACON):
             continue
-        t, event, _text, flat = decode_beacon(f[2])
-        if tag is None or t == tag:
-            out.append((f[0], event, flat))
+        _frame, event, _text, flat = decode_beacon(f[2])
+        out.append((f[0], event, flat))
     return out
 
 
@@ -839,24 +841,17 @@ def _rows():
 
 
 def _rows_index():
-    """(every event row, {tag: [its `req` rows]}) - re-read only when it grew."""
+    """Every event row - re-read only when the file grew."""
     try:
         st = os.stat(EVENTS)
         stamp = (st.st_mtime, st.st_size)
     except OSError:
         stamp = None
     if stamp is not None and stamp == _EV_CACHE["stamp"]:
-        return _EV_CACHE["rows"], _EV_CACHE["by_tag"]
+        return _EV_CACHE["rows"]
     rows = _rows()
-    by_tag = {}
-    for row in rows:
-        if row.get("kind") != "req":
-            continue
-        tag = row.get("tag") or ""
-        if tag:
-            by_tag.setdefault(tag, []).append(row)
-    _EV_CACHE.update(stamp=stamp, rows=rows, by_tag=by_tag)
-    return rows, by_tag
+    _EV_CACHE.update(stamp=stamp, rows=rows)
+    return rows
 
 
 def _qdict(query):
@@ -905,22 +900,17 @@ def _payload(path):
 
 
 def _frame_index(query):
-    """'u=ax1b7&spray=1' -> 7 (the frame number the parent spawned)."""
+    """Frame index from ?f=<N> (fixed child id), legacy ?u=<tag>b<N>."""
     for k, v in parse_qsl(query, keep_blank_values=True):
-        if k != "u":
-            continue
-        m = re.search(r"b(\d+)$", v)
-        if m:
-            return int(m.group(1))
+        if k in ("f", "frame", "fid"):
+            m = re.search(r"(\d+)", str(v))
+            if m:
+                return int(m.group(1))
+        elif k == "u":
+            m = re.search(r"b(\d+)$", str(v))
+            if m:
+                return int(m.group(1))
     return 0
-
-
-def _run_tag(query):
-    """The run a request belongs to: ?u=<tag>, and ?u=<tag>b<N> is frame N."""
-    for k, v in parse_qsl(query, keep_blank_values=True):
-        if k == "u":
-            return re.sub(r"b\d+$", "", v)
-    return ""
 
 
 def _is_asset(path):
@@ -929,11 +919,12 @@ def _is_asset(path):
     /nolldb/<name> and /frames/<name> are both the frame path (FRAME_PATH),
     so a non-200 one is the critical fault.  _req_event() checks _is_decoy()
     first, so /stall* is classified a decoy before it ever reaches here.
-    /r/<tag> is a navigation entry point (a 302 hop to the chain URL), not an
+    /r is a navigation entry point (a 302 hop to the chain URL), not an
     asset a run depends on."""
     return (path not in STATUS and path not in LIVE
             and path not in GUIDE_PATHS
             and not path.startswith(BEACON)
+            and path != "/r"
             and not path.startswith(SHORT_PREFIX))
 
 
@@ -958,9 +949,9 @@ def _stall_ms(path=""):
 # ONE spelling of the chain URL's page levers, owned HERE and nowhere else.
 # Both writers of that URL read this constant:
 #   the pwn driver -> GET /params/levers   (plain text: the caller composes
-#                     "$BASE?u=$tag&os=$(bk_os)&$LEVERS[&$W18_EXTRA]")
-#   index.html     -> GET /params?json=1   (Manual-run button: u=manual-<id>
-#                     + os= + levers, all from this one answer)
+#                     "$BASE?os=$(bk_os)&$LEVERS[&$W18_EXTRA]")
+#   index.html     -> GET /params?json=1   (Manual-run button: os= + levers,
+#                     all from this one answer; tagless)
 # Before 2026-12-14 the string was spelled in the legacy shell sweep and a copy
 # of it lived in the status page.  Two copies of a lever is two answers to "what was
 # this sweep run with", so the page's copy is gone: it reads the server's.
@@ -983,20 +974,20 @@ GUIDE_PAGE = "/guide.html"
 GUIDE_PATHS = ("/g", GUIDE_PAGE)
 PARAMS = ("/params", "/params/")
 LEVERS_PATH = "/params/levers"
-# Short chain alias: GET /r/<tag>[?<extra>] -> 302 to the canonical chain URL.
+# Short chain alias: GET /r[?<extra>] -> 302 to the canonical chain URL.
+# `/r/<anything>` (including `/r/`) is not an alias -> 404.
 # It exists so a typed (HID) URL is ~45 characters instead of the whole lever
 # string -- the levers stay in ONE place (LEVERS above) and the caller's own
 # query (W18_EXTRA: probe tail, iso, cap, ...) is appended verbatim AFTER them,
 # exactly where the driver puts it, so first-match/last-match lever semantics
 # are identical to the full URL.
 SHORT_PREFIX = "/r/"
-SHORT_TAG_RE = re.compile(r"^[A-Za-z0-9_.-]+$")
 
 
 # Query keys that are client-side plumbing, never effective chain params.
 # `m` selects the canonical lever set; `_pad` absorbs HID tail garble;
 # `retry` is a removed page-level knob.  Client-supplied u/os are ignored:
-# the server owns the tag and the device's ProductVersion key.
+# the server owns the URL levers and the device's ProductVersion key.
 CHAIN_STRIP_KEYS = ("m", "_pad", "retry")
 CHAIN_IGNORE_CLIENT_KEYS = ("u", "os")
 CHAIN_DIGEST_EXCLUDE = ("m", "_pad", "retry", "os")
@@ -1049,17 +1040,17 @@ def chain_digest(pairs):
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
-def _compose_chain_query(tag, os_key, levers, extra):
-    osq = ("&os=%s" % quote(str(os_key), safe="")) if os_key else ""
+def _compose_chain_query(os_key, levers, extra):
+    osq = ("os=%s&" % quote(str(os_key), safe="")) if os_key else ""
     ex = ("&" + extra) if extra else ""
-    return "u=%s%s&%s%s" % (quote(tag, safe=""), osq, levers, ex)
+    return "%s%s%s" % (osq, levers, ex)
 
 
-def chain_plan(tag, raw_query, os_key="", mode=None):
+def chain_plan(raw_query, os_key="", mode=None):
     """The one effective chain query + provenance for a /r request.
 
     Effective query is exactly:
-      u=<tag>&os=<server-os if any>&<LEVERS|PROBE_LEVERS>&<extra verbatim>
+      os=<server-os if any>&<LEVERS|PROBE_LEVERS>&<extra verbatim>
     Extra strips only m/_pad/retry and ignores client u/os; all other pairs
     are appended verbatim in order (duplicates preserved).  A legacy extra
     that already equals the full canonical LEVERS or PROBE_LEVERS is treated
@@ -1109,11 +1100,10 @@ def chain_plan(tag, raw_query, os_key="", mode=None):
     elif extra_pairs and extra_pairs == lev_pairs:
         extra = ""
         legacy_dedupe = True
-    query = _compose_chain_query(tag, os_key, lv, extra)
+    query = _compose_chain_query(os_key, lv, extra)
     pairs = _ordered_pairs(query)
     prov = {
         "source": "chain_plan",
-        "tag": tag,
         "mode": chosen,
         "levers": "probe" if lv == PROBE_LEVERS else "full",
         "os_key": str(os_key or ""),
@@ -1124,7 +1114,6 @@ def chain_plan(tag, raw_query, os_key="", mode=None):
         "legacy_dedupe": legacy_dedupe,
     }
     return {
-        "tag": tag,
         "mode": chosen,
         "os": str(os_key or ""),
         "levers": lv,
@@ -1140,17 +1129,10 @@ def chain_plan(tag, raw_query, os_key="", mode=None):
 def chain_plan_from_url(url):
     """Effective chain plan for a short /r or full chain URL (host-side)."""
     parts = urlsplit(str(url or ""))
-    m = re.match(r"^/r/([A-Za-z0-9_.-]+)$", parts.path)
-    if m:
-        return chain_plan(m.group(1), parts.query, "")
+    if parts.path in ("/r", "/r/") or parts.path.startswith("/r/"):
+        return chain_plan(parts.query, "")
     pairs = _ordered_pairs(parts.query)
-    tag = ""
-    for k, v in pairs:
-        if k == "u":
-            tag = v
-            break
     return {
-        "tag": tag,
         "mode": "probe" if any(k == "probe" and v == "1" for k, v in pairs)
                 else "full",
         "os": "",
@@ -1160,7 +1142,7 @@ def chain_plan_from_url(url):
         "effective_query": parts.query,
         "pairs": pairs,
         "digest": chain_digest(pairs),
-        "provenance": {"source": "url", "tag": tag,
+        "provenance": {"source": "url",
                        "raw_query": parts.query},
     }
 
@@ -1199,7 +1181,7 @@ def read_event_tail(path, offset=0):
     return new_off, rows
 
 
-def chain_event_evidence(data_dir, tag=None, offset=0):
+def chain_event_evidence(data_dir, offset=0):
     """Event-tail evidence for /r hop + page GET + effective params digest.
 
     `data_dir` may be the data tree or the event file itself.  Returns
@@ -1215,8 +1197,7 @@ def chain_event_evidence(data_dir, tag=None, offset=0):
     for r in rows:
         kind = r.get("kind")
         if kind == "fq":
-            if tag is None or (r.get("tag") or "") == tag:
-                fqs.append(r)
+            fqs.append(r)
             continue
         if kind != "req":
             continue
@@ -1224,17 +1205,12 @@ def chain_event_evidence(data_dir, tag=None, offset=0):
         if method != "GET":
             continue
         path = str(r.get("path") or "")
-        if path.startswith(SHORT_PREFIX):
-            rtag = str(r.get("tag") or "") or path[len(SHORT_PREFIX):]
-            if tag is None or rtag == tag:
-                rr = dict(r)
-                if not rr.get("digest"):
-                    rr["digest"] = chain_digest(rr.get("q") or {})
-                hops.append(rr)
+        if path in ("/r", "/r/") or path.startswith(SHORT_PREFIX):
+            rr = dict(r)
+            if not rr.get("digest"):
+                rr["digest"] = chain_digest(rr.get("q") or {})
+            hops.append(rr)
         elif path == "/" + PAGE or path.endswith("/" + PAGE):
-            rtag = str(r.get("tag") or "")
-            # Keep foreign document loads visible too: the open gate
-            # classifies them as NAV_WRONG_TAG, never silently ignores.
             rr = dict(r)
             if not rr.get("digest"):
                 rr["digest"] = chain_digest(rr.get("q") or {})
@@ -1243,21 +1219,21 @@ def chain_event_evidence(data_dir, tag=None, offset=0):
             "gets": gets, "fq": fqs}
 
 
-def chain_url(origin, tag, os_key="", extra="", levers=None):
+def chain_url(origin, os_key="", extra="", levers=None):
     """The canonical chain URL, composed exactly like pwn_driver's url_for():
 
-    `<origin>/<PAGE>?u=<tag>&os=<os>&<LEVERS>[&<extra>]`
+    `<origin>/<PAGE>?os=<os>&<LEVERS>[&<extra>]`
 
-    `/r/<tag>` redirects here so a short URL can never drift from the levers.
+    `/r` redirects here so a short URL can never drift from the levers.
     `levers` is an explicit override for the manual-guided probe URL
     (`?m=probe` -> PROBE_LEVERS); the default remains the full-roll LEVERS.
     """
     lv = LEVERS if levers is None else levers
     return "%s/%s?%s" % (origin.rstrip("/"), PAGE,
-                         _compose_chain_query(tag, os_key, lv, extra))
+                         _compose_chain_query(os_key, lv, extra))
 
 
-def publish_fq_event(data_dir, tag, epoch, safari_pids=None,
+def publish_fq_event(data_dir, epoch, safari_pids=None,
                      webcontent_pids=None, verified=False, now=None,
                      source="", **extra):
     """Publish one kind=fq epoch record beside the FQ artifacts.
@@ -1279,7 +1255,7 @@ def publish_fq_event(data_dir, tag, epoch, safari_pids=None,
             ts = _stamp()
     row = {
         "ts": ts or _stamp(), "kind": "fq", "port": PORT, "ip": "127.0.0.1",
-        "path": "", "q": {}, "status": 0, "bytes": 0, "tag": tag or "",
+        "path": "", "q": {}, "status": 0, "bytes": 0,
         "stage": "fq", "verdict": "fq-ok" if verified else "fq-unverified",
         "critical": False,
         "epoch": epoch, "verified": bool(verified),
@@ -1289,7 +1265,7 @@ def publish_fq_event(data_dir, tag, epoch, safari_pids=None,
                             if isinstance(webcontent_pids, (list, tuple))
                             else ([webcontent_pids]
                                   if webcontent_pids not in (None, "") else [])),
-        "provenance": {"source": source or "fq", "tag": tag or ""},
+        "provenance": {"source": source or "fq"},
     }
     if extra:
         row.update(extra)
@@ -1529,18 +1505,11 @@ def _locate(path):
 
 
 def _req_event(parts, code, size, method="GET"):
-    """The req fields for one reply: tag, stage, verdict, critical, q.
-
-    Every same-origin GET is an asset the page or a frame needs, except the
-    /beacon/ writes, the /status poller and the /stall* font decoy; a non-200
-    asset is the critical fault (a 404 chainframe is why 39 frames of 39 could
-    never land), while a /stall* 404 is the trigger's intended failure.
-    /nolldb/<name> and /frames/<name> are both the frame path, so a run counts
-    its frames whether the page asked for the old path or the new one."""
+    """The req fields for one reply: stage, verdict, critical, q."""
     path, query = parts.path, parts.query
     if path.startswith(BEACON):
         return None
-    tag, stage, verdict, critical = _run_tag(query), "", "ok", False
+    stage, verdict, critical = "", "ok", False
     if method not in ("GET", "HEAD"):
         stage, verdict = "other", "method"
     elif path in STATUS or path in LIVE:
@@ -1556,92 +1525,67 @@ def _req_event(parts, code, size, method="GET"):
             stage = "asset"
         if code != 200:
             if 300 <= code < 400:
-                # A redirect is a hop the client follows, not a missing asset:
-                # only a real non-200 (404/500) is the critical fault.
                 verdict = "redirect"
             else:
                 verdict, critical = "asset-missing", True
-    return {"tag": tag, "stage": stage, "verdict": verdict,
+    return {"stage": stage, "verdict": verdict,
             "critical": critical, "q": _qdict(query), "method": method}
 
 
-def _note_asset(tag, path, code):
-    """Remember, per run, the assets that did not return 200.
-
-    A decoy (/stall*) is skipped: it is meant to 404, so it is not a fault."""
-    if code == 200 or not tag or _is_decoy(path):
+def _note_asset(path, code):
+    """Remember assets that did not return 200 (single active run)."""
+    if code == 200 or _is_decoy(path):
         return
     with _ev_lock:
-        _missing.setdefault(tag, set()).add(path)
+        _missing[path] = time.time()
     _live_note()
 
 
-def _asset_faults(tag):
-    """The asset paths that 404-ed for this run since this server started."""
+def _asset_faults():
+    """Recent asset faults for the current single active run."""
+    now = time.time()
     with _ev_lock:
-        return sorted(_missing.get(tag, ()))
+        stale = [k for k, ts in _missing.items() if now - ts > 600.0]
+        for k in stale:
+            _missing.pop(k, None)
+        return sorted(_missing)
 
-
-# ---- one verdict per run -------------------------------------------------
-#
-# /status?tag=<tag> and the summary block both read w18-events.jsonl, so the
-# numbers cannot contradict each other: frame faults come from the req lines and
-# landings from the beacon lines of the same file.
 
 def _is_true(v):
     return v is True or v == "true" or v == "1" or v == 1
 
 
-def _recs_of(tag):
-    """One run's records decoded from beacons.log (a pre-JSONL run's fallback)."""
+def _recs_of():
+    """All decoded beacon records from beacons.log (bounded tail)."""
     recs = []
-    try:
-        with open(LOG, "r", encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                f = line.rstrip("\n").split(" ", 2)
-                if len(f) != 3 or not f[2].startswith(BEACON):
-                    continue
-                t, event, _text, flat = decode_beacon(f[2])
-                if t == tag:
-                    recs.append((f[0], event, flat))
-    except OSError:
-        pass
+    for line in _tail_lines(LOG):
+        f = line.rstrip("\n").split(" ", 2)
+        if len(f) != 3 or not f[2].startswith(BEACON):
+            continue
+        _frame, event, _text, flat = decode_beacon(f[2])
+        recs.append((f[0], event, flat))
     return recs
 
 
-def _run_state(tag, rows=None, recs=None):
-    """One run's verdict, with one source per question.
-
-    Frames and assets come from w18-events.jsonl (the only place a frame's
-    HTTP status exists).  Batches, landed, spray and D come from the raw
-    `batchN` payloads in beacons.log: the phone cuts a payload at 3,400 chars
-    (`encodeURIComponent(text).slice(0,3500)`), so those raw payloads are the
-    only truthful landed source - the summary block and this verdict both read
-    them through _landed() and therefore cannot disagree.  A run that predates
-    the JSONL says its frames are unrecorded; a run still emitting is
-    "running", and it is never reported as a miss."""
-    # The events file is only ever read for ONE tag's `req` rows, so ask the
-    # index (built once per file state) instead of re-parsing the whole 19 MB
-    # per call - that is what made a restart take minutes.
+def _run_state(rows=None, recs=None):
+    """Latest run state from the log tail (tagless, one active run)."""
     if rows is None:
-        rows = [r for r in _tail_event_rows()
-                if r.get("kind") == "req"
-                and (r.get("tag") or "") == tag]
-    st = {"tag": tag, "events": False, "verdict": "no-events",
+        rows = [r for r in _tail_event_rows() if r.get("kind") == "req"]
+    st = {"events": False, "verdict": "no-events",
           "frames": {"served": 0, "missing": 0}, "frames_recorded": False,
           "batches": 0, "landed": 0, "spray": False, "stopped_at": "",
           "D": "", "assets": [], "beacons": 0, "reqs": 0, "frame_reports": 0,
           "decoys": 0, "source": "beacons.log", "live": False, "last": ""}
     seen = set()
     for row in rows:
-        if (row.get("tag") or "") != tag or row.get("kind") != "req":
+        if row.get("kind") != "req":
             continue
         path = row.get("path") or ""
         st["reqs"] += 1
         st["events"] = True
         st["source"] = "w18-events.jsonl + beacons.log"
         if _is_decoy(path):
-            st["decoys"] += 1     # expected font 404, never a fault
+            st["decoys"] += 1
             continue
         if not FRAME_PATH.search(path):
             continue
@@ -1650,16 +1594,14 @@ def _run_state(tag, rows=None, recs=None):
         if code == 200:
             st["frames"]["served"] += 1
         elif isinstance(code, int) and 300 <= code < 400:
-            pass          # a redirect hop: the client follows it, not a fault
+            pass
         else:
             st["frames"]["missing"] += 1
             if path not in seen:
                 seen.add(path)
                 st["assets"].append(path)
-    # The beacon records come from the caller when it already decoded them;
-    # otherwise use the bounded tail reader, never a whole-history scan.
     last_ts = 0.0
-    for stamp, stage, flat in (_tail_beacon_recs(tag) if recs is None
+    for stamp, stage, flat in (_tail_beacon_recs() if recs is None
                                else recs):
         st["beacons"] += 1
         st["stopped_at"] = stage
@@ -1680,7 +1622,7 @@ def _run_state(tag, rows=None, recs=None):
     if not st["beacons"] and not st["reqs"]:
         return st
     if st["events"] and st["assets"]:
-        st["verdict"] = "asset-missing"     # a 404 frame never becomes a landing
+        st["verdict"] = "asset-missing"
     elif st["live"]:
         st["verdict"] = "running"
     elif not st["batches"]:
@@ -1766,7 +1708,7 @@ def _stage_hit(text, name):
 #                      or no /batch* payload.  /D precedes the stage spray.
 #   payload-truncated  /batch3 was cut at the phone's 3,400-char slice while
 #                      separate stage/* beacons prove the page did run them.
-#   no-data            nothing in the log for this tag.
+#   no-data            nothing in the log for this run.
 UNKNOWN_REASONS = ("page-no-stage", "run-early-exit", "payload-truncated",
                    "no-data")
 
@@ -1785,25 +1727,17 @@ def _page_file(path):
     return os.path.join(ROOT, path.lstrip("/"))
 
 
-def _run_page(tag):
-    """(path, query) of the page request that started one run.
-
-    w18-events.jsonl records the request with q.u == the run tag.  A later
-    viewer load (w18preflight.html?u=<tag>) carries the same tag, so the first
-    asset request wins; it is the page whose JS built the stage list."""
+def _run_page():
+    """(path, query) of the newest chain-page request (single active run)."""
     fallback = None
-    rows = _tail_event_rows()
-    for row in rows:
-        if row.get("kind") != "req" or (row.get("tag") or "") != tag:
+    for row in _tail_event_rows():
+        if row.get("kind") != "req":
             continue
         path = row.get("path") or ""
         if not path.lower().endswith(".html"):
             continue
-        q = row.get("q") or {}
-        if fallback is None:
-            fallback = (path, q)
-        if str(q.get("u") or "") == tag and row.get("stage") == "asset":
-            return path, q
+        if path == "/" + PAGE or path.endswith("/" + PAGE):
+            fallback = (path, row.get("q") or {})
     return fallback or ("", {})
 
 
@@ -1903,52 +1837,42 @@ def _unknown_reason(missing, records, has_d, has_batch, batch3_bad,
     return "no-data"
 
 
-def _verdict_fields(tag):
-    """layer1/layer2/verdict for one run, derived from its beacons only.
-
-    Stage probes may be pushed under the run tag or under its per-batch tag
-    (<tag>b<N>), so both are read; batch/done payloads carrying `stages` are
-    the fallback when the separate stage beacons are absent."""
+def _verdict_fields():
+    """layer1/layer2/verdict for the latest run, derived from its beacons."""
     uc1 = pe = D = install = selftest = phasec = None
     run_at = ""
     records = 0
     has_d = has_batch = batch3_bad = separate_stage = False
-    fam = re.compile(r"^%sb\d+$" % re.escape(tag)) if tag else None
     for line in _tail_lines(LOG):
         f = line.rstrip("\n").split(" ", 2)
         if len(f) != 3 or not f[2].startswith(BEACON):
             continue
-        t, event, _text, flat = decode_beacon(f[2])
-        if not t:
-            continue
-        same = bool(tag) and t == tag
-        family = bool(fam and fam.match(t))
-        if not (same or family):
+        _frame, event, _text, flat = decode_beacon(f[2])
+        if not event:
             continue
         records += 1
         if event.startswith("stage/"):
             separate_stage = True
-        if same and event == "D":
+        if event == "D":
             has_d = True
-        if same and event.startswith("batch"):
+        if event.startswith("batch"):
             has_batch = True
-        if same and event == "batch3":
+        if event == "batch3":
             body = unquote_plus(f[2].partition("?")[2])
             try:
                 json.loads(body)
             except ValueError:
                 batch3_bad = True
         if event != "preflight" and not event.startswith("drv/"):
-            run_at = f[0]      # the run's own end, not the viewer's beacon
-        if same:
-            if event == "D":
-                D = _field(flat, "D")
-            elif event == "pl/install":
-                install = _bool_in(flat, "ret")
-            elif event == "pl/selftest":
-                selftest = _bool_in(flat, "ok")
-            elif event == "pl/phasec":
-                phasec = _bool_in(flat, "ok")
+            run_at = f[0]
+        if event == "D":
+            D = _field(flat, "D")
+        elif event == "pl/install":
+            install = _bool_in(flat, "ret")
+        elif event == "pl/selftest":
+            selftest = _bool_in(flat, "ok")
+        elif event == "pl/phasec":
+            phasec = _bool_in(flat, "ok")
         if event == "stage/uc1":
             uc1 = _probe_hit(flat)
         elif event == "stage/pe":
@@ -1976,7 +1900,7 @@ def _verdict_fields(tag):
     unknown_reason = None
     page = ""
     if uc1 is None or pe is None:
-        page, q = _run_page(tag)
+        page, q = _run_page()
         unknown_reason = _unknown_reason(
             [n for n in missing if n in ("uc1", "pe")], records, has_d,
             has_batch, batch3_bad, separate_stage, page, q)
@@ -1998,8 +1922,6 @@ def _verdict_fields(tag):
                      and install is True and selftest is True
                      and phasec is True)
     if no_auto_equiv:
-        # no-automation holds have no stage dumps (uc1/pe) but the gates +
-        # nonzero D are the documented equivalent of a GOOD boot.
         layer1 = L1_GOOD + " (no-automation gates)"
         boot = "good"
         unknown_reason = None
@@ -2031,14 +1953,13 @@ def _read_boot_lock_readonly():
         return {}
 
 
-def _recovery_telemetry(tag=None):
+def _recovery_telemetry():
     """Read-only recovery telemetry for /status: boot/probe/reload/listener.
 
     Never exposes device UDID, key material or cookies; only session ids
     already published by the boot lock and derived counters/timestamps.
     """
     import pwn_preflight as _pf
-    tag = tag if tag is not None else _newest_tag()
     now = time.time()
     stages = []
     probe_d = None
@@ -2048,16 +1969,7 @@ def _recovery_telemetry(tag=None):
     first_ts = None
     stage_times = {}
     for line in _tail_lines(LOG):
-        ev_any = _pf.parse_beacon_line(line) if tag else None
-        if ev_any and ev_any.get("stage") == "probeD":
-            pp = ev_any.get("payload") or {}
-            probe_d_evidence = {
-                "tag": ev_any.get("tag") or "",
-                "D": str(pp.get("D") or ""),
-                "ts": ev_any.get("ts") or "",
-            }
-        ev = ev_any if (ev_any and
-                        (tag is None or ev_any.get("tag") == tag)) else None
+        ev = _pf.parse_beacon_line(line)
         if not ev or not ev.get("stage"):
             continue
         st = ev["stage"]
@@ -2073,13 +1985,16 @@ def _recovery_telemetry(tag=None):
         if st == "probeD":
             p = ev.get("payload") or {}
             probe_d = p.get("D", probe_d)
+            probe_d_evidence = {
+                "D": str(p.get("D") or ""),
+                "ts": ev.get("ts") or "",
+            }
     page_gets = 0
     reloads = 0
     first_req_ts = None
     try:
         for row in _tail_event_rows():
-            if (row.get("kind") != "req"
-                    or (row.get("tag") or "") != (tag or "")):
+            if row.get("kind") != "req":
                 continue
             p = str(row.get("path") or "")
             if p.endswith(".html"):
@@ -2111,11 +2026,6 @@ def _recovery_telemetry(tag=None):
         phase = "open"
     else:
         phase = "unknown"
-    active = []
-    try:
-        active = _pf.active_tags(DATA, now=now)
-    except Exception:
-        pass
     lock = _read_boot_lock_readonly()
     recovery_probe = None
     recovery_probe_d = None
@@ -2132,12 +2042,9 @@ def _recovery_telemetry(tag=None):
         "port": PORT,
         "scheme": "http" if TLS_MODE == "http" else "https",
         "tls_mode": TLS_MODE,
-        # Additive read-only identity: the boringfail DNS host this listener
-        # is actually serving (None for CA/HTTP/fallback).  Never a secret.
         "public_host": PUBLIC_HOST,
     }
     return {
-        "tag": tag,
         "boot_session": lock.get("session") or "",
         "boot_lock_mode": lock.get("mode") or "",
         "boot_lock_draw": lock.get("draw") or "",
@@ -2155,34 +2062,19 @@ def _recovery_telemetry(tag=None):
         "last_event": last_event,
         "page_gets": page_gets,
         "reloads": reloads,
-        "active_tags": active,
-        "duplicate_tags": active if len(active) > 1 else [],
         "listener": listener,
     }
 
 
-def _newest_tag():
-    """The tag on the newest beacon line ("" when the log is empty)."""
-    tag = ""
-    for line in _tail_lines(LOG):
-        f = line.rstrip("\n").split(" ", 2)
-        if len(f) != 3 or not f[2].startswith(BEACON):
-            continue
-        t, _event = _split(f[2])
-        if t:
-            tag = t
-    return tag
-
-
 def _verdict_line(st):
-    """One plain line: tag, what the evidence says, and why."""
+    """One plain line: what the evidence says, and why."""
     if st["verdict"] == "asset-missing":
-        return "%s \u00b7 asset 404: %s \u00b7 %d frame(s) missing, %d served \u00b7 " \
+        return "asset 404: %s \u00b7 %d frame(s) missing, %d served \u00b7 " \
                "NOT a reclaim miss: the frame never loaded" % (
-                   st["tag"], ", ".join(st["assets"][:3]), st["frames"]["missing"],
+                   ", ".join(st["assets"][:3]), st["frames"]["missing"],
                    st["frames"]["served"])
     if st["verdict"] == "no-events" and not st["batches"]:
-        return "%s \u00b7 no beacons and no event lines yet" % st["tag"]
+        return "no beacons and no event lines yet"
     frames = st["frames"]["served"] + st["frames"]["missing"]
     if st["frames_recorded"]:
         frame_txt = "frames %d/%d served" % (st["frames"]["served"], frames)
@@ -2191,13 +2083,13 @@ def _verdict_line(st):
     else:
         frame_txt = "frames unrecorded (pre-events run)"
     if st["verdict"] == "running":
-        return "%s \u00b7 running (not final) \u00b7 reclaim landed %d/%d so far \u00b7 " \
+        return "running (not final) \u00b7 reclaim landed %d/%d so far \u00b7 " \
                "%s \u00b7 last %s \u00b7 from %s" % (
-                   st["tag"], st["landed"], st["batches"], frame_txt,
+                   st["landed"], st["batches"], frame_txt,
                    st["stopped_at"] or "?", st["source"])
-    return "%s \u00b7 %s \u00b7 reclaim landed %d/%d \u00b7 %s \u00b7 " \
+    return "%s \u00b7 reclaim landed %d/%d \u00b7 %s \u00b7 " \
            "spray %s \u00b7 stopped at %s \u00b7 from %s" % (
-               st["tag"], st["verdict"], st["landed"], st["batches"], frame_txt,
+               st["verdict"], st["landed"], st["batches"], frame_txt,
                "yes" if st["spray"] else "no", st["stopped_at"] or "?", st["source"])
 
 
@@ -2206,7 +2098,7 @@ def _verdict_line(st):
 # One run gets exactly one code.  CODE is the complete set (E_GATE:<name> is
 # one code per gate), WHY is the one-line cause, HINT is the one-line next
 # step.  This is the repo's error-taxonomy classifier carried
-# onto this server's _run_state(), so `w18log --diagnose <tag>` can name a
+# onto this server's _run_state(), so `w18log --diagnose` can name a
 # code here without the taxonomy's own server.py.  A code derived from the
 # absence of a beacon is always marked `mapping-only`, never a miss.
 CRASHES = os.path.join(DATA, "crashes.tsv")
@@ -2238,7 +2130,7 @@ CODE = {
         "a missed reclaim"),
     "E_TIMEOUT": (
         "no terminal beacon arrived within the idle window",
-        "treat the run as unknown, not as a miss; rerun a fresh tag after "
+        "treat the run as unknown, not as a miss; rerun a fresh attempt after "
         "`w18log --preflight`"),
     "E_PROFILE": (
         "the page's build is not one the chain knows",
@@ -2258,22 +2150,18 @@ GATES = ("anchor", "e2", "e2r", "e5", "e7", "D", "budget")
 # check and the two retarget probes.  They are named the same way.
 GATE_EXTRA = ("w2", "ta", "nopool", "e3")
 
-def _crash_of(tag):
-    """The crash receipt for a run: a `crashes.tsv` row, or {}.
-
-    One row per real crash report, tab-separated:
-        <tag>   <procName>   <faulting frame>
-    It is evidence, never a guess: a run without a row has no crash receipt.
-    The file is optional, so the live pwn keeps working before one exists."""
+def _crash_of():
+    """The newest crash receipt row from crashes.tsv, or {} (read-only)."""
     try:
         with open(CRASHES, "r", encoding="utf-8", errors="replace") as fh:
-            for line in fh:
+            for line in reversed(fh.readlines()):
                 line = line.rstrip("\n")
                 if not line or line.startswith("#"):
                     continue
                 f = line.split("\t")
-                if len(f) >= 2 and f[0] == tag:
-                    return {"proc": f[1], "frame": (f[2] if len(f) > 2 else ""),
+                if len(f) >= 2:
+                    return {"proc": f[1],
+                            "frame": (f[2] if len(f) > 2 else ""),
                             "raw": line}
     except OSError:
         pass
@@ -2312,7 +2200,7 @@ def _classify(st, recs, crash):
     a beacon alone is never used without saying "mapping-only" in `receipt`."""
     stopped = st.get("stopped_at") or "?"
     if not st.get("beacons") and not st.get("reqs"):
-        return ("", "no beacon and no event line for this tag yet",
+        return ("", "no beacon and no event line for this run yet",
                 "run the page once, then read it back", "mapping-only")
     if st.get("live") and not st.get("assets"):
         return ("", "still running (not final); last %s" % stopped,
@@ -2443,14 +2331,11 @@ def _classify(st, recs, crash):
 
 
 
-def diagnose(tag, rows=None):
-    """The one code for a run, plus its hint and raw evidence.
-
-    `rows` is the w18-events.jsonl view (for frames/assets); the raw
-    beacons.log lines are read here so --diagnose prints them unchanged."""
-    st = _run_state(tag, rows)
-    recs = _recs_of(tag)
-    crash = _crash_of(tag)
+def diagnose(rows=None):
+    """The one code for the latest run, plus its hint and raw evidence."""
+    st = _run_state(rows)
+    recs = _recs_of()
+    crash = _crash_of()
     code, why, hint, receipt = _classify(st, recs, crash)
     stages = []
     for _stamp, stage, _flat in recs:
@@ -2467,19 +2352,19 @@ def diagnose(tag, rows=None):
                 f = line.rstrip("\n").split(" ", 2)
                 if len(f) != 3 or not f[2].startswith(BEACON):
                     continue
-                t, event, _text, _flat = decode_beacon(f[2])
-                if t == tag and event in keep:
+                _frame, event, _text, _flat = decode_beacon(f[2])
+                if event in keep:
                     evidence.append(line.rstrip("\n"))
     except OSError:
         pass
     events = []
     for row in (_rows() if rows is None else rows):
-        if (row.get("tag") or "") != tag or row.get("kind") != "req":
+        if row.get("kind") != "req":
             continue
         if (row.get("verdict") or "") == "asset-missing":
             events.append(json.dumps(row, separators=(",", ":"),
                                      ensure_ascii=False))
-    return {"tag": tag, "code": code, "why": why, "hint": hint,
+    return {"code": code, "why": why, "hint": hint,
             "stages": stages, "receipt": receipt,
             "evidence": evidence[-4:], "events": events[-3:], "crash": crash}
 
@@ -2511,20 +2396,20 @@ def _kv(text):
 
 
 def _split(path):
-    """'/beacon/a1b2c%2Fpool?...' -> ('a1b2c', 'pool'); the payload is skipped."""
-    p = path.partition("?")[0]
+    """'/beacon/f1/stage/uc1?...' -> ('f1', 'stage/uc1'); payload skipped."""
+    p = str(path or "").partition("?")[0]
     seg = unquote_plus(p[len(BEACON):]) if p.startswith(BEACON) else unquote_plus(p)
-    tag, _, event = seg.partition("/")
-    return tag, event
+    frame, stage, _legacy = _pwn_beacon.classify_target(seg)
+    return frame, stage
 
 
 def decode_beacon(path):
-    """'/beacon/a1b2c%2Fpool?%7B%22b%22%3A128%7D' -> (tag, event, text, line).
+    """'/beacon/pl%2Finstall?%7B%22ret%22%3Atrue%7D' -> (frame, stage, text, line).
 
     text is the payload as a human reads it: compact JSON when the payload
     is JSON, 'k=v' pairs otherwise.  line is the flattened log form:
     top-level JSON keys as k=v, nested objects and arrays as compact JSON."""
-    tag, event = _split(path)
+    frame, event = _split(path)
     body = unquote_plus(path.partition("?")[2])
     if body[:1] in ("{", "["):
         try:
@@ -2537,9 +2422,9 @@ def decode_beacon(path):
                 line = " ".join("%s=%s" % (k, _json(v)) for k, v in value.items())
             else:
                 line = text
-            return tag, event, text, line or "-"
+            return frame, event, text, line or "-"
     text = _kv(body)
-    return tag, event, text, text or "-"
+    return frame, event, text, text or "-"
 
 
 def fmt_line(line):
@@ -2547,8 +2432,8 @@ def fmt_line(line):
     f = line.rstrip("\n").split(" ", 2)
     if len(f) != 3:
         return ""
-    tag, event, _text, flat = decode_beacon(f[2])
-    return "%s %s %s %s %s" % (f[0], f[1], tag or "-", event or "-", flat)
+    frame, event, _text, flat = decode_beacon(f[2])
+    return "%s %s %s %s %s" % (f[0], f[1], frame or "-", event or "-", flat)
 
 
 # ---- run grouping (the decoded view) -------------------------------------
@@ -2558,8 +2443,10 @@ def fmt_line(line):
 # decoded log is derived from beacons.log and rebuilt once at start-up, so a
 # restart never duplicates a summary and history reads correctly.
 
-_runs = {}      # tag -> [(stamp, event, flat payload), ...]
-_ended = {}     # tag -> len(_runs[tag]) at its last summary
+_runs = {}      # run key -> [(stamp, event, flat payload), ...]
+_ended = {}     # run key -> len(_runs[key]) at its last summary
+_run_last = [None, None]   # [run key, epoch of last beacon]
+_run_seq = [0]
 _LOCK = threading.Lock()
 
 
@@ -2632,10 +2519,10 @@ def _sentence(recs):
                                     " (failed)" if _failed(recs[-1]) else "")
 
 
-def _block(tag, recs, st=None):
+def _block(label, recs, st=None):
     """The short summary block for one run (no leading blank line)."""
-    st = _run_state(tag) if st is None else st
-    out = ["== %s == %d beacons, last %s" % (tag, len(recs), recs[-1][0])]
+    st = _run_state() if st is None else st
+    out = ["== %s == %d beacons, last %s" % (label, len(recs), recs[-1][0])]
     if st["frames_recorded"]:
         frame_faults = st["frames"]["missing"]
         out.append("frames: %d/%d served, %d missing" % (
@@ -2654,14 +2541,20 @@ def _block(tag, recs, st=None):
     return "\n".join(out)
 
 
-def _write(tag, recs, st=None):
+def _write(label, recs, st=None):
     """Append one summary block to the decoded log and stdout (lock held)."""
     try:
         empty = os.path.getsize(DECODED) == 0
     except OSError:
         empty = True
-    text = _block(tag, recs, st)
-    _ended[tag] = len(recs)
+    if st is None and recs:
+        lo, hi = recs[0][0][:19], recs[-1][0][:19]
+        rows = [r for r in _tail_event_rows()
+                if r.get("kind") == "req"
+                and lo <= str(r.get("ts") or "")[:19] <= hi]
+        st = _run_state(rows=rows, recs=recs)
+    text = _block(label, recs, st)
+    _ended[label] = len(recs)
     with open(DECODED, "a", encoding="utf-8") as fh:
         fh.write(("\n" if not empty else "") + text + "\n")
     sys.stdout.write(text + "\n")
@@ -2673,23 +2566,37 @@ def _remember(line):
     f = line.rstrip("\n").split(" ", 2)
     if len(f) != 3 or not f[2].startswith(BEACON):
         return
-    tag, event, _text, flat = decode_beacon(f[2])
-    recs = _runs.setdefault(tag, [])
+    _frame, event, _text, flat = decode_beacon(f[2])
+    ts = _epoch(f[0])
+    key = _run_last[0]
+    if key is not None:
+        prev = _runs.get(key) or []
+        if prev and _over(prev[-1], ts, after=f[0]):
+            key = None
+    if key is None:
+        _run_seq[0] += 1
+        key = "run-%d" % _run_seq[0]
+        _run_last[0] = key
+        with _ev_lock:
+            _missing.clear()
+    recs = _runs.setdefault(key, [])
     recs.append((f[0], event, flat))
-    del recs[:-400]                     # a run is small; keep the newest 400
+    del recs[:-400]
 
 
 def _flush(now):
     """Summarise every finished run that has none yet (lock held)."""
-    for tag, recs in list(_runs.items()):
-        if len(recs) <= _ended.get(tag, 0):
+    for key, recs in list(_runs.items()):
+        if len(recs) <= _ended.get(key, 0):
             continue
         if not _over(recs[-1], now):
             continue
-        _write(tag, recs)
-        if now - _epoch(recs[-1][0]) > 600:      # summarised and cold: forget
-            del _runs[tag]
-            del _ended[tag]
+        _write(key, recs)
+        if now - _epoch(recs[-1][0]) > 600:
+            del _runs[key]
+            del _ended[key]
+            if _run_last[0] == key:
+                _run_last[0] = None
 
 
 def _beacon_verdict(stage, payload, assets):
@@ -2796,13 +2703,13 @@ class Handler(BaseHTTPRequestHandler):
         if "method" not in row:
             row["method"] = self.command
         # The chain page's effective parameter digest is recorded on every
-        # request row so the open gate can compare params (not just tag).
+        # request row so the open gate can compare params (not just digest).
         if (parts.path == "/" + PAGE or parts.path.endswith("/" + PAGE)):
             if not row.get("digest"):
                 row["digest"] = chain_digest(_qdict(parts.query))
         _event(kind="req", **row)
         if row.get("critical"):
-            _note_asset(row.get("tag") or "", parts.path or "/", code)
+            _note_asset(parts.path or "/", code)
 
     def _file(self, fp, inject=b"", ctype=None):
         ctype = ctype or TYPES.get(os.path.splitext(fp)[1].lower(),
@@ -2821,37 +2728,26 @@ class Handler(BaseHTTPRequestHandler):
         lines = [l for l in _tail_lines(LOG) if l.strip()]
         last = lines[-1].rstrip("\n") if lines else ""
         doc = {"count": len(lines)}
-        tag = ""
         if last:
             f = last.split(" ", 2)
             if len(f) == 3:
                 doc["at"] = f[0]
                 doc["ip"] = f[1]
                 p = unquote(f[2]).split("?")[0]
-                tag, event = _split(f[2])
-                doc["tag"] = tag
+                _frame, event = _split(f[2])
                 if p.startswith(BEACON):
-                    doc["last"] = p[len(BEACON):][:60]
+                    doc["last"] = event or p[len(BEACON):][:60]
                 else:
                     doc["last"] = p[:60]
                 doc["stage"] = event
-                # `verdict` keeps its old meaning: the run reached a gate.
-                doc["verdict"] = (
-                    _run_state(tag, rows=(),
-                               recs=_tail_beacon_recs(tag))["verdict"]
-                    if tag else "")
-        doc.update(_verdict_fields(tag))
-        # The chain URL's levers + the device this instance drives, read
-        # host-side (pymobiledevice3) and NOT from the page or its UA: the
-        # Manual-run button takes `os=` and every lever from here.  Additive
-        # key; an empty os means "unknown", never 27.0.  Same builder as
-        # /params?json=1, so the two routes can never disagree.
+                doc["verdict"] = _run_state(rows=(),
+                                            recs=_tail_beacon_recs())["verdict"]
+        doc.update(_verdict_fields())
         doc["params"] = params_doc()
-        tel = _recovery_telemetry(tag or None)
+        tel = _recovery_telemetry()
         doc["telemetry"] = tel
         doc["boot_session"] = tel["boot_session"]
         doc["probe_phase"] = tel["probe_phase"]
-        doc["duplicate_tags"] = tel["duplicate_tags"]
         doc["page_gets"] = tel["page_gets"]
         doc["reloads"] = tel["reloads"]
         doc["last_event"] = tel["last_event"]
@@ -2979,15 +2875,14 @@ class Handler(BaseHTTPRequestHandler):
             self._client_disconnect(exc)
             return              # the page closed the tab or lost the network
 
-    def _run(self, tag):
-        """One run: the existing run state plus the boot/document verdict."""
-        st = _run_state(tag)
-        st.update(_verdict_fields(tag))     # boot/doc/run_verdict: new keys only
-        tel = _recovery_telemetry(tag)
+    def _run(self):
+        """Latest run state plus the boot/document verdict (tagless)."""
+        st = _run_state()
+        st.update(_verdict_fields())
+        tel = _recovery_telemetry()
         st["telemetry"] = tel
         st["boot_session"] = tel["boot_session"]
         st["probe_phase"] = tel["probe_phase"]
-        st["duplicate_tags"] = tel["duplicate_tags"]
         st["page_gets"] = tel["page_gets"]
         st["reloads"] = tel["reloads"]
         st["last_event"] = tel["last_event"]
@@ -2996,31 +2891,26 @@ class Handler(BaseHTTPRequestHandler):
         self._send(200, body.encode("utf-8"), "application/json; charset=utf-8")
 
     def _human(self):
-        """One plain line: tag, that run's beacons, last event, gate, verdict."""
-        total, count, last, gate = 0, 0, None, ""
+        """One plain line: latest beacons, last event, gate, verdict."""
+        total, gate, last = 0, "", None
         for line in _tail_lines(LOG):
             f = line.rstrip("\n").split(" ", 2)
             if len(f) != 3:
                 continue
-            tag, event = _split(f[2])
+            _frame, event = _split(f[2])
             total += 1
-            if last is None or tag != last[1]:
-                gate, count = "", 0
             if GATE.match(event):
                 gate = event
-            count, last = count + 1, (f[0], tag, event)
+            last = (f[0], event)
         if not last:
             return self._send(200, b"no beacons yet\n")
-        st = _run_state(last[1]) if last[1] else None
-        line = _verdict_line(st) if st else "-"
-        cut = line.split(" \u00b7 ", 2)
-        if len(cut) == 3:              # drop the repeated tag
-            line = cut[2]
-        vf = _verdict_fields(last[1] or "")
-        body = "%s \u00b7 %d beacons of %d in the log \u00b7 last %s %sZ \u00b7 " \
+        st = _run_state()
+        line = _verdict_line(st)
+        vf = _verdict_fields()
+        body = "%d beacons in the log \u00b7 last %s %sZ \u00b7 " \
                "gate %s \u00b7 %s \u00b7 boot %s \u00b7 doc %s \u00b7 " \
                "run_verdict %s\n" % (
-                   last[1] or "-", count, total, last[2] or "-", last[0][11:19],
+                   total, last[1] or "-", last[0][11:19],
                    gate or "none", line, vf["boot"], vf["doc"],
                    vf["run_verdict"])
         self._send(200, body.encode("utf-8"))
@@ -3032,15 +2922,11 @@ class Handler(BaseHTTPRequestHandler):
         parts = urlsplit(self.path)
         raw = "%s %s %s" % (stamp, ip, self.path.replace("\r", "").replace("\n", ""))
         row = fmt_line(raw)
-        tag, stage = _split(self.path)
-        assets = _asset_faults(tag)
+        _frame, stage = _split(self.path)
+        assets = _asset_faults()
         payload = _payload(self.path)
         with open(LOG, "a", encoding="utf-8") as fh:
             fh.write(raw + "\n")
-        # The record is on disk before anything else happens, and the view is
-        # told now (a counter bump, not a build): /live/stream then reads the
-        # log itself, in its own thread.  WRITE ORDER IS THE CONTRACT - the
-        # line above is what every consumer parses, this must not move it.
         _live_note()
         with _LOCK:
             with open(DECODED, "a", encoding="utf-8") as fh:
@@ -3049,7 +2935,7 @@ class Handler(BaseHTTPRequestHandler):
             sys.stdout.flush()
             _remember(raw)
         _event(kind="beacon", ts=ev_ts, port=PORT, ip=ip, path=parts.path,
-               q=payload, status=204, bytes=0, tag=tag, stage=stage,
+               q=payload, status=204, bytes=0, stage=stage,
                verdict=_beacon_verdict(stage, payload, assets),
                critical=bool(assets))
         with _LOCK:
@@ -3092,15 +2978,12 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send(404, b"not found\n")
             return self._file(fp)
         if parts.path == "/status":
-            want = None
-            for k, v in parse_qsl(parts.query, keep_blank_values=True):
-                if k == "tag":
-                    want = v
-            if want is not None:
-                # ?tag=<tag> is one run; ?tag= (empty) is the newest run.
-                return self._run(want or _newest_tag())
             if _flag(parts.query, "human", "1"):
                 return self._human()
+            if any(k in ("tag", "u") for k, _v in
+                   parse_qsl(parts.query, keep_blank_values=True)):
+                # legacy ?tag= query is accepted but ignored (newest run)
+                return self._run()
             return self._status()
         if parts.path == LEVERS_PATH:
             # Plain text for the driver: it composes the same URL the button
@@ -3115,31 +2998,28 @@ class Handler(BaseHTTPRequestHandler):
             # (RESEARCH.md §3.2.2).  The static file is
             # served by the ordinary root-file path at /guide.html.
             return self._moved(GUIDE_PAGE)
-        if parts.path.startswith(SHORT_PREFIX):
-            # GET /r/<tag>[?<extra>] -> 302 canonical chain URL.  The device
-            # types ~45 characters instead of the whole lever string; the
-            # levers and os= still come from this server.  chain_plan() is the
-            # single builder/bookkeeping source so the redirect, its event
-            # digest/provenance and the open gate can never disagree.
-            tag = unquote(parts.path[len(SHORT_PREFIX):])
-            if not tag or not SHORT_TAG_RE.match(tag):
-                return self._send(404, b"not found\n")
+        if parts.path == "/r":
+            # GET /r[?<extra>] -> 302 canonical chain URL (tagless).  The
+            # device types a short URL; levers and os= come from this server.
+            # /r/<anything> (including /r/) is not an alias -> 404 below.
             dev = target_device()
             origin = request_origin(self.headers)
             try:
-                plan = chain_plan(tag, parts.query, dev.get("os") or "")
+                plan = chain_plan(parts.query, dev.get("os") or "")
             except ValueError:
                 return self._send(404, b"not found\n")
             ev = _req_event(parts, 302, 0, self.command)
             if ev is None:
                 ev = {}
-            ev.update({"tag": tag, "stage": "open",
+            ev.update({"stage": "open",
                        "verdict": "redirect", "critical": False,
                        "digest": plan["digest"],
                        "provenance": plan["provenance"],
                        "q": _qdict(parts.query)})
             loc = "%s/%s?%s" % (origin.rstrip("/"), PAGE, plan["query"])
             return self._moved(loc, event=ev)
+        if parts.path.startswith(SHORT_PREFIX):
+            return self._send(404, b"not found\n")
         if parts.path == "/live/stream":
             # The same two views as a push.  Before the generic /live/ route,
             # because this one owns its response headers and never returns.

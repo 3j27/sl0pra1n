@@ -158,7 +158,7 @@ ok(/tgt\(RHOME\)/.test(grab('clearV', primsSrc)), 'E clearV restores to RHOME');
 ok(pageSrc.indexOf("cMK('postinst')") > 0, 'F the page has the postinst marker');
 const post = pageSrc.indexOf("cMK('postinst')");
 const dis = pageSrc.indexOf('window.disarmWin');
-const vsb = pageSrc.indexOf("'/vs'");
+const vsb = pageSrc.indexOf("beacon('vs'");
 const gk8 = pageSrc.indexOf('const gk8=');
 ok(dis > post && post > 0, 'F disarmWin is called after postinst');
 ok(vsb > 0 && vsb < dis, 'F the /vs booking beacon precedes the disarm');
@@ -166,7 +166,7 @@ ok(gk8 > dis, 'F the gckill block (the gkRead parks) runs after the disarm');
 ok(pageSrc.indexOf('window.armWin') > pageSrc.indexOf("if(ISOND){ try{ await plant8(XA-0x08n") === false ||
    pageSrc.indexOf('window.armWin') < pageSrc.lastIndexOf('await plant8(XA-0x08n,0x2000000020000000n)'),
    'F armWin precedes the pre-hook heal');
-const arrB = pageSrc.indexOf("beacon(PLTAG+'/pl/arr'");
+const arrB = pageSrc.indexOf("beacon('pl/arr'");
 ok(pageSrc.indexOf('window.armWin') < arrB, 'F armWin precedes the /pl/arr hook');
 const hook = pageSrc.indexOf('hit(tag)');
 ok(pageSrc.indexOf("write64(arrCell+0x08n,Barr)") > arrB, 'F the chain-owned restore follows the hook');

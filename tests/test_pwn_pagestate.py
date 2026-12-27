@@ -47,8 +47,8 @@ def add_get(data, tag, ts, q=None, path=None, status=200):
            "kind": "req", "port": 8443,
            "ip": "192.0.2.186",
            "path": path or ("/w18-gcquiet4-gck-quiet2-pq.html"),
-           "q": q if q is not None else {"u": tag, "os": "27.0"},
-           "status": status, "bytes": 1000, "tag": tag, "stage": "asset",
+           "q": q if q is not None else {"os": "27.0"},
+           "status": status, "bytes": 1000, "stage": "asset",
            "verdict": "ok", "critical": False}
     with open(os.path.join(data, "w18-events.jsonl"), "a",
               encoding="utf-8") as fh:
@@ -56,8 +56,8 @@ def add_get(data, tag, ts, q=None, path=None, status=200):
 
 
 def add_beacon(data, tag, ts, stage, payload="x"):
-    line = "%s 192.0.2.186 /beacon/%s/%s?%s 204 -\n" % (
-        ts + "Z", tag, stage, payload)
+    line = "%s 192.0.2.186 /beacon/%s?%s 204 -\n" % (
+        ts + "Z", stage, payload)
     with open(os.path.join(data, "beacons.log"), "a", encoding="utf-8") as fh:
         fh.write(line)
 
@@ -65,12 +65,12 @@ def add_beacon(data, tag, ts, stage, payload="x"):
 # ------------------------------------------------------------- page_state
 def test_unknown_no_evidence(tmp):
     data = make_data(tmp)
-    pt = P.PageTracker(data, "g1a")
+    pt = P.PageTracker(data)
     ps = pt.sample(now=E("2026-12-19T20:00:00Z"))
     ok(ps["state"] == "unknown", "page: no evidence => unknown")
     ok(ps["reloads"] == 0 and ps["hb_age"] is None,
        "page: unknown carries no reload/heartbeat claim")
-    pt2 = P.PageTracker("", "g1a")
+    pt2 = P.PageTracker("")
     ok(pt2.sample()["state"] == "unknown",
        "page: empty data dir => unknown, never raises")
 
@@ -84,7 +84,7 @@ def test_alive_single_run(tmp):
                       ("20:05:02", "nofake"), ("20:05:03", "done"),
                       ("20:05:04", "sum")):
         add_beacon(data, "g1a", "2026-12-19T" + ts, stage)
-    ps = P.PageTracker(data, "g1a").sample(now=E("2026-12-19T20:05:05Z"))
+    ps = P.PageTracker(data).sample(now=E("2026-12-19T20:05:05Z"))
     ok(ps["state"] == "alive", "page: terminal beacon => alive")
     ok(ps["page_gets"] == 1 and ps["reloads"] == 0,
        "page: one document load is not a reload")
@@ -94,7 +94,7 @@ def test_alive_single_run(tmp):
     ok(ps["last_beacon"] == "sum", "page: last beacon stage reported")
     # a quiet held page (no beacon for a long time) is STILL alive: the run
     # reached its terminal boundary; quiet is normal after `done`
-    ps2 = P.PageTracker(data, "g1a").sample(
+    ps2 = P.PageTracker(data).sample(
         now=E("2026-12-19T23:00:00Z"))
     ok(ps2["state"] == "alive",
        "page: a quiet page after its terminal beacon is alive, not stale")
@@ -106,7 +106,7 @@ def test_reload_counting(tmp):
     for ts, stage in (("20:00:05", "probe"), ("20:00:07", "s1built"),
                       ("20:05:03", "done"), ("20:05:04", "sum")):
         add_beacon(data, "g1a", "2026-12-19T" + ts, stage)
-    pt = P.PageTracker(data, "g1a")
+    pt = P.PageTracker(data)
     pt.sample(now=E("2026-12-19T20:05:05Z"))
     # the 20:20Z case: a second GET of the IDENTICAL chain URL
     add_get(data, "g1a", "2026-12-19T20:20:52Z")
@@ -136,18 +136,14 @@ def test_reload_counting(tmp):
 
 def test_open_hop_and_frame_noise(tmp):
     data = make_data(tmp)
-    # regression: historical tag-empty/other-tag GET rows must not count
-    # toward this tag's page_gets/reloads.
-    add_get(data, "", "2026-12-14T09:53:23Z")
-    add_get(data, "other1a", "2026-12-19T19:59:00Z")
-    add_get(data, "g1a", "2026-12-19T20:00:00Z", path="/r/g1a")
-    add_get(data, "g1a", "2026-12-19T20:00:01Z", path="/frames/x?u=g1ab1")
-    add_get(data, "g1a", "2026-12-19T20:00:02Z")
-    add_beacon(data, "g1a", "2026-12-19T20:00:07Z", "s1built")
-    ps = P.PageTracker(data, "g1a").sample(now=E("2026-12-19T20:00:08Z"))
-    ok(ps["opens"] == 1, "page: /r/<tag> 302 hop counted as an open")
+    add_get(data, "", "2026-12-19T20:00:00Z", path="/r")
+    add_get(data, "", "2026-12-19T20:00:01Z", path="/frames/x?f=1")
+    add_get(data, "", "2026-12-19T20:00:02Z")
+    add_beacon(data, "", "2026-12-19T20:00:07Z", "s1built")
+    ps = P.PageTracker(data).sample(now=E("2026-12-19T20:00:08Z"))
+    ok(ps["opens"] == 1, "page: /r 302 hop counted as an open")
     ok(ps["page_gets"] == 1 and ps["reloads"] == 0,
-       "page: tag-empty/other-tag historical GETs are not this tag's loads")
+       "page: frame/non-document GETs are not page loads")
     ok(ps["state"] == "alive", "page: hop + document load => alive run")
 
 
@@ -155,7 +151,7 @@ def test_stale_detection(tmp):
     data = make_data(tmp)
     add_get(data, "g1a", "2026-12-19T20:00:00Z")
     add_beacon(data, "g1a", "2026-12-19T20:00:05Z", "s1built")
-    pt = P.PageTracker(data, "g1a")
+    pt = P.PageTracker(data)
     ps = pt.sample(now=E("2026-12-19T20:01:00Z"))
     ok(ps["state"] == "alive", "page: run in progress, beacon fresh => alive")
     ps = pt.sample(now=E("2026-12-19T20:20:00Z"))
@@ -166,15 +162,15 @@ def test_stale_detection(tmp):
     ps = pt.sample(now=E("2026-12-19T20:20:06Z"))
     ok(ps["state"] == "alive" and ps["terminal"] is True,
        "page: a terminal beacon clears stale")
-    # a tighter threshold via the constructor
-    pt2 = P.PageTracker(data, "g2a", stale_s=60)
-    add_get(data, "g2a", "2026-12-19T21:00:00Z")
-    add_beacon(data, "g2a", "2026-12-19T21:00:05Z", "s1built")
+    data2 = make_data(tmp + "-2")
+    pt2 = P.PageTracker(data2, stale_s=60)
+    add_get(data2, "g2a", "2026-12-19T21:00:00Z")
+    add_beacon(data2, "g2a", "2026-12-19T21:00:05Z", "s1built")
     ps = pt2.sample(now=E("2026-12-19T21:02:00Z"))
     ok(ps["state"] == "stale", "page: stale_s is honoured per tracker")
-    # a document load with NO beacon at all also goes stale (JS never ran)
-    pt3 = P.PageTracker(data, "g3a", stale_s=60)
-    add_get(data, "g3a", "2026-12-19T22:00:00Z")
+    data3 = make_data(tmp + "-3")
+    pt3 = P.PageTracker(data3, stale_s=60)
+    add_get(data3, "g3a", "2026-12-19T22:00:00Z")
     ps = pt3.sample(now=E("2026-12-19T22:00:10Z"))
     ok(ps["state"] == "alive", "page: fresh load with no beacon => alive")
     ps = pt3.sample(now=E("2026-12-19T22:05:00Z"))
@@ -188,14 +184,14 @@ def test_reload_after_nofake(tmp):
     add_beacon(data, "g1a", "2026-12-19T20:05:02Z", "nofake")
     add_beacon(data, "g1a", "2026-12-19T20:05:03Z", "done")
     add_get(data, "g1a", "2026-12-19T20:05:04Z")   # the page's own retry
-    ps = P.PageTracker(data, "g1a").sample(now=E("2026-12-19T20:05:05Z"))
+    ps = P.PageTracker(data).sample(now=E("2026-12-19T20:05:05Z"))
     ok(ps["reload_after_nofake"] is True,
        "page: a reload after a nofake beacon is flagged as the page's own "
        "retry reload")
     data2 = make_data(tmp + "-b")
     add_get(data2, "g1b", "2026-12-19T20:00:00Z")
     add_get(data2, "g1b", "2026-12-19T20:20:52Z")  # external reload, no nofake
-    ps = P.PageTracker(data2, "g1b").sample(now=E("2026-12-19T20:20:53Z"))
+    ps = P.PageTracker(data2).sample(now=E("2026-12-19T20:20:53Z"))
     ok(ps["reload_after_nofake"] is False,
        "page: a reload with no nofake before it is not a self-retry")
 
@@ -208,17 +204,17 @@ def test_reload_after_trigger(tmp):
     add_beacon(data, "g1a", "2026-12-19T20:05:00Z", "aftrigger",
                "%7B%22fired%22%3Afalse%2C%22lists%22%3A0%7D")
     add_get(data, "g1a", "2026-12-19T20:05:02Z")   # eval reload after nofake
-    ps = P.PageTracker(data, "g1a").sample(now=E("2026-12-19T20:05:03Z"))
+    ps = P.PageTracker(data).sample(now=E("2026-12-19T20:05:03Z"))
     ok(ps["reload_after_trigger"] is False,
        "page: first-load aftrigger fired=false + eval reload is not "
        "post-trigger reload")
     add_beacon(data, "g1a", "2026-12-19T20:10:00Z", "then",
                "INBUILD%3D1")
-    ps1 = P.PageTracker(data, "g1a").sample(now=E("2026-12-19T20:10:01Z"))
+    ps1 = P.PageTracker(data).sample(now=E("2026-12-19T20:10:01Z"))
     ok(ps1["reload_after_trigger"] is False,
        "page: eval reload before trigger is not a post-trigger reload")
     add_get(data, "g1a", "2026-12-19T20:10:02Z")   # unexpected reload after t4
-    ps2 = P.PageTracker(data, "g1a").sample(now=E("2026-12-19T20:10:03Z"))
+    ps2 = P.PageTracker(data).sample(now=E("2026-12-19T20:10:03Z"))
     ok(ps2["reload_after_trigger"] is True,
        "page: document GET after trigger/landing is flagged")
     # second-truncated trigger vs millisecond initial GET in the same second
@@ -234,7 +230,7 @@ def test_reload_after_trigger(tmp):
             "path": "/w18-gcquiet4-gck-quiet2-pq.html",
             "q": {"u": "g1a"}, "status": 200, "bytes": 1, "tag": "g1a",
             "stage": "asset", "verdict": "ok", "critical": False}) + "\n")
-    ps3 = P.PageTracker(data3, "g1a").sample(now=E("2026-12-19T20:10:01Z"))
+    ps3 = P.PageTracker(data3).sample(now=E("2026-12-19T20:10:01Z"))
     ok(ps3["reload_after_trigger"] is False,
        "page: second-truncated trigger does not flag same-second initial GET")
 
@@ -243,7 +239,7 @@ def test_incremental_and_rotation(tmp):
     data = make_data(tmp)
     add_get(data, "g1a", "2026-12-19T20:00:00Z")
     add_beacon(data, "g1a", "2026-12-19T20:00:05Z", "s1built")
-    pt = P.PageTracker(data, "g1a")
+    pt = P.PageTracker(data)
     a = pt.sample(now=E("2026-12-19T20:00:06Z"))
     b = pt.sample(now=E("2026-12-19T20:00:07Z"))
     ok(a["evidence"] == b["evidence"] and a["page_gets"] == b["page_gets"]
@@ -269,7 +265,7 @@ def test_malformed_never_raises(tmp):
         fh.write("{not json\n")
         fh.write("\n")
         fh.write(json.dumps({"kind": "req", "path": "/x", "q": 5}) + "\n")
-    pt = P.PageTracker(data, "g1a")
+    pt = P.PageTracker(data)
     ps = pt.sample(now=E("2026-12-19T20:00:02Z"))
     ok(isinstance(ps, dict) and ps["state"] in
        ("unknown", "alive", "stale", "reloaded"),
@@ -286,7 +282,7 @@ def test_describe():
 
 def add_fq(data, tag, epoch, ts, verified=True):
     row = {"ts": ts, "kind": "fq", "port": 8443, "ip": "127.0.0.1",
-           "path": "", "q": {}, "status": 0, "bytes": 0, "tag": tag,
+           "path": "", "q": {}, "status": 0, "bytes": 0,
            "stage": "fq", "verdict": "fq-ok" if verified else "fq-unverified",
            "critical": False, "epoch": epoch, "verified": verified,
            "safari_pids": ["100"], "webcontent_pids": ["200"]}
@@ -297,8 +293,8 @@ def add_fq(data, tag, epoch, ts, verified=True):
 
 def add_hop(data, tag, ts):
     row = {"ts": ts, "kind": "req", "port": 8443,
-           "ip": "192.0.2.186", "path": "/r/" + tag, "q": {"u": tag},
-           "method": "GET", "status": 302, "bytes": 0, "tag": tag,
+           "ip": "192.0.2.186", "path": "/r", "q": {},
+           "method": "GET", "status": 302, "bytes": 0,
            "stage": "open", "verdict": "redirect", "critical": False}
     with open(os.path.join(data, "w18-events.jsonl"), "a",
               encoding="utf-8") as fh:
@@ -309,8 +305,8 @@ def add_doc(data, tag, ts, method="GET", q=None, path=None):
     row = {"ts": ts, "kind": "req", "port": 8443,
            "ip": "192.0.2.186",
            "path": path or "w18-gcquiet4-gck-quiet2-pq.html",
-           "q": q if q is not None else {"u": tag, "os": "27.0"},
-           "method": method, "status": 200, "bytes": 1000, "tag": tag,
+           "q": q if q is not None else {"os": "27.0"},
+           "method": method, "status": 200, "bytes": 1000,
            "stage": "asset", "verdict": "ok", "critical": False}
     row["path"] = "/" + row["path"].lstrip("/")
     with open(os.path.join(data, "w18-events.jsonl"), "a",
@@ -326,7 +322,7 @@ def test_epoch_page_tracker(tmp):
     add_hop(data, tag, "2026-12-19T20:00:01Z")
     add_doc(data, tag, "2026-12-19T20:00:02Z")
     add_beacon(data, tag, "2026-12-19T20:00:05Z", "pool")
-    ps = P.PageTracker(data, tag).sample(now=E("2026-12-19T20:00:06Z"))
+    ps = P.PageTracker(data).sample(now=E("2026-12-19T20:00:06Z"))
     ok(ps["page_gets"] == 1 and ps["reloads"] == 0 and
        ps["opens"] == 1 and ps["clean_start_ok"] is True,
        "epoch: first open in epoch is one GET/zero reloads, clean")
@@ -334,13 +330,13 @@ def test_epoch_page_tracker(tmp):
        "epoch: tracker reports the latest matching FQ epoch/verified")
     # same-epoch reload
     add_doc(data, tag, "2026-12-19T20:00:30Z")
-    ps = P.PageTracker(data, tag).sample(now=E("2026-12-19T20:00:31Z"))
+    ps = P.PageTracker(data).sample(now=E("2026-12-19T20:00:31Z"))
     ok(ps["page_gets"] == 2 and ps["reloads"] == 1 and
        ps["state"] == "reloaded" and ps["clean_start_ok"],
        "epoch: same-epoch second GET is a reload (hop already present)")
     # HEAD is not a document load
     add_doc(data, tag, "2026-12-19T20:00:40Z", method="HEAD")
-    ps = P.PageTracker(data, tag).sample(now=E("2026-12-19T20:00:41Z"))
+    ps = P.PageTracker(data).sample(now=E("2026-12-19T20:00:41Z"))
     ok(ps["page_gets"] == 2 and ps["reloads"] == 1,
        "epoch: HEAD is not a document (GET-only classification)")
     # cross-epoch reset: new verified FQ epoch resets gets/reloads
@@ -348,7 +344,7 @@ def test_epoch_page_tracker(tmp):
     add_hop(data, tag, "2026-12-19T20:01:01Z")
     add_doc(data, tag, "2026-12-19T20:01:02Z")
     add_beacon(data, tag, "2026-12-19T20:01:05Z", "probe")
-    ps = P.PageTracker(data, tag).sample(now=E("2026-12-19T20:01:06Z"))
+    ps = P.PageTracker(data).sample(now=E("2026-12-19T20:01:06Z"))
     ok(ps["epoch"] == 200 and ps["epoch_verified"] is True and
        ps["page_gets"] == 1 and ps["reloads"] == 0 and
        ps["opens"] == 1 and ps["state"] == "alive",
@@ -356,24 +352,21 @@ def test_epoch_page_tracker(tmp):
     # restored full-URL load with no /r hop in epoch = violation
     add_fq(data, tag, 300, "2026-12-19T20:02:00.000Z", verified=True)
     add_doc(data, tag, "2026-12-19T20:02:01Z")
-    ps = P.PageTracker(data, tag).sample(now=E("2026-12-19T20:02:02Z"))
+    ps = P.PageTracker(data).sample(now=E("2026-12-19T20:02:02Z"))
     ok(not ps["clean_start_ok"] and ps["restored_full_url"] and
        any(v.get("kind") == "full_url_without_open_hop"
            for v in ps["clean_start_violations"]),
        "epoch: restored full-URL load without in-epoch /r hop is a "
        "clean-start violation, never ignored")
-    # restored old-tag load after our epoch = violation
+    # any in-epoch document GET without a preceding /r hop = violation
     add_fq(data, tag, 400, "2026-12-19T20:03:00.000Z", verified=True)
-    add_hop(data, tag, "2026-12-19T20:03:01Z")
-    add_doc(data, tag, "2026-12-19T20:03:02Z")
-    add_doc(data, "oldtag1a", "2026-12-19T20:03:03Z")
-    ps = P.PageTracker(data, tag).sample(now=E("2026-12-19T20:03:04Z"))
+    add_doc(data, tag, "2026-12-19T20:03:03Z")
+    ps = P.PageTracker(data).sample(now=E("2026-12-19T20:03:04Z"))
     ok(not ps["clean_start_ok"] and
-       any(v.get("kind") == "restored_old_tag_load" and
-           v.get("tag") == "oldtag1a"
+       any(v.get("kind") == "full_url_without_open_hop"
            for v in ps["clean_start_violations"]),
-       "epoch: restored old-tag document load in our epoch is reported as "
-       "a clean-start violation")
+       "epoch: document load without an in-epoch /r hop is reported as a "
+       "clean-start violation")
 
 
 # --------------------------------------------------- crash classification
@@ -550,7 +543,7 @@ def test_pull_crash_records_classes(tmp):
         crash_base=os.path.join(data, "crash-baseline.txt"))
     rd = os.path.join(data, "runs", "t1a")
     ok_, pulled, led = asyncio.run(
-        S.pull_crash(bk, cfg, rd, tag="t1a",
+        S.pull_crash(bk, cfg, rd,
                      now_path=os.path.join(rd, ".crash-now.txt"),
                      baseline=[]))
     ok(ok_ and pulled == names, "pull: both new receipts pulled")
@@ -598,20 +591,20 @@ def test_driver_crash_delta_tuple(tmp):
 
 def test_torn_tail_waits_whole(tmp):
     data = make_data(tmp)
-    pt = P.PageTracker(data, "t1")
+    pt = P.PageTracker(data)
     ev = os.path.join(data, "w18-events.jsonl")
     bcn = os.path.join(data, "beacons.log")
     # two lines the writer has not finished: no newline yet
     with open(ev, "a", encoding="utf-8") as fh:
         fh.write('{"ts":"2026-12-19T20:00:00.000Z","kind":"req","path":"/w18-gcq')
     with open(bcn, "a", encoding="utf-8") as fh:
-        fh.write("2026-12-19T20:01:00Z 192.0.2.186 /beacon/t1/do")
+        fh.write("2026-12-19T20:01:00Z 192.0.2.186 /beacon/do")
     ps = pt.sample(E("2026-12-19T20:02:00Z"))
     ok(ps["state"] == "unknown" and ps["evidence"] == 0,
        "tail: a line still being written is not parsed torn")
     # the writer finishes both lines
     with open(ev, "a", encoding="utf-8") as fh:
-        fh.write('uiet4-gck-quiet2-pq.html","q":{"u":"t1"},"tag":"t1"}\n')
+        fh.write('uiet4-gck-quiet2-pq.html","q":{"os":"27.0"}}\n')
     with open(bcn, "a", encoding="utf-8") as fh:
         fh.write("ne?x=1 204 -\n")
     ps = pt.sample(E("2026-12-19T20:03:00Z"))
@@ -628,7 +621,7 @@ def test_replaced_file_restarts(tmp):
     first_new = json.dumps({"kind": "noise"})
     get_row = json.dumps({"ts": "2026-12-19T20:00:00.000Z", "kind": "req",
                           "path": "/w18-gcquiet4-gck-quiet2-pq.html",
-                          "q": {"u": "t1"}, "tag": "t1"})
+                          "q": {"os": "27.0"}})
     ok(len(old_line) + 1 > len(first_new) + 1
        and len(old_line) + 1 < len(first_new) + 1 + len(get_row),
        "tail: the test lays the old offset INSIDE the replaced get line")
@@ -636,7 +629,7 @@ def test_replaced_file_restarts(tmp):
         fh.write(old_line + "\n")
     with open(new, "a", encoding="utf-8") as fh:
         fh.write(first_new + "\n" + get_row + "\n")
-    pt = P.PageTracker(data, "t1")
+    pt = P.PageTracker(data)
     pt.sample(E("2026-12-19T20:01:00Z"))
     os.rename(new, ev)        # log rotation: rename a NEW inode over the old
     ps = pt.sample(E("2026-12-19T20:02:00Z"))
@@ -665,10 +658,10 @@ def test_bad_row_types_never_raise(tmp):
         for r in rows:
             fh.write(json.dumps(r) + "\n")
         fh.write("not json\n[1, 2, 3]\n")
-    ps = P.PageTracker(data, "t1").sample(E("2026-12-19T20:05:00Z"))
-    ok(ps["page_gets"] == 1 and ps["reloads"] == 0,
+    ps = P.PageTracker(data).sample(E("2026-12-19T20:05:00Z"))
+    ok(ps["page_gets"] == 2 and ps["reloads"] == 1,
        "events: a non-string path or non-dict q never raises; only the "
-       "one well-formed GET for this tag is counted")
+       "two well-formed GETs are counted")
 
 
 def test_driver_survives_tracker_error(tmp):
@@ -719,7 +712,7 @@ def test_driver_survives_tracker_error(tmp):
     finally:
         P.PageTracker.sample = real_sample
         D.HOLD_SAMPLE_S = old_s
-    holds = [x for x in logged if x.startswith("HOLD tag=")]
+    holds = [x for x in logged if x.startswith("HOLD run=")]
     ok(len(holds) >= 2, "driver: the hold loop kept sampling after the error")
     ok(all("page=unknown" in x for x in holds),
        "driver: every HOLD line carries the fallback verdict")

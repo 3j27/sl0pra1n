@@ -108,7 +108,7 @@ async def t_serve_roundtrip():
     shutil.rmtree(TMP, ignore_errors=True)
     os.environ["W18_EVAL_DIR"] = TMP
     s = FakeSession(reply={"ok": 1, "v": "A"})
-    srv, q = await arroll.eval_serve(s, "ttag")
+    srv, q = await arroll.eval_serve(s)
     sock = os.path.join(TMP, "ctl.sock")
     check("ctl.sock exists", os.path.exists(sock))
 
@@ -158,7 +158,7 @@ async def t_serve_roundtrip():
     check("cancelled future skipped without session call",
           len(s.sent) == n)
 
-    await arroll.eval_finish(srv, "ttag")
+    await arroll.eval_finish(srv)
     check("eval_finish removes ctl.sock", not os.path.exists(sock))
 
 
@@ -237,14 +237,14 @@ class _FakeAutoDriver:
 
 def gated_rows(tag):
     return (
-        "2026-01-01T00:00:00Z 1.2.3.4 /beacon/%s%%2FD?%%7B%%22pageY%%22%%3A"
-        "%%220x1%%22%%7D 204 -\n"
-        "2026-01-01T00:00:01Z 1.2.3.4 /beacon/%s/pl/install?{\"ret\":true} "
+        "2026-01-01T00:00:00Z 1.2.3.4 /beacon/D?%7B%22pageY%22%3A"
+        "%220x1%22%7D 204 -\n"
+        "2026-01-01T00:00:01Z 1.2.3.4 /beacon/pl/install?{\"ret\":true} "
         "204 -\n"
-        "2026-01-01T00:00:02Z 1.2.3.4 /beacon/%s/pl/selftest?{\"ok\":true} "
+        "2026-01-01T00:00:02Z 1.2.3.4 /beacon/pl/selftest?{\"ok\":true} "
         "204 -\n"
-        "2026-01-01T00:00:03Z 1.2.3.4 /beacon/%s/pl/phasec?{\"ok\":true} "
-        "204 -\n" % (tag, tag, tag, tag))
+        "2026-01-01T00:00:03Z 1.2.3.4 /beacon/pl/phasec?{\"ok\":true} "
+        "204 -\n")
 
 
 async def t_auto_inject_at_hold():
@@ -282,7 +282,7 @@ async def t_auto_inject_at_hold():
             arroll.marker = lambda *a, **k: None
             buf = io.StringIO()
             with contextlib.redirect_stdout(buf):
-                rc = await arroll.main("UDID-TEST", tag, url, 1, 180, 30,
+                rc = await arroll.main("UDID-TEST", url, 1, 180, 30,
                                        automation=True, bk=None)
             rec = None
             for ln in buf.getvalue().splitlines():
@@ -291,7 +291,7 @@ async def t_auto_inject_at_hold():
             return rc, rec, sess, buf.getvalue()
 
         rc, rec, sess, out = await _run(
-            "gat1a", "https://x/r/gat1a?nc=1", gated_rows("gat1a"))
+            "gat1a", "https://x/r?nc=1", gated_rows("gat1a"))
         check("auto-Halfboard: gated hold exits 10", rc == 10)
         check("auto-Halfboard: pwn injects once on HOLD",
               len(sess.injected) == 1 and
@@ -302,7 +302,7 @@ async def t_auto_inject_at_hold():
               "HALFBOARD ok=1" in out)
 
         rc, rec, sess, out = await _run(
-            "gat1b", "https://x/r/gat1b?nc=1&halfauto=0", gated_rows("gat1b"))
+            "gat1b", "https://x/r?nc=1&halfauto=0", gated_rows("gat1b"))
         check("auto-Halfboard: ?halfauto=0 opt-out skips injection",
               len(sess.injected) == 0 and
               rec and rec.get("halfboard", {}).get("skipped") == 1 and

@@ -11,7 +11,7 @@
  * The third (freeing) frame is the only one the parent spawns with spray=1, so the spray
  * runs in the same task as the `~Resolver(R)+tzoneFree(R)` that immediately precedes it.
  *
- * q: p=<hex u64> ins=130 pe=3000 ae=0 btn=0 spray=1 fill=0 pad=6000 u=<tag>
+ * q: p=<hex u64> ins=130 pe=3000 ae=0 btn=0 spray=1 fill=0 pad=6000 f=<frame index>
  */
 window.__log=[]; window.__done=false;
 /* nc49 (RESEARCH.md §2.2.1 + Guava nc47): per-frame shadow-root
@@ -40,7 +40,7 @@ const FILL=parseInt(q.get('fill')||'0',10);
 const SPRAY=parseInt(q.get('spray')||'0',10)!==0;
 const NBTNPRE=parseInt(q.get('btnpre')||'160',10);
 const PICK=(q.get('pick')||'').toUpperCase();
-const RUNID=q.get('u')||('c43frame-'+Date.now());
+const FID='f'+(parseInt(q.get('f')||'0',10)||0);
 const INB=q.get('inb')==='1';   // ?inb=1: stage-entry / scan beacons (hang attribution)
 /* ?dbnore=1 (RESEARCH.md §2.1.2): keep the 160-button -> RenderButton ->
  * tzoneFree(416) destroy and the dealloc-log flush (that IS dbfree's job, :110-115),
@@ -80,7 +80,7 @@ const decoyRoots=[];
 let firedV=false, inBuildV=false, thenAt=0;
 
 function log(m){ window.__log.push(m); const el=document.getElementById('result'); if(el) el.textContent += m+"\n"; }
-function beacon(tag,text){ try{ const im=new Image(); im.src='/beacon/'+encodeURIComponent(tag)+'?'+encodeURIComponent(text).slice(0,3500); }catch(e){} }
+function beacon(stage,text){ try{ const im=new Image(); im.src='/beacon/'+encodeURIComponent(stage)+'?'+encodeURIComponent(text).slice(0,3500); }catch(e){} }
 /* ?inb=1 -- hang attribution, opt-in so the proven path keeps its exact beacon set.
  * A beacon is an Image() GET on its own task, so the last stage beacon to ARRIVE is
  * not the stage that stopped: the server records arrival order, not emission order.
@@ -88,7 +88,7 @@ function beacon(tag,text){ try{ const im=new Image(); im.src='/beacon/'+encodeUR
  * it stop" into a set difference: an /in/<st> with no /stage/<st> is the stage whose
  * body (or that stage's own frameDump/beacon tail, which is the same task) never came
  * back.  scan/beg vs scan/end brackets the module scan the same way. */
-function beaconIn(tag,text){ if(INB) beacon(RUNID+tag, text||''); }
+function beaconIn(sub,text){ if(INB) beacon(FID+sub, text||''); }
 function leb(n){ const b=[]; do { let x=n&0x7f; n>>>=7; if(n) x|=0x80; b.push(x); } while(n); return b; }
 function payloadFor(len,ptr){
   const u=new Uint8Array(len);
@@ -540,7 +540,7 @@ function trigger(){
         const rec={stage:st,n,ms:+(performance.now()-t0).toFixed(1),dump:d};
         sp.stages.push(rec);
         log('STAGE '+JSON.stringify(rec).slice(0,1000));
-        beacon(RUNID+'/stage/'+st, JSON.stringify({st,n,dump:d}).slice(0,3400));
+        beacon(FID+'/stage/'+st, JSON.stringify({st,n,dump:d}).slice(0,3400));
       }
       sp.t=performance.now().toFixed(1);
     }
@@ -550,18 +550,18 @@ function trigger(){
   beaconIn('/scan/beg');              // no scan/end => the hang is inside scan()
   try{ sc=scan(window.__mods||[]); }catch(e){}
   beaconIn('/scan/end', String(sc.hits));
-  const res={aim:'frame',tag:RUNID,p:PTR?('0x'+PTR.toString(16)):'null',pick:PICK,inBuild:inBuildV,
+  const res={aim:'frame',fid:FID,p:PTR?('0x'+PTR.toString(16)):'null',pick:PICK,inBuild:inBuildV,
              fired:firedV,mods:(window.__mods||[]).length,hits:sc.hits,tot:sc.tot,
              mi:sc.mi,o:sc.o,stale:sc.staleVal,spray:sp,status:document.fonts.status};
   log("RESULT "+JSON.stringify(res).slice(0,3000));
-  beacon(RUNID+'/done', JSON.stringify(res).slice(0,3400));
+  beacon(FID+'/done', JSON.stringify(res).slice(0,3400));
   window.__result=res;
   try{ parent.postMessage(res,'*'); }catch(e){}
   window.__done=true;
 }
 
 window.addEventListener('load',()=>{ setTimeout(()=>{
-  try{ if(setup()) setTimeout(trigger,0); else { const r={aim:'frame',tag:RUNID,err:'fonts-not-loading',status:document.fonts.status}; log("RESULT "+JSON.stringify(r)); beacon(RUNID+'/done',JSON.stringify(r)); try{parent.postMessage(r,'*');}catch(e){} } }
-  catch(e){ log("boot err "+e); try{ parent.postMessage({aim:'frame',tag:RUNID,err:String(e)},'*'); }catch(_){} }
+  try{ if(setup()) setTimeout(trigger,0); else { const r={aim:'frame',fid:FID,err:'fonts-not-loading',status:document.fonts.status}; log("RESULT "+JSON.stringify(r)); beacon(FID+'/done',JSON.stringify(r)); try{parent.postMessage(r,'*');}catch(e){} } }
+  catch(e){ log("boot err "+e); try{ parent.postMessage({aim:'frame',fid:FID,err:String(e)},'*'); }catch(_){} }
 },0); });
 </script></body></html>

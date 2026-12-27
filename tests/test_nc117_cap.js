@@ -176,10 +176,10 @@ ok(!/window\.beacon|location\s*=\s*|navigate|reload|\.close\(\)/.test(CAP_JS),
    'E no page-side booking/navigation from the driver eval');
 
 /* ---- F. the arroll.py wiring (structural: the pwn imports it in-process) ---- */
-ok(/def marker\(tag, what, payload="", cap=400\):/.test(arrollSrc)
+ok(/def marker\(what, payload="", cap=400\):/.test(arrollSrc)
    && /urllib\.parse\.quote\(payload\[:cap\]\)/.test(arrollSrc),
    'F marker() grew the cap kwarg and slices payload[:cap]');
-ok(/marker\(tag, "cap", json\.dumps\(pay, separators=\(",", ":"\)\), cap=3500\)/.test(arrollSrc),
+ok(/marker\("cap", json\.dumps\(pay, separators=\(",", ":"\)\), cap=3500\)/.test(arrollSrc),
    'F the proof is booked as drv/cap with cap=3500 (server truncates nothing)');
 ok(/CAP_AT_S = 30\.0/.test(arrollSrc) && /W18_CAP_AT/.test(arrollSrc),
    'F CAP_AT_S=30 default, W18_CAP_AT override');

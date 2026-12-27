@@ -49,10 +49,10 @@ ok(xaDef !== null && limDef > xaDef, '1 LIM sits inside the E5 closure (after XA
 
 /* ---- 2. P5: plants verified + lim booked in /h5 and /h7 ---- */
 const plant2 = idx('await plant8(arrCell+0x08n,XA);');
-const e5bad = idx("beacon(RUNID+'/e5bad'");
+const e5bad = idx("beacon('e5bad'");
 ok(plant2 !== null && e5bad !== null && e5bad > plant2, '2 /e5bad follows the second plant');
-const h5 = idx("beacon(RUNID+'/h5'");
-const h7 = idx("beacon(RUNID+'/h7'");
+const h5 = idx("beacon('h5'");
+const h7 = idx("beacon('h7'");
 ok(h5 > limDef && pageSrc.slice(h5, h5 + 220).indexOf('lim:LIM') >= 0, '2 /h5 books lim:LIM');
 ok(h7 > h5 && pageSrc.slice(h7, h7 + 220).indexOf('lim:LIM') >= 0, '2 /h7 books lim:LIM');
 
@@ -79,7 +79,7 @@ ok(idx('if(bytes>0x40000n || start<XA-0x1000n || start>XA+0x8000000n){ e7.err=\'
 ok(idx('for(let i=0;i<n;i++,a+=8n){') !== null, '5 the scan loop advances a (one BigInt alloc/iter)');
 
 /* ---- 6. nc92 items retained on top ---- */
-ok(idx("beacon(RUNID+'/w64drop'") !== null, '6 the /w64drop one-shot beacon is retained');
+ok(idx("beacon('w64drop'") !== null, '6 the /w64drop one-shot beacon is retained');
 ok(idx("GCW('e7a')") !== null, '6 the e7a GC-quiet marker is retained');
 
 /* ---- 7. P1 functional: the real off() against both crash geometries ----

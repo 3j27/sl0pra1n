@@ -7,12 +7,12 @@ contract of RESEARCH.md §3.1.1 held byte for byte:
 
   data/state/campaign8-loop.log   the same leading-UPPERCASE-token records,
                                   same wording, same field order
-  data/state/c8-pid-ledger.tsv    the same 18-column header and rows
+  data/state/c8-pid-ledger.tsv    the tab-separated per-roll ledger
   data/state/target.env           udid= port= data= pid=, the device claim
   data/state/sweep-watch.log      `<iso8601Z> <text>` milestones, written at
                                   the moment they happen (watch-sweep.sh's job,
                                   minus the 10 s poll)
-  data/runs/<tag>/*               boot.txt, saf-*/wc-*/fq.log, run.log,
+  data/runs/<run>/*               boot.txt, saf-*/wc-*/fq.log, run.log,
                                   class.json, status.json
 
 What is different is only HOW: the roll is awaited in this process instead of
@@ -34,61 +34,9 @@ import pwn_supervisor as _sup
 import pwn_phase as _phase
 import pwn_pagestate as _page
 
-# the legacy sweep's `LETTERS=(a b c ... l)` was a ZSH array and therefore
-# 1-indexed: `for i in 1..12 -> LETTERS[$i]` is a..l.  Index it as i-1 here
-# (an off-by-one made the tag-reuse scan check c8b..c8l and miss c8a—which
-# is exactly the tag a sweep is most likely to collide with).
-LETTERS = "abcdefghijkl"
-
 # Gate HOLD sampling: how often the driver re-reads the crash receipts while
-# arroll holds the gated tab.  Diagnostic only -- it does not change hold_s
-# (5400 s, passed by pwn_backend_air); it just means a death DURING the hold
-# is recorded within ~half a minute instead of being lost with the gate.
+# arroll holds the gated tab.  Diagnostic only.
 HOLD_SAMPLE_S = 30
-
-
-class TagAlloc(object):
-    """This sweep's tag sequence, plus the tags minted for internal retries.
-
-    A tag is a run id (`data/runs/<tag>/`, and `/status` unions its beacons),
-    so it is used ONCE.  `next_planned()` hands out the planned sequence
-    (prefix + a..l); an internal rc=2 retry calls `fresh_retry()` and gets a
-    tag that has never been used.  The retry must NOT fall back onto the spent
-    tag: its run dir already exists, so run_one's reuse guard would refuse it
-    and end the whole sweep -- that is how a single flaky roll killed c26.
-
-    The guard itself is untouched: a tag the CALLER chose still hard-fails on
-    reuse.  The allocator merely never chooses a taken tag for a retry.
-    """
-
-    def __init__(self, prefix, rolls, runs=None, beacons=None):
-        self.prefix = prefix
-        self.rolls = max(1, int(rolls))
-        self.runs = runs            # data/runs: skip stale retry names on disk
-        self.beacons = beacons      # beacons.log: a tag there is already used
-        self._planned = 0
-        self._retry = 0
-        self.handed_out = set()
-
-    def next_planned(self):
-        """The next planned tag: prefix + a..l, legacy sweep order."""
-        i = self._planned + 1
-        if i > len(LETTERS):
-            return self.fresh_retry()
-        self._planned = i
-        tag = self.prefix + LETTERS[i - 1]
-        self.handed_out.add(tag)
-        return tag
-
-    def fresh_retry(self, spent=None):
-        """A fresh in-memory tag for an internal retry (no history scan)."""
-        while True:
-            self._retry += 1
-            tag = "%sr%d" % (self.prefix, self._retry)
-            if tag == spent or tag in self.handed_out:
-                continue
-            self.handed_out.add(tag)
-            return tag
 
 
 # The support gate is `native-call/target_gate.py` itself, path-loaded: the
@@ -127,12 +75,13 @@ class Driver(object):
         self.start_z = ""
         self.run_dir = ""          # the legacy sweep's $RUN ($RUN must not
                                     # shadow this class's run() coroutine)
+        self._run_seq = 0          # monotonic run-0001, run-0002, ... counter
         self.roll_task = None      # the GATED roll: still HOLDING the tab
         self.blocked = 0
         self.gates_mod = None
         # Automation is ON by default.  OFF means: no WebDriver/WebInspector
         # session (HID open), beacon-only watching, and the probe-less hold
-        # policy.  W18_OPEN_SHORT composes the /r/<tag> alias for HID typing.
+        # policy.  W18_OPEN_SHORT composes the /r alias for HID typing.
         self.automation = bool(getattr(cfg, "w18_automation", True))
         self.open_short = (_sup.truthy(os.environ.get("W18_OPEN_SHORT", "1"))
                            and not self.automation)
@@ -162,7 +111,6 @@ class Driver(object):
                   "udid": getattr(cfg, "udid", None),
                   "port": getattr(cfg, "port", None),
                   "target": getattr(cfg, "target", None),
-                  "prefix": getattr(cfg, "prefix", None),
                   "rolls": getattr(cfg, "rolls", None)})
 
     # ------------------------------------------------------------- records
@@ -314,14 +262,8 @@ class Driver(object):
         self.mile("CAMPAIGN8-END rc=%s %s" % (rc, reason))
         raise _Done(rc)
 
-    async def _crash_abort(self, tag, reason):
-        """Last-chance .ips archive for an abort with no usable run dir.
-
-        The boot-mismatch abort happens before the claim, so there is no
-        `data/runs/<tag>/` yet -- but the store may already hold a crash
-        from the boot that just moved.  Pull it, keyed by the abort, instead
-        of starting the sweep over the evidence.
-        """
+    async def _crash_abort(self, reason):
+        """Last-chance .ips archive for an abort with no usable run dir."""
         stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime())
         d = os.path.join(self.cfg.state, "crash-abort-%s-%s" % (reason, stamp))
         try:
@@ -329,11 +271,11 @@ class Driver(object):
             await self.bk.bk_crash_ls(os.path.join(d, "crash-ls.txt"))
             pull_all = getattr(self.bk, "bk_crash_pull_all", None)
             ok = await pull_all(d) if pull_all is not None else None
-            self.logline("CRASH-ABORT tag=%s reason=%s dir=%s pull=%s %s"
-                         % (tag, reason, d, ok, self.now()), "SERVER", 0)
+            self.logline("CRASH-ABORT reason=%s dir=%s pull=%s %s"
+                         % (reason, d, ok, self.now()), "SERVER", 0)
         except Exception as exc:
-            self.logline("CRASH-ABORT-FAIL tag=%s reason=%s %r %s"
-                         % (tag, reason, exc, self.now()), "SERVER", 0)
+            self.logline("CRASH-ABORT-FAIL reason=%s %r %s"
+                         % (reason, exc, self.now()), "SERVER", 0)
 
     async def _sweep(self):
         cfg = self.cfg
@@ -459,35 +401,30 @@ class Driver(object):
                         "and names the real reason)"):
                 self.logline(msg, "BOOT", 0)
                 self.mile(msg)
-            await self._crash_abort("boot", "mismatch")
+            await self._crash_abort("mismatch")
             await self.finish(3, "boot-mismatch")
 
         await self.bk.bk_acquire()
 
         with open(cfg.ledger, "w", encoding="utf-8") as fh:
-            fh.write("run\ttag\tstart_z\tend_z\tsafari_pre\tsafari_new\twc_pre"
+            fh.write("run\tstart_z\tend_z\tsafari_pre\tsafari_new\twc_pre"
                      "\twc_killed\twc_pids\tn_wc\tfresh\tcls\tD\tdeath\tnav_ms"
                      "\tblanknav_to\tsessfail_to\tgates\tboot\n")
 
         lands = wedges = gated = noland = other = broken = rolls = 0
         fresh_ok = fresh_bad = navto = 0
         wedge_stages = []
-        self.logline("SETTING begin %s page=%s levers=%s n=%d fresh-per-roll=1 %s"
-                     % (cfg.prefix, page, levers, cfg.rolls, self.now()),
+        self.logline("SETTING begin page=%s levers=%s n=%d fresh-per-roll=1 %s"
+                     % (page, levers, cfg.rolls, self.now()),
                      "SERVER", 0)
 
-        def url_for(t):
+        def url_for():
             extra = self._extra_query()
-            return "%s?u=%s&%s%s" % (base, t, common,
-                                      ("&" + extra) if extra else "")
-
-        # One allocator per sweep: the planned a..l sequence, and the fresh
-        # tags an internal retry mints (it must not reuse a spent tag).
-        alloc = TagAlloc(cfg.prefix, cfg.rolls, cfg.runs,
-                         os.path.join(cfg.data, "beacons.log"))
+            return "%s?%s%s" % (base, common,
+                                ("&" + extra) if extra else "")
         # The supervisor (W18_SUP): on by default for the air transport, the
         # device whose per-attempt p is low enough that retries are the whole
-        # game; other lanes keep the old one-roll-per-tag behaviour unless
+        # game; other lanes keep the old one-roll-per-attempt behaviour unless
         # they ask for it.
         _sup_env = os.environ.get("W18_SUP")
         _sup_on = (_sup.truthy(_sup_env) if _sup_env is not None
@@ -500,13 +437,12 @@ class Driver(object):
                             self.sup.hold_target, self.sup.sc.deadlines,
                             self.now()), "SUPERVISOR", 1)
         for _i in range(cfg.rolls):
-            tag = alloc.next_planned()
             self._roll_n = _i + 1        # A3: phase.json's roll ordinal
             if self.sup is not None:
-                it = self.sup.attempts(tag, url_for, alloc)
+                it = self.sup.attempts(url_for)
             else:
-                it = self._single_attempt(tag, url_for, alloc)
-            async for tag, rc, _outcome in it:
+                it = self._single_attempt(url_for)
+            async for run_id, rc, _outcome in it:
                 end_z = self.now()
                 rolls += 1
                 self._stash_times(self.start_z, end_z)
@@ -518,7 +454,7 @@ class Driver(object):
                     lands += 1
                 elif cls.startswith("wedge"):
                     wedges += 1
-                    wedge_stages.append("%s@%s" % (cls, tag))
+                    wedge_stages.append("%s@%s" % (cls, run_id))
                 elif cls in ("errfonts", "nofake"):
                     broken += 1
                     other += 1
@@ -533,7 +469,7 @@ class Driver(object):
                 if self._class_has(r'"blanknav_to": [1-9]') or \
                         self._class_has(r'"sessfail_to": [1-9]'):
                     navto += 1
-                self.ledger_row(tag)
+                self.ledger_row(run_id)
                 self.logline("TALLY rolls=%d lands=%d wedges=%d gated=%d noland=%d "
                              "other=%d fresh_ok=%d fresh_bad=%d navto_timeouts=%d %s"
                              % (rolls, lands, wedges, gated, noland, other,
@@ -542,7 +478,7 @@ class Driver(object):
                 if cls == "gated" and self.sup is None:
                     if cfg.keep_rolling:
                         self.logline("GATE %s kept (keep-rolling, gate %d of %d) %s"
-                                     % (tag, gated, rolls, self.now()), "READY", 0)
+                                     % (run_id, gated, rolls, self.now()), "READY", 0)
                     else:
                         self.logline("SETTING gates c8 after %d rolls %s"
                                      % (rolls, self.now()), "READY", 0)
@@ -578,12 +514,19 @@ class Driver(object):
                          % (bootn, expect, self.now()), "BOOT", 0)
         await self.finish(0, "complete")
 
+    def _pick_run_dir(self, cfg, forced, attempt):
+        """(run_id, dir): external W18_RUN_DIR applies to attempt 1 only."""
+        if forced and attempt == 1:
+            return (os.path.basename(forced.rstrip("/")) or "run", forced)
+        self._run_seq += 1
+        run_id = "run-%04d" % self._run_seq
+        return run_id, os.path.join(cfg.runs, run_id)
+
     # ------------------------------------------------------------- one roll
-    async def run_one(self, tag, url_for, alloc):
+    async def run_one(self, url_for):
         """Legacy sweep run_one(): boot recheck, dir, fresh, roll, classify.
 
-        Returns (tag, rc): `tag` is the one whose run dir was used -- a retry
-        after rc=2 mints a fresh tag from `alloc`, so it is not `tag` in.
+        Returns (run_id, rc): run_id is the attempt/run-dir label used.
         """
         cfg = self.cfg
         self.lastcls = ""
@@ -594,27 +537,30 @@ class Driver(object):
         self.last_info = {}
         self.wedge_phase = None
         self.fail_phase = None
+        # An externally forced W18_RUN_DIR (run_probe child) applies to the
+        # first attempt only; never write it back into the environment, or
+        # every later roll would look externally forced and reuse one dir.
+        forced = os.environ.pop("W18_RUN_DIR", None)
         while True:
             attempt += 1
+            run_id, self.run_dir = self._pick_run_dir(cfg, forced, attempt)
             b = await self.bk.bk_boot_id()
             if b != cfg.boot_expect:
-                self.logline("BOOT-DRIFT tag=%s boot=[%s] %s"
-                             % (tag, b, self.now()), "BOOT", 0)
-                self.mile("BOOT-DRIFT tag=%s" % tag)
-                await self.finish(3, "boot-drift-%s" % tag)
+                self.logline("BOOT-DRIFT run=%s boot=[%s] %s"
+                             % (run_id, b, self.now()), "BOOT", 0)
+                self.mile("BOOT-DRIFT run=%s" % run_id)
+                await self.finish(3, "boot-drift-%s" % run_id)
             self.start_z = self.now()
-            self.run_dir = os.path.join(cfg.runs, tag)
             # A3: the attempt boundary -- boot check + fresh Safari are next
-            self.phase.write(tag=tag, stage="boot", state="running",
+            self.phase.write(run=run_id, stage="boot", state="running",
                              attempt=attempt, roll=self._roll_n,
                              dir=self.run_dir)
             try:
                 os.makedirs(self.run_dir, exist_ok=True)
             except OSError:
-                self.logline("RUN-DIR-FAIL tag=%s dir=%s" % (tag, self.run_dir),
+                self.logline("RUN-DIR-FAIL run=%s dir=%s" % (run_id, self.run_dir),
                              "ERR", 0)
                 await self.finish(4, "rundir")
-            os.environ["W18_RUN_DIR"] = self.run_dir
             with open(os.path.join(self.run_dir, "boot.txt"), "w",
                       encoding="utf-8") as fh:
                 fh.write(b + "\n")
@@ -623,7 +569,7 @@ class Driver(object):
             clean_res = None
             if hasattr(self.bk, "bk_clean_start"):
                 clean_res = await self.bk.bk_clean_start(
-                    tag, self.run_dir)
+                    run=self.run_dir)
             if (not isinstance(clean_res, dict)
                     or not clean_res.get("verified")
                     or not clean_res.get("ok", True)):
@@ -632,15 +578,15 @@ class Driver(object):
                        else "backend has no verified clean-start contract")
                 verd = ((clean_res or {}).get("verdict")
                         if isinstance(clean_res, dict) else "FQ_UNVERIFIED")
-                self.logline("FQ-FAIL tag=%s verdict=%s detail=%s %s"
-                             % (tag, verd or "FQ_UNVERIFIED", det or "?",
+                self.logline("FQ-FAIL run=%s verdict=%s detail=%s %s"
+                             % (run_id, verd or "FQ_UNVERIFIED", det or "?",
                                 self.now()), "FQ", 0)
                 self.lastcls = "fq-fail"
                 self.last_info = {
                     "dir": self.run_dir, "rc": 2, "cls": "fq-fail",
                     "fq_fail": True, "fq_verdict": verd or "FQ_UNVERIFIED",
                     "detail": det or "verified clean start failed"}
-                return tag, 2
+                return run_id, 2
             sp = clean_res.get("safari_pre") or ""
             sn = clean_res.get("safari_new") or ""
             wp = clean_res.get("wc_pre") or ""
@@ -656,9 +602,9 @@ class Driver(object):
                 # this boot's store as the baseline (nothing in it can be a
                 # new entry of this roll), then keep a copy for the hold.
                 old = _sup.adopt_crash_baseline(cfg.crash_base, crash_now, b)
-                self.logline("CRASH-BASELINE ROTATED [%s] -> [%s] tag=%s "
+                self.logline("CRASH-BASELINE ROTATED [%s] -> [%s] run=%s "
                              "(a reboot moved the store; stale entries are "
-                             "not 'new') %s" % (old, b, tag, self.now()),
+                             "not 'new') %s" % (old, b, run_id, self.now()),
                              "SERVER", 1)
                 self.mile("CRASH-BASELINE-ROTATED %s" % b)
                 await self.bk.bk_crash_ls(crash_now)
@@ -669,8 +615,8 @@ class Driver(object):
                     os.replace(crash_now,
                                os.path.join(self.run_dir, "crash-pre.txt"))
                     cref = _md5(os.path.join(self.run_dir, "crash-pre.txt"))
-                    self.logline("CRASH-PRE tag=%s dir=%s (differs from %s)"
-                                 % (tag, self.run_dir, cfg.crash_base),
+                    self.logline("CRASH-PRE run=%s dir=%s (differs from %s)"
+                                 % (run_id, self.run_dir, cfg.crash_base),
                                  "SERVER", 1)
             # The name baseline for this roll: the run's own crash-pre when it
             # exists, else the sweep baseline.  pull_crash persists it in
@@ -681,14 +627,14 @@ class Driver(object):
                 else cfg.crash_base)
             self.logline("LAUNCH %s attempt=%d dir=%s %s safari_pre=[%s] "
                          "safari_new=[%s] wc_pre=[%s] boot=[%s]"
-                         % (tag, attempt, self.run_dir, self.now(), sp, sn, wp, b),
+                         % (run_id, attempt, self.run_dir, self.now(), sp, sn, wp, b),
                          "LAUNCH", 1)
             # A3: the page load starts from here (nav, pool, chain follow)
-            self.phase.write(tag=tag, stage="launch", state="running",
+            self.phase.write(run=run_id, stage="launch", state="running",
                              attempt=attempt)
 
             rc, gated = await self._roll(
-                tag, self._short_url(tag) if self.open_short else url_for(tag))
+                run_id, self._short_url() if self.open_short else url_for())
             if gated:
                 # The gate is NOT the end of the roll's evidence: arroll is
                 # still HOLDING the tab, and every recorded death (c16d/c17j
@@ -698,13 +644,13 @@ class Driver(object):
                 # hold samples the delta the way the not-gated path does at
                 # its end, so a death DURING the hold lands as crash-post.txt.
                 self.logline("GATES %s %s runner=inproc holding dir=%s"
-                             % (tag, self.now(), self.run_dir), "READY", 0)
-                self.mile("GATES %s" % tag)
-                gev = _sup.gate_evidence_for_tag(
-                    os.path.join(self.cfg.data, "beacons.log"), tag)
-                self.logline("GATES-EVIDENCE tag=%s install=%s selftest=%s "
+                             % (run_id, self.now(), self.run_dir), "READY", 0)
+                self.mile("GATES %s" % run_id)
+                gev = _sup.gate_evidence_for_log(
+                    os.path.join(self.cfg.data, "beacons.log"), since=self.start_z)
+                self.logline("GATES-EVIDENCE run=%s install=%s selftest=%s "
                              "phasec=%s all_ok=%s %s"
-                             % (tag, gev.get("install_ok"),
+                             % (run_id, gev.get("install_ok"),
                                 gev.get("selftest_ok"), gev.get("phasec_ok"),
                                 gev.get("all_ok"), self.now()), "READY", 0)
                 try:
@@ -713,24 +659,24 @@ class Driver(object):
                         json.dump(gev, fh, sort_keys=True)
                 except OSError:
                     pass
-                self.bk.bk_status(tag, os.path.join(self.run_dir, "status.json"))
+                self.bk.bk_status(os.path.join(self.run_dir, "status.json"))
                 self.lastcls, self.lastd, self.lastdeath = "gated", "none", "/pl/phasec"
                 self.logline("READY %s gate=GATES -> HOLDING tab, holding"
-                             % tag, "READY", 0)
+                             % run_id, "READY", 0)
                 # A3: the hold is now the story -- the per-tick write in
                 # _hold_watch keeps this snapshot's heartbeat fresh
-                self.phase.write(tag=tag, stage="hold", state="holding",
+                self.phase.write(run=run_id, stage="hold", state="holding",
                                  verdict="gated", next=_phase.NEXT["gated"],
                                  ladder=list(getattr(self.phase_clock,
                                                      "marks", {}).keys()))
                 if self.sup is not None:
-                    self.sup.terminal(_sup.T_HOLDING, tag,
+                    self.sup.terminal(_sup.T_HOLDING, run_id,
                                       "hold=indefinite (death/operator only)")
                 hold_t0 = time.time()
-                await self._hold_watch(crash_now, cref, tag)
+                await self._hold_watch(crash_now, cref, run_id)
                 hold_s = self._hold_seconds(hold_t0)
                 # A3: the hold ended (renderer death or operator stop)
-                self.phase.write(tag=tag, stage="decided", state="decided",
+                self.phase.write(run=run_id, stage="decided", state="decided",
                                  verdict="gated", hold_s=hold_s,
                                  rc=10)
                 boot_after = await self.bk.bk_boot_id() if self.sup else None
@@ -760,8 +706,8 @@ class Driver(object):
                 if cfg.keep_rolling:
                     # measurement mode: the gate is the RESULT, not the end
                     self.logline("GATE-RELEASED %s keep-rolling %s"
-                                 % (tag, self.now()), "READY", 0)
-                return tag, 10
+                                 % (run_id, self.now()), "READY", 0)
+                return run_id, 10
 
             # ---- not gated: the roll ended by itself -------------------
             wc_post = await self.bk.bk_wc_dump()
@@ -769,8 +715,8 @@ class Driver(object):
                       encoding="utf-8") as fh:
                 fh.write(wc_post)
             wcpost = _pids_opt(wc_post)
-            await self._crash_delta(crash_now, cref, tag)
-            self.bk.bk_status(tag, os.path.join(self.run_dir, "status.json"))
+            await self._crash_delta(crash_now, cref, run_id)
+            self.bk.bk_status(os.path.join(self.run_dir, "status.json"))
 
             clsjson, _crc = self.classify(self.run_dir)
             with open(os.path.join(self.run_dir, "class.json"), "w",
@@ -788,15 +734,15 @@ class Driver(object):
                            % (j.get("cv_on"), j.get("cv_el"), j.get("cv_ct"),
                               j.get("err_fonts"), j.get("nofake")))
             self.logline("ROLL %s rc=%s cls=%s D=%s death=%s %s %s "
-                         "wc-post=[%s]" % (tag, rc, self.lastcls, self.lastd,
+                         "wc-post=[%s]" % (run_id, rc, self.lastcls, self.lastd,
                                            self.lastdeath, self.lastcv,
                                            self.now(), wcpost),
                          "ROLL", 0)
-            self.mile("ROLL %s" % tag)
+            self.mile("ROLL %s" % run_id)
             # A3: one snapshot per verdict -- the NEXT hint is the one-line
             # answer to "what do I do now" (RESEARCH.md §1.7.2 blame table)
             self.phase.write(
-                tag=tag, stage="decided", state="decided",
+                run=run_id, stage="decided", state="decided",
                 verdict=self.lastcls, d=self.lastd, death=self.lastdeath,
                 wedge_phase=self.wedge_phase, rc=rc,
                 ladder=list(getattr(self.phase_clock, "marks", {}).keys()),
@@ -807,12 +753,12 @@ class Driver(object):
                     and self._runlog_has("RemoteAutomationNotEnabledError")):
                 self.blocked = 1
                 self.logline(
-                    "BLOCKED remote-automation tag=%s -- NO WebDriver session: "
+                    "BLOCKED remote-automation run=%s -- NO WebDriver session: "
                     "Remote Automation is OFF on this device, so the page is "
                     "never loaded and nothing can beacon.  Fix: on the device, "
                     "Settings > Apps > Safari > Advanced > Remote Automation -> "
                     "ON (iOS < 18: Settings > Safari > Advanced).  Not the cable "
-                    "and not the network. %s" % (tag, self.now()),
+                    "and not the network. %s" % (run_id, self.now()),
                     "BLOCKED", 0)
             self.last_info = {
                 "dir": self.run_dir, "gated": False, "hold_s": None,
@@ -830,47 +776,37 @@ class Driver(object):
                                and not self.phase_clock.marks.get("rows")),
             }
             if rc == 2 and attempt < 2 and self.sup is None:
-                # Old (unsupervised) behaviour: one fresh-tag retry on rc=2.
-                # With the supervisor this policy lives in pwn_supervisor.py.
-                spent = tag
-                tag = alloc.fresh_retry(spent)
-                self.logline("RETRY %s after rc=2 %s retry-tag=%s"
-                             % (spent, self.now(), tag), "RETRY", 0)
-                self.mile("RETRY %s retry-tag=%s" % (spent, tag))
+                # Old (unsupervised) behaviour: one fresh run retry on rc=2.
+                self.logline("RETRY %s after rc=2 %s" % (run_id, self.now()),
+                             "RETRY", 0)
+                self.mile("RETRY %s" % run_id)
                 await asyncio.sleep(30)
                 continue
-            return tag, rc
+            return run_id, rc
 
     def _extra_query(self):
         """cfg.extra (W18_EXTRA) with any page-level retry key removed."""
         return _stream.strip_retry_param(self.cfg.extra or "")
 
-    def _short_url(self, tag):
-        """The /r/<tag> alias: levers stay on the server, HID types ~45 chars.
-
-        The caller's own query (W18_EXTRA) is appended verbatim, exactly where
-        the full URL puts it, so lever precedence is identical
-        (server.chain_url).
-        """
+    def _short_url(self):
+        """The /r alias: levers stay on the server, HID types ~45 chars."""
         extra = self._extra_query()
-        return "%s/r/%s%s" % (self.bk.bk_base(), tag,
-                             ("?" + extra) if extra else "")
+        return "%s/r%s" % (self.bk.bk_base(),
+                           ("?" + extra) if extra else "")
 
-    async def _roll(self, tag, url):
+    async def _roll(self, run_id, url):
         """Start the roll, watch for the gate, return (rc, gated)."""
-        task = asyncio.ensure_future(self.bk.bk_run_roll(tag, url, self.run_dir))
+        task = asyncio.ensure_future(self.bk.bk_run_roll(url, self.run_dir))
         watch = asyncio.ensure_future(self._wc_watch(task))
         wd = None
         self.phase_clock = None
-        # A3: the roll itself starts now (NAV in PhaseClock's terms; the
-        # 5 s watcher below refines landing/install/rows/restored)
-        self.phase.write(tag=tag, stage="nav", state="running")
+        self.phase.write(run=run_id, stage="nav", state="running")
         if self.sup is not None:
             self.phase_clock = _sup.PhaseClock(
                 self.run_dir, os.path.join(self.cfg.data, "beacons.log"),
-                tag, self.sup.sc.deadlines)
+                self.sup.sc.deadlines)
             wd = asyncio.ensure_future(
-                self._phase_watch(task, self.phase_clock, tag))
+                self._phase_watch(task, self.phase_clock, run_id))
         gated = False
         handed = False
         try:
@@ -885,16 +821,12 @@ class Driver(object):
                     if ((self.wedge_phase is None and self.fail_phase is None)
                             or being_cancelled):
                         raise
-                    rc = 124          # the watchdog/fast-fail ended the attempt
+                    rc = 124
                 watch.cancel()
                 await asyncio.gather(watch, return_exceptions=True)
                 return rc, False
             watch.cancel()
             await asyncio.gather(watch, return_exceptions=True)
-            # Do NOT cancel the roll at the gate any more: arroll is inside
-            # its hold loop, and that hold is the only window in which the
-            # post-READY death can be observed at all.  Hand the task to the
-            # caller, which watches the hold and records the crash receipt.
             self.roll_task = task
             handed = True
             return 10, True
@@ -911,51 +843,41 @@ class Driver(object):
                 watch.cancel()
                 await asyncio.gather(watch, return_exceptions=True)
 
-    async def _phase_watch(self, task, clock, tag):
-        """Per-phase watchdog: a deadline expiry is a WEDGE, not a crash.
-
-        It cancels the roll task (arroll's own finally releases the WebDriver
-        session) and leaves `wedge_phase` for run_one's bookkeeping.
-        """
+    async def _phase_watch(self, task, clock, run_id):
+        """Per-phase watchdog: a deadline expiry is a WEDGE, not a crash."""
         while not task.done():
             await asyncio.sleep(5)
             if task.done():
                 return
             phase, verdict, info = clock.poll()
-            self._phase_note(tag, phase, verdict, info, clock)
+            self._phase_note(run_id, phase, verdict, info, clock)
             if verdict == "failed":
                 self.fail_phase = phase
-                self.logline("SUP FAIL-FAST phase=%s tag=%s %s"
-                             % (phase, tag, json.dumps(info, sort_keys=True)),
+                self.logline("SUP FAIL-FAST phase=%s run=%s %s"
+                             % (phase, run_id, json.dumps(info, sort_keys=True)),
                              "WATCHDOG", 0)
-                self.mile("SUP-FAIL-FAST %s %s" % (phase, tag))
+                self.mile("SUP-FAIL-FAST %s %s" % (phase, run_id))
                 task.cancel()
                 return
             if verdict == "wedge":
                 self.wedge_phase = phase
-                self.logline("SUP WATCHDOG phase=%s tag=%s %s"
-                             % (phase, tag, json.dumps(info, sort_keys=True)),
+                self.logline("SUP WATCHDOG phase=%s run=%s %s"
+                             % (phase, run_id, json.dumps(info, sort_keys=True)),
                              "WATCHDOG", 0)
-                self.mile("SUP-WATCHDOG %s %s" % (phase, tag))
+                self.mile("SUP-WATCHDOG %s %s" % (phase, run_id))
                 task.cancel()
                 return
             if phase == "HOLD":
                 return
 
-    def _phase_note(self, tag, phase, verdict, info, clock):
-        """A3: one phase.json snapshot per watchdog poll (5 s; pwn_phase.py).
-
-        Read-only bookkeeping of what the poll already returned: the clock's
-        phase + deadlines (silence), the milestone ladder, and the newest
-        beacon name of this poll as `last_beacon`.  The writer swallows its
-        own errors, so this can never disturb the watchdog.
-        """
+    def _phase_note(self, run_id, phase, verdict, info, clock):
+        """A3: one phase.json snapshot per watchdog poll (5 s; pwn_phase.py)."""
         names = [k for k, v in info.items()
                  if isinstance(v, int) and v > 0
                  and k not in ("phase", "elapsed")]
         try:
             self.phase.write(
-                tag=tag, stage=phase.lower(),
+                run=run_id, stage=phase.lower(),
                 state=("stalled" if verdict == "wedge" else "running"),
                 phase_s=round(time.time() - clock.phase_t0, 1),
                 silence_s=round(time.time() - clock.last_progress, 1),
@@ -983,7 +905,7 @@ class Driver(object):
             await asyncio.sleep(5)
         return self._runlog_has("GATES -> HOLDING", path)
 
-    async def _crash_delta(self, crash_now, cref, tag):
+    async def _crash_delta(self, crash_now, cref, run_id):
         """The receipt test, callable DURING a hold and at every roll end.
 
         Name-based through pwn_supervisor.pull_crash(): with the store's
@@ -1006,33 +928,33 @@ class Driver(object):
             base = _sup.crash_names(self.cfg.crash_base)
         try:
             ok, pulled, led = await _sup.pull_crash(
-                self.bk, self.cfg, self.run_dir, tag=tag, now_path=crash_now,
+                self.bk, self.cfg, self.run_dir, now_path=crash_now,
                 baseline=base)
         except Exception as exc:
-            self.logline("CRASH-PULL-FAIL tag=%s %r %s"
-                         % (tag, exc, self.now()), "SERVER", 0)
+            self.logline("CRASH-PULL-FAIL run=%s %r %s"
+                         % (run_id, exc, self.now()), "SERVER", 0)
             return False, cref, {}
         self._last_crash_summary = _sup.crash_summary(
             led.seen if led is not None else [])
         if led is not None and led.lost:
-            self.logline("CRASH-LOST tag=%s names=%s (evicted by the 25-cap "
+            self.logline("CRASH-LOST run=%s names=%s (evicted by the 25-cap "
                          "before the pull) %s"
-                         % (tag, ",".join(led.lost), self.now()), "SERVER", 0)
-            self.mile("CRASH-LOST %s" % tag)
+                         % (run_id, ",".join(led.lost), self.now()), "SERVER", 0)
+            self.mile("CRASH-LOST %s" % run_id)
         if pulled:
             classes = _sup.classify_receipts(pulled)
-            self.logline("CRASH-POST tag=%s dir=%s new=%s classes=%s "
+            self.logline("CRASH-POST run=%s dir=%s new=%s classes=%s "
                           "(pulled immediately)"
-                          % (tag, self.run_dir, ",".join(pulled),
+                          % (run_id, self.run_dir, ",".join(pulled),
                              _sup.crash_class_line(classes) or "?"),
                           "SERVER", 1)
             return True, cref, classes
         if not ok:
-            self.logline("CRASH-PULL-PENDING tag=%s store kept for the next "
-                         "sample %s" % (tag, self.now()), "SERVER", 0)
+            self.logline("CRASH-PULL-PENDING run=%s store kept for the next "
+                         "sample %s" % (run_id, self.now()), "SERVER", 0)
         return False, cref, {}
 
-    async def _cap_watch(self, tag, max_s=120.0):
+    async def _cap_watch(self, run_id, max_s=120.0):
         """drv/cap early capture on READY: the live-proof beacon, as booked.
 
         arroll books drv/cap in the first hold tick (el >= 30 s).  The shell
@@ -1044,8 +966,8 @@ class Driver(object):
             off = os.path.getsize(path)
         except OSError:
             off = 0
-        pat = re.compile(r"/beacon/%s(?:%%2F|/)drv(?:%%2F|/)cap(?:[? ])"
-                         % re.escape(tag))
+        pat = re.compile(
+            r"/beacon/(?:[^?\s]*?(?:/|%2F))?drv(?:%2F|/)cap(?:[? ])")
         t0 = time.time()
         while time.time() - t0 < max_s:
             await asyncio.sleep(5)
@@ -1069,15 +991,15 @@ class Driver(object):
                         fh.write(payload + "\n")
                 except OSError:
                     return False
-                self.logline("CAP-BEACON tag=%s saved=%s %s"
-                             % (tag, out, self.now()), "READY", 0)
-                self.mile("CAP-BEACON %s" % tag)
+                self.logline("CAP-BEACON run=%s saved=%s %s"
+                             % (run_id, out, self.now()), "READY", 0)
+                self.mile("CAP-BEACON %s" % run_id)
                 return True
-        self.logline("CAP-BEACON tag=%s none within %.0fs %s"
-                     % (tag, max_s, self.now()), "READY", 1)
+        self.logline("CAP-BEACON run=%s none within %.0fs %s"
+                     % (run_id, max_s, self.now()), "READY", 1)
         return False
 
-    async def _hold_watch(self, crash_now, cref, tag):
+    async def _hold_watch(self, crash_now, cref, run_id):
         """Hold-probe: watch arroll's HOLD and record a death inside it.
 
         Automation ON: arroll beacons `drv/holdprobe {alive,t,err}` every
@@ -1101,13 +1023,13 @@ class Driver(object):
         n = 0
         alive_false = 0
         zero_samples = 0
-        cap_task = (asyncio.ensure_future(self._cap_watch(tag))
+        cap_task = (asyncio.ensure_future(self._cap_watch(run_id))
                     if self.automation else None)
         # RESEARCH.md §3.3.4: page-level liveness/reload verdict (read-only,
         # additive).  W18_PAGESTATE_END opts the page verdict into the death
         # policy; without it the HOLD line / phase.json only GAIN fields and
         # the hold semantics are exactly the 2026-12-19 ones.
-        pt = _page.PageTracker(self.cfg.data, tag)
+        pt = _page.PageTracker(self.cfg.data)
         page_end = _sup.truthy(os.environ.get("W18_PAGESTATE_END", ""))
         try:
             page_stale_need = int(os.environ.get("W18_PAGESTATE_STALE_NEED")
@@ -1125,7 +1047,7 @@ class Driver(object):
                 await asyncio.sleep(HOLD_SAMPLE_S)
                 n += 1
                 new, cref, classes = await self._crash_delta(crash_now,
-                                                             cref, tag)
+                                                             cref, run_id)
                 wc = await self.bk.bk_wc_dump()
                 npids = wc.count('"pid"')
                 try:
@@ -1136,8 +1058,8 @@ class Driver(object):
                     ps = _page.unknown_sample()
                     if not page_errors:
                         self.logline(
-                            "HOLD-PAGESTATE-ERROR tag=%s %r %s"
-                            % (tag, exc, self.now()), "READY", 0)
+                            "HOLD-PAGESTATE-ERROR run=%s %r %s"
+                            % (run_id, exc, self.now()), "READY", 0)
                     page_errors += 1
                 self._last_page_state = ps
                 viol = list(ps.get("clean_start_violations") or [])
@@ -1147,8 +1069,8 @@ class Driver(object):
                     if ps.get("state") == "alive":
                         ps["state"] = "reloaded"
                     self.logline(
-                        "HOLD-PAGESTATE-VIOLATION tag=%s n=%d kinds=%s %s"
-                        % (tag, len(viol),
+                        "HOLD-PAGESTATE-VIOLATION run=%s n=%d kinds=%s %s"
+                        % (run_id, len(viol),
                            ",".join(sorted(set(str(v.get("kind") or "?")
                                                for v in viol))),
                            self.now()), "READY", 0)
@@ -1158,8 +1080,8 @@ class Driver(object):
                     page_stale_samples = 0
                 if self._last_crash_summary != self._prev_crash_summary:
                     self._prev_crash_summary = self._last_crash_summary
-                    self.logline("CRASH-SUMMARY tag=%s crashes_today=%s %s"
-                                 % (tag,
+                    self.logline("CRASH-SUMMARY run=%s crashes_today=%s %s"
+                                 % (run_id,
                                     _sup.crash_class_line(
                                         self._last_crash_summary or {})
                                     or "none", self.now()), "SERVER", 1)
@@ -1176,9 +1098,9 @@ class Driver(object):
                 if new:
                     crash_s = ("new:" + _sup.crash_class_line(classes)
                                if classes else "new")
-                self.logline("HOLD tag=%s +%ds roll=%s wc_pids=%d crash=%s "
+                self.logline("HOLD run=%s +%ds roll=%s wc_pids=%d crash=%s "
                              "alive=%s streak=%d%s %s %s"
-                             % (tag, n * HOLD_SAMPLE_S,
+                             % (run_id, n * HOLD_SAMPLE_S,
                                 "done" if task.done() else "holding",
                                 npids, crash_s,
                                 lp, alive_false,
@@ -1189,7 +1111,7 @@ class Driver(object):
                 # A3: keep the phase.json heartbeat fresh during a long hold
                 # (the 5 s watcher retires at HOLD; without this the file
                 # would claim "holding" forever with a stale heartbeat)
-                self.phase.write(tag=tag, stage="hold", state="holding",
+                self.phase.write(run=run_id, stage="hold", state="holding",
                                  hold_s=n * HOLD_SAMPLE_S,
                                  page_state=ps["state"],
                                  page_reloads=ps["reloads"],
@@ -1198,10 +1120,10 @@ class Driver(object):
                                  page_violations=len(
                                      ps.get("clean_start_violations") or []))
                 if self.automation and new and lp is not False:
-                    self.logline("HOLD-CORPSE tag=%s crash receipt new but "
+                    self.logline("HOLD-CORPSE run=%s crash receipt new but "
                                  "HOLD-PROBE alive=%s -- NOT stopping (the "
                                  "hold probe is authoritative) %s"
-                                 % (tag, lp, self.now()), "READY", 0)
+                                 % (run_id, lp, self.now()), "READY", 0)
                 if self.sup is not None:
                     if self.automation:
                         end = _sup.hold_should_end(alive_false, new, npids)
@@ -1213,15 +1135,15 @@ class Driver(object):
                             page_stale_need=page_stale_need,
                             crash_classes=classes, end_classes=end_classes)
                     if end:
-                        self.logline("SUP EARLY-DEATH tag=%s mode=%s "
+                        self.logline("SUP EARLY-DEATH run=%s mode=%s "
                                      "alive_false=%d crash=%s wc_pids=%d "
                                      "zero_samples=%d page=%s %s"
-                                     % (tag, "probe" if self.automation
+                                     % (run_id, "probe" if self.automation
                                         else "no-probe", alive_false, new,
                                         npids, zero_samples, ps["state"],
                                         self.now()),
                                      "SUPERVISOR", 0)
-                        self.mile("SUP-EARLY-DEATH %s" % tag)
+                        self.mile("SUP-EARLY-DEATH %s" % run_id)
                         task.cancel()
                         await asyncio.gather(task, return_exceptions=True)
                         break
@@ -1237,9 +1159,9 @@ class Driver(object):
                 cap_task.cancel()
                 await asyncio.gather(cap_task, return_exceptions=True)
         # the hold is over and the roll returned: final receipt
-        await self._crash_delta(crash_now, cref, tag)
-        self.logline("HOLD-END tag=%s ticks=%d crashes_today=%s %s %s"
-                     % (tag, n,
+        await self._crash_delta(crash_now, cref, run_id)
+        self.logline("HOLD-END run=%s ticks=%d crashes_today=%s %s %s"
+                     % (run_id, n,
                         _sup.crash_class_line(
                             self._last_crash_summary or {}) or "none",
                         _page.describe(self._last_page_state)
@@ -1273,18 +1195,12 @@ class Driver(object):
             pass
         return round(time.time() - hold_t0, 1)
 
-    async def _single_attempt(self, tag, url_for, alloc):
+    async def _single_attempt(self, url_for):
         """The no-supervisor path as the same async iterator shape."""
-        tag, rc = await self.run_one(tag, url_for, alloc)
-        yield tag, rc, None
+        run_id, rc = await self.run_one(url_for)
+        yield run_id, rc, None
 
     # ------------------------------------------------------------ helpers
-    def tags(self):
-        """This sweep's PLANNED tags: prefix + a..l, capped at 12 letters
-        (a sweep past 12 rolls mints r<N> tags via TagAlloc, never letters)."""
-        n = min(max(self.cfg.rolls, 1), len(LETTERS))
-        return [self.cfg.prefix + LETTERS[i - 1] for i in range(1, n + 1)]
-
     def _runlog_has(self, needle, path=None):
         try:
             with open(path or os.path.join(self.run_dir, "run.log"),
@@ -1301,18 +1217,6 @@ class Driver(object):
         except OSError:
             return False
 
-    def _tag_in_beacons(self, tag):
-        pat = re.compile(r"/beacon/%s(%%2F|/)" % re.escape(tag))
-        try:
-            with open(os.path.join(self.cfg.data, "beacons.log"), "r",
-                      encoding="utf-8", errors="replace") as fh:
-                for line in fh:
-                    if pat.search(line):
-                        return True
-        except OSError:
-            pass
-        return False
-
     def _stash_times(self, start_z, end_z):
         """class.json `_start`/`_end`: same json.dump shape as the legacy sweep."""
         path = os.path.join(self.run_dir, "class.json")
@@ -1326,15 +1230,15 @@ class Driver(object):
         with open(path, "w", encoding="utf-8") as fh:
             json.dump(j, fh)
 
-    def ledger_row(self, tag):
-        """18 columns, tab separated, one row per roll (byte-identical)."""
+    def ledger_row(self, run_id):
+        """Tab-separated row per roll (no per-run tag column)."""
         path = os.path.join(self.run_dir, "class.json")
         try:
             with open(path, "r", encoding="utf-8") as fh:
                 j = json.load(fh)
         except (OSError, ValueError):
             return
-        row = [self.run_dir, tag, j.get("_start") or "", j.get("_end") or "",
+        row = [self.run_dir, j.get("_start") or "", j.get("_end") or "",
                str(j.get("safari_pre")), str(j.get("safari_new")),
                ",".join(j.get("wc_pre") or []), ",".join(j.get("wc_pre") or []),
                ",".join(j.get("wc_pids") or []), str(j.get("wc_n")),

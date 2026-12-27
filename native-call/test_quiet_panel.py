@@ -204,8 +204,8 @@ def main() -> int:
     check("var QSEEN = [];" in js, "the hook keeps a parse-time QSEEN stash")
     check("QSEEN.length < 4" in js,
           "the stash is bounded at 4 entries")
-    check("/\\/q[1-9]$/.test(tag)" in js.replace("\\\\", "\\"),
-          "the hook matches tags ending /q1../q9 (nothing else)")
+    check("q[1-9]$" in js and "String(tag).replace" in js,
+          "the hook matches tagless/legacy q1../q9 stages (nothing else)")
     cap = js.find("QSEEN.length < 4")
     gate = js.find("var kind = hit(tag);", cap)
     check(0 < cap < gate,

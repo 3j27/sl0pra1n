@@ -52,12 +52,12 @@ def load_cmds(spec):
         return [ln.strip() for ln in fh if ln.strip()]
 
 
-def marker(tag, what, payload="", origin=""):
+def marker(what, payload="", origin=""):
     print("%s DRV %s %s" % (V.nowiso(), what, str(payload)[:200]), flush=True)
     if os.environ.get("W18_VPHONE_DRV_BEACONS") != "1" or not origin:
         return
-    url = "%s/beacon/%s/drv/%s?%s" % (
-        origin, urllib.parse.quote(tag), urllib.parse.quote(what),
+    url = "%s/beacon/drv/%s?%s" % (
+        origin, urllib.parse.quote(what),
         urllib.parse.quote(str(payload)[:400]))
     try:
         urllib.request.urlopen(url, timeout=5).read()
@@ -67,9 +67,10 @@ def marker(tag, what, payload="", origin=""):
 
 def main(argv=None):
     ap = argparse.ArgumentParser(prog="vphone-driver.py")
-    ap.add_argument("tag")
     ap.add_argument("url")
     ap.add_argument("rundir")
+    ap.add_argument("--label", default="",
+                    help="optional label for the per-VM lock owner line")
     ap.add_argument("--hold", type=float, default=5400)
     ap.add_argument("--quiet", type=float, default=180)
     ap.add_argument("--cap", type=float, default=560)
@@ -89,7 +90,7 @@ def main(argv=None):
 
     if not args.no_lock:
         try:
-            V.lock_acquire(V.cfg_vm(), args.tag, steal=args.steal_lock)
+            V.lock_acquire(V.cfg_vm(), args.label, steal=args.steal_lock)
         except V.VmLocked as exc:
             sys.stderr.write(
                 "vphone-driver: %s -- %s\n"
@@ -99,7 +100,7 @@ def main(argv=None):
                 "if that driver is gone.\n" % (exc.vm, exc.holder or "held"))
             return 9
 
-    tag, url, rundir = args.tag, args.url, args.rundir
+    url, rundir = args.url, args.rundir
     os.makedirs(rundir, exist_ok=True)
     origin = ""
     try:
@@ -109,7 +110,7 @@ def main(argv=None):
         pass
 
     t0 = time.time()
-    rec = {"tag": tag, "url": url, "start": V.nowiso(), "hold_s": args.hold,
+    rec = {"url": url, "start": V.nowiso(), "hold_s": args.hold,
            "quiet_s": args.quiet, "cap_s": args.cap, "backend": "vphone",
            "serve": V.cfg_serve(), "vm": V.cfg_vm(),
            "beacon": V.cfg_beacon()}
@@ -138,9 +139,9 @@ def main(argv=None):
             tail.stop()
             print("AROUT %s" % json.dumps(rec), flush=True)
             return 2
-        ok, why = V.Hub().seal(tag, cmds)
+        ok, why = V.Hub().seal(cmds)
         print("%s SEAL n=%d ok=%s %s" % (V.nowiso(), len(cmds), ok, why), flush=True)
-        marker(tag, "seal", why, origin)
+        marker("seal", why, origin)
         if not ok:
             rec["fatal"] = "seal: " + why
             tail.stop()
@@ -165,14 +166,14 @@ def main(argv=None):
         rec["nav_s"] = round(time.time() - nav_t0, 2)
         if nav_ok:
             print("%s nav ok %.2fs %s" % (V.nowiso(), rec["nav_s"], url), flush=True)
-            marker(tag, "nav", url, origin)
+            marker("nav", url, origin)
         else:
             rec["nav_err"] = "apps.open_url returned no result"
             print("%s nav error %.2fs apps.open_url failed"
                   % (V.nowiso(), time.time() - nav_t0), flush=True)
-            marker(tag, "naverr", "apps.open_url", origin)
+            marker("naverr", "apps.open_url", origin)
     if nav_ok:
-        marker(tag, "tab", "vphone-safari", origin)
+        marker("tab", "vphone-safari", origin)
     t_nav = time.time()
     last_own = t_nav
 
@@ -190,44 +191,42 @@ def main(argv=None):
             if not pb:
                 continue
             ts, dec, q = pb
-            if not V.own(dec, tag):
-                continue
             slim = json.dumps(q)[:240] if not isinstance(q, str) else q[:240]
             print("%s BEACON %s %s" % (ts or V.nowiso(), dec, slim), flush=True)
             fields["n_beacons"] += 1
             fields["last_beacon"] = ts or V.nowiso()
             last_own = time.time()
-            if dec.endswith("/pooldone") and isinstance(q, dict):
+            if (dec == "pooldone" or dec.endswith("/pooldone")) and isinstance(q, dict):
                 fields["pooldone"] = {"total": q.get("total"), "ms": q.get("ms")}
-            elif dec.endswith("/leak"):
+            elif dec == "leak" or dec.endswith("/leak"):
                 fields["leak"] = V.qget(q, "R")
                 # The no-class leak-tail abort is NOT applied here: the rule
                 # is vPhone-measured but REFUTED on the Air snapshot, and
                 # arroll.py ships it off (NOCLASS_ABORT=False).  A vphone roll
                 # is classified like an Air roll until the tails are
                 # validated per device (fast-abort.md).
-            elif dec.endswith("/stage/uc1"):
+            elif dec == "stage/uc1" or dec.endswith("/stage/uc1"):
                 fields["uc1"] = V.dump_clientx(q)
-            elif dec.endswith("/stage/pe"):
+            elif dec == "stage/pe" or dec.endswith("/stage/pe"):
                 fields["pe"] = V.dump_clientx(q)
                 if V.carried_claim(fields["uc1"], fields["pe"]) and not fields["abort"]:
                     print("%s ABORT carried (clientX=%s): the pe stage did not "
                           "claim R fresh" % (V.nowiso(), fields["pe"]), flush=True)
-                    marker(tag, "abortcarried", "clientX=%s" % fields["pe"], origin)
+                    marker("abortcarried", "clientX=%s" % fields["pe"], origin)
                     fields["abort"] = {"reason": "carried", "clientX": fields["pe"]}
                     fields["abort_at"] = time.time()
-            elif dec.endswith("/D"):
+            elif dec == "D" or dec.endswith("/D"):
                 fields["D"] = V.qget(q, "pageY")
                 fields["d_at"] = time.time()
-            elif dec.endswith("/write"):
+            elif dec == "write" or dec.endswith("/write"):
                 fields["write"] = q
-            elif dec.endswith("/wdone"):
+            elif dec == "wdone" or dec.endswith("/wdone"):
                 fields["wdone"] = True
-            elif dec.endswith("/budget"):
+            elif dec == "budget" or dec.endswith("/budget"):
                 fields["budget"] = True
-            elif dec.endswith("/ws/result"):
+            elif dec == "ws/result" or dec.endswith("/ws/result"):
                 fields["ws_result"] = q
-            elif "/pl/" in dec:
+            elif dec.startswith("pl/") or "/pl/" in dec:
                 name = dec.rsplit("/", 1)[-1]
                 fields["pl"][name] = q
                 if name == "install" and V.truthy(V.qget(q, "ret")):
@@ -273,7 +272,7 @@ def main(argv=None):
     if gates_ok:
         print("%s GATES -> HOLDING vphone-safari (no nav) until +%.0fs"
               % (V.nowiso(), args.hold), flush=True)
-        marker(tag, "hold", "gates", origin)
+        marker("hold", "gates", origin)
         # the hold is a hold, not more observation: release the ssh tail so a
         # multi-hour hold does not keep a remote follower alive for nothing.
         tail.stop()
@@ -283,25 +282,25 @@ def main(argv=None):
                 print("%s HOLD t=+%d document alive"
                       % (V.nowiso(), round(time.time() - t0)), flush=True)
         rec["held_s"] = round(time.time() - t0, 1)
-        marker(tag, "holdend", "held=%.0f" % (time.time() - t0), origin)
+        marker("holdend", "held=%.0f" % (time.time() - t0), origin)
     elif not args.no_open:
         r = vm.open_url("about:blank")
         if r is not None:
             rec["blank_nav"] = "ok"
             print("%s blank nav ok (Safari app)" % V.nowiso(), flush=True)
-            marker(tag, "blanknav", "ok", origin)
+            marker("blanknav", "ok", origin)
         else:
             rec["blank_nav"] = "failed: apps.open_url about:blank"
             print("%s blank nav failed: apps.open_url about:blank"
                   % V.nowiso(), flush=True)
-            marker(tag, "blanknav", "failed", origin)
+            marker("blanknav", "failed", origin)
 
     if args.cmds:
         inner = fields.get("ws_result")
         if not isinstance(inner, dict):
             txt = V.read_since(V.cfg_wslog(), ws_off)
             for ln in txt.splitlines():
-                if V.results_line_tag(ln, tag):
+                if V.results_line(ln):
                     _outer, _inner = V.parse_results_line(ln)
                     inner = _inner or inner
         rows = V.rows_from_inner(inner)
@@ -311,7 +310,7 @@ def main(argv=None):
             rec["win_ms"] = inner.get("win_ms")
             rec["results_n"] = inner.get("n")
 
-    status = {"tag": tag, "source": "vphone", "vm": V.cfg_vm(),
+    status = {"source": "vphone", "vm": V.cfg_vm(),
               "serve": V.cfg_serve(), "url": url, "at": V.nowiso(),
               "beacons": fields["n_beacons"], "last": fields["last_beacon"],
               "D": fields["D"], "gates": gates_ok,

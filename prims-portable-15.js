@@ -40,7 +40,7 @@
  *      write64At  the chain's 8-byte writer (the pool-based plant8), used
  *                 only for the two window plants above
  *      rd         the chain's independent 24-byte fake-node reader
- *      log, beacon, runid, ua, href, carrier
+ *      log, beacon, ua, href, carrier
  *
  *    The install itself costs no pool entry: it finds the two carriers and
  *    the writer cell with window reads and keeps a second ArrayWithDouble
@@ -67,7 +67,7 @@
  *
  * Every stage, gate and primitive call is mirrored to console.log; errors go
  * to console.error, and when the env carries `beacon` they also go to
- * `<runid>/plog` so a run leaves a record even when the console is not read.
+ * `plog` so a run leaves a record even when the console is not read.
  *
  * No page path, port, host or Air address appears in this file.
  */
@@ -81,7 +81,6 @@
     ready: false,
     status: "parsed",
     stage: "parse",
-    tag: "prims",
     err: null,
     quiet: false,          /* nc33: env.quiet, set at install entry */
     mark: null             /* nc33: env.mark(name), the wire marker */
@@ -91,7 +90,7 @@
      window where the page has already stopped allocating on purpose and the
      heavy reporting of this file (a JSON.stringify per stage with a HEX
      replacer over address objects, a console.log, a __log push and a
-     <tag>/plog JSON body per call) is exactly the kind of synchronous
+     plog JSON body per call) is exactly the kind of synchronous
      allocation/GC-trigger that can fault over the carrier state.
        S.quiet  reporting path: no line build, no console, no __log push, no
                 JSON, no beacon; stage() only records S.stage and calls S.mark.
@@ -165,7 +164,7 @@
     } catch (e) {}
     try {
       if (typeof S.beacon === "function")
-        S.beacon(S.tag + "/plog", JSON.stringify({ i: (window.__log || []).length, m: line }));
+        S.beacon("plog", JSON.stringify({ i: (window.__log || []).length, m: line }));
     } catch (e) {}
   }
   function log(m) { if (S.quiet) return; clog("log", m); }
@@ -276,7 +275,6 @@
     var WOFF = null;            /* P2's index of V's m_butterfly field */
 
     S.beacon = (typeof env.beacon === "function") ? env.beacon : null;
-    S.tag = env.runid || S.tag;
     /* nc33: quiet + marker are the page's choice (?iso=1 -> quiet:ISOND,
        mark:cPl).  Absent both, this is a no-op pair of assignments and every
        report below is the original one. */
@@ -311,7 +309,7 @@
       cellEl: HEX(cellEl), Hbuf: HEX(env.Hbuf), H2buf: HEX(env.H2buf),
       Hcell: HEX(env.Hcell), H2cell: HEX(env.H2cell),
       Barr: HEX(env.Barr), rd: typeof rd, write64At: typeof write64At,
-      runid: env.runid, carrier: env.carrier
+      carrier: env.carrier
     });
 
     /* ---- 1. gates ----
@@ -337,7 +335,6 @@
       version: VERSION,
       stage: "install",
       status: "installing",
-      tag: S.tag,
       base: HEX(XA),
       end: HEX(END),
       bnd: HEX(B),
@@ -728,7 +725,7 @@
         ca: HEX(CA ? CA.cell : null), cabf: HEX(CA ? CA.bf : null),
         cb: HEX(CB ? CB.cell : null), cbbf: HEX(CB ? CB.bf : null),
         xa: HEX(XA), bprop: HEX(Bprop), cellEl: HEX(cellEl), tried: pairTried }; } catch (e) {}
-      try { env.beacon(S.tag + "/wcell", JSON.stringify({ Wcell: HEX(null),
+      try { env.beacon("wcell", JSON.stringify({ Wcell: HEX(null),
         ca: HEX(CA ? CA.cell : null), cabf: HEX(CA ? CA.bf : null),
         cb: HEX(CB ? CB.cell : null), cbbf: HEX(CB ? CB.bf : null),
         xa: HEX(XA), bprop: HEX(Bprop), cellEl: HEX(cellEl), tried: pairTried })); } catch (e) {}
@@ -1053,7 +1050,7 @@
         out.ph = HEX(rr(pb - 8n));
         out.steps.push("out-read");
         if (g0 === null) { out.ok = false; out.err = "out-read"; return out; }
-        var r = await rd(S.tag + '/pl/rdout', pb);
+        var r = await rd('pl/rdout', pb);
         out.rd = r ? r.map(HEX) : null;
         /* nc104: the pool can be exhausted by the time phaseC runs (nc95a
            saw nopools in the repair reads; nc103a rd=null -> agree=false).
@@ -1162,7 +1159,6 @@
       version: VERSION,
       stage: "installed",
       status: "installed",
-      tag: S.tag,
       base: HEX(XA),
       end: HEX(END),
       bnd: HEX(B),

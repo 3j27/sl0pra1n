@@ -14,13 +14,11 @@ expensive pool/plants):
   * D != 0x0   -> GOOD      (lock the boot: the draw is the asset)
   * no beacon  -> UNKNOWN   (timeout / crash / wrong boot)
 
-Every probe takes a fresh prefix from `TagAllocator`.  It is deliberately O(1):
-no startup scan of historical run dirs or beacons.log (tags are cheap run ids;
-historical reuse checking is not on the live path).
-
-Nothing here talks to the host only: the only device action is the optional
-reroll (pwn_reroll.reboot_iphone -> `pymobiledevice3 diagnostics restart` of
-the iPhone, never the Mac).
+The active protocol is tagless: one probe URL (`/r?...`), one page at a time,
+and probe evidence is correlated by timestamp and boot session.  Nothing here
+talks to the host only: the only device action is the optional reroll
+(pwn_reroll.reboot_iphone -> `pymobiledevice3 diagnostics restart` of the
+iPhone, never the Mac).
 """
 import asyncio
 import calendar
@@ -39,16 +37,12 @@ import pwn_stream as _stream
 # for guide.html).  Read the same probe tail here so the driven preflight and
 # the manual guide cannot disagree.  DEFAULT_BASE_EXTRA is empty: all canonical
 # flags (iso=1, nc=1, stages2=uc1,uc2,pe, cap=1, poolq=100, ...) live in
-# server.LEVERS, so callers need no extra query parameters on /r/<tag>.
+# server.LEVERS, so callers need no extra query parameters on /r.
 import server as _server
+import pwn_beacon as _beacon
 
 DEFAULT_BASE_EXTRA = ""
 PROBE_TAIL = _server.PROBE_TAIL
-# Shared glue beacons are not tag-scoped: nc-native.js emits /beacon/nc/...,
-# so the parser sees tag `nc` and stage `<name>`.  Keep them out of the
-# active/duplicate-tag guard (they are not a competing page) but expose the
-# full `nc/<name>` stage (e.g. nc/done) so hold proof can consume them.
-GLOBAL_BEACON_TAGS = ("nc",)
 DEFAULT_MAX_PROBES = 6
 # The draw is a pure function of kern.boottime, and the phone re-rolls that
 # when its clock syncs after a reboot -- so ONE good probe can flip bad while
@@ -63,40 +57,13 @@ GATE_SETTLE_S = 20.0
 DEFAULT_TIMEOUT_S = 420.0
 PROBE_POLL_S = 2.0
 STOP_GRACE_S = 10.0
-PROBE_TAG_BASE = "pf"
-FULL_TAG_BASE = "g"
-TAG_LETTERS = "abcdefghijkl"
 
 
-# ------------------------------------------------------------------ tags
+# ---------------------------------------------------------------- beacon
 def _beacon_file(data_dir):
     return os.path.join(data_dir, "beacons.log")
 
 
-class TagAllocator(object):
-    """Cheap prefix allocator: <base><N>a..l, N strictly increasing.
-
-    No historical beacon/run-dir scan: tags are run ids, not a global
-    registry, and an epoch-millisecond seed keeps restarts collision-free
-    without parsing every prior log on startup.
-    """
-
-    def __init__(self, data_dir, seed=None):
-        self.data = data_dir
-        self.cursor = int(seed if seed is not None
-                          else time.time() * 1000.0)
-
-    def alloc(self, base=PROBE_TAG_BASE):
-        cand = "%s%d" % (base, self.cursor)
-        self.cursor += 1
-        return cand
-
-    def note_used(self, prefix):
-        """Compatibility no-op; the cursor already moves forward."""
-        return None
-
-
-# ---------------------------------------------------------------- beacon
 def probe_extra(base_extra=None):
     """The probe URL levers: the full-roll levers plus probe=1&skippool=1."""
     base = DEFAULT_BASE_EXTRA if base_extra is None else base_extra
@@ -104,18 +71,11 @@ def probe_extra(base_extra=None):
     return (base + "&" + PROBE_TAIL) if base else PROBE_TAIL
 
 
-def probe_line_re(tag, name="probeD"):
-    """The raw /beacon/<tag>%2F<name>? row in beacons.log (tag escaped)."""
-    return re.compile(r"/beacon/%s(?:%%2F|/)%s(?:[? ])"
-                      % (re.escape(tag), re.escape(name)))
-
-
 def _decode_payload(text, marker):
     """The JSON object after `marker` in a (URL-decoded) beacon line.
 
-    Accepts both the raw HTTP row (`/beacon/tag%2FprobeD?%7B...%7D HTTP/1.1`)
-    and the decoded sink row (`tag/probeD?{"D":"0x0"}`).  Returns a dict or
-    None when the tail has none (a truncated payload is not an error here).
+    Accepts both the raw HTTP row and the decoded sink row.  Returns a dict
+    or None when the tail has none (a truncated payload is not an error here).
     """
     i = text.rfind(marker)
     if i < 0:
@@ -128,21 +88,22 @@ def _decode_payload(text, marker):
     return obj if isinstance(obj, dict) else None
 
 
-def find_probe_d(beacons_path, tag):
-    """D from the last probeD beacon of `tag`, or None when none was seen."""
-    pat = probe_line_re(tag)
+def find_probe_d(beacons_path, offset=0):
+    """D from the last probeD beacon at/after `offset`, or None when unseen."""
     found = None
     try:
         with open(beacons_path, "r", encoding="utf-8", errors="replace") as fh:
+            if offset:
+                fh.seek(offset)
             for ln in fh:
-                if not pat.search(ln):
+                ev = parse_beacon_line(ln)
+                if not ev or ev.get("stage") != "probeD":
                     continue
-                txt = urllib.parse.unquote(ln)
-                obj = _decode_payload(txt, "probeD")
-                if obj is not None and "D" in obj:
+                obj = ev.get("payload") or {}
+                if "D" in obj:
                     found = str(obj.get("D", ""))
                 else:
-                    # truncated payload (no closing quote yet): take the digits
+                    txt = ev.get("text") or ""
                     m = re.search(r'"D"\s*:\s*"([^"\r\n]*)', txt)
                     found = m.group(1).strip() if m else ""
     except OSError:
@@ -176,8 +137,9 @@ def stage_probe_hit(ev, name):
     """Did stage/<name> take the chunk (clientX nonzero) in one beacon event?
 
     The ISO stage beacon payload is `{"st":"uc1","n":...,"dump":{"clientX":
-    "...",...}}` under the run tag or its child tag `<tag>b<N>`.  A truncated
-    payload still exposes `"clientX":"0x..."`, so the raw text is the fallback.
+    "...",...}}` under the tagless stage path or a fixed child frame id
+    (`f1/stage/uc1`).  A truncated payload still exposes
+    `"clientX":"0x..."`, so the raw text is the fallback.
     Returns True (hit), False (0x0) or None (not present/unreadable).
     """
     payload = (ev or {}).get("payload") or {}
@@ -225,11 +187,12 @@ def stage_boot_class(uc1, pe):
 
 
 # ------------------------------------------------------- beacon tail / parse
-def parse_beacon_line(line, tag=None):
-    """One beacons.log line -> {tag, stage, payload, text, ts, raw} or None.
+def parse_beacon_line(line):
+    """One beacons.log line -> {frame, stage, payload, text, ts, raw} or None.
 
-    Accepts both the raw HTTP row (`... /beacon/<tag>%2Fstage?... HTTP/1.1`)
-    and the decoded sink row (`<ts> <ip> /beacon/<tag>/stage?... 204 -`).
+    Active paths are tagless (`/beacon/<stage>`, child `/beacon/f<N>/<stage>`);
+    historical `/beacon/<tag>/<stage>` paths still parse into the same stage
+    (the legacy tag is exposed only as `legacy_tag`, never used for matching).
     """
     if not line:
         return None
@@ -242,25 +205,22 @@ def parse_beacon_line(line, tag=None):
     if i < 0:
         return None
     rest = dec[i + 8:]
-    m = re.match(r"([A-Za-z0-9_.-]+)(?:/|$)", rest)
-    if not m:
+    qpos = rest.find("?")
+    if qpos >= 0:
+        target = rest[:qpos]
+        payload_text = rest[qpos + 1:]
+    else:
+        m0 = re.match(r'([^\s"]*)(.*)', rest)
+        target = m0.group(1) if m0 else rest
+        payload_text = (m0.group(2) if m0 else "").lstrip("? ")
+    target = target.strip().strip('"').strip("/")
+    frame, stage, legacy_tag = _beacon.classify_target(target)
+    if not stage:
         return None
-    found_tag = m.group(1)
-    if tag is not None and found_tag != tag:
-        return None
-    after = rest[m.end():]
-    sm = re.match(r"([A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)?)", after)
-    stage = sm.group(1) if sm else ""
-    if found_tag in GLOBAL_BEACON_TAGS and stage and \
-            not stage.startswith(found_tag + "/"):
-        stage = found_tag + "/" + stage
-    after = after[sm.end():] if sm else after
-    payload_text = after[1:] if after.startswith("?") else ""
-    for cut in (" HTTP/", " 204 ", " 200 "):
+    for cut in (" HTTP/", " 204 ", " 200 ", '" 204 ', '" 200 '):
         j = payload_text.find(cut)
         if j >= 0:
             payload_text = payload_text[:j]
-    # raw rows end with ` HTTP/1.1"`; strip a trailing framing quote only
     if payload_text.endswith('"'):
         payload_text = payload_text[:-1]
     payload_text = payload_text.strip()
@@ -289,31 +249,42 @@ def parse_beacon_line(line, tag=None):
                   raw)
     if tm:
         ts = tm.group(1)
-    return {"tag": found_tag, "stage": stage, "payload": payload,
-            "text": payload_text, "ts": ts, "raw": raw}
+    return {"frame": frame, "stage": stage, "payload": payload,
+            "text": payload_text, "ts": ts, "raw": raw,
+            "legacy_tag": legacy_tag}
 
 
 class BeaconTail(object):
     """Incremental, inode/rotation-safe tail of beacons.log.
 
     Only complete lines are consumed; a replaced (new inode) or truncated
-    file restarts at offset 0.  A unique tag means starting at EOF is safe:
-    no earlier row can belong to a new pass.
+    file restarts at offset 0.  `start_at_end=True` starts after the current
+    EOF (used for a fresh pass/probe); `tail_bytes` bounds the initial read
+    to a recent window aligned to a line boundary (used for global proof).
     """
 
-    def __init__(self, path, start_at_end=False):
+    def __init__(self, path, start_at_end=False, tail_bytes=None):
         self.path = path
         self.offset = 0
+        self.initial_offset = 0
         self.ident = None
         try:
             st = os.stat(path)
             self.ident = (st.st_dev, st.st_ino)
             if start_at_end:
                 self.offset = st.st_size
+            elif tail_bytes and st.st_size > int(tail_bytes):
+                start = max(0, st.st_size - int(tail_bytes))
+                with open(path, "rb") as fh:
+                    fh.seek(start)
+                    if start > 0:
+                        fh.readline()      # skip the partial first line
+                    self.offset = fh.tell()
+            self.initial_offset = self.offset
         except OSError:
             pass
 
-    def read(self, tag=None, extra_tags=(), tag_prefixes=()):
+    def read(self):
         try:
             with open(self.path, "rb") as fh:
                 st = os.fstat(fh.fileno())
@@ -336,20 +307,8 @@ class BeaconTail(object):
         self.ident = ident_now
         text = data[:cut + 1].decode("utf-8", "replace")
         out = []
-        extra = set(extra_tags or ())
-        prefixes = tuple(tag_prefixes or ())
         for line in text.splitlines():
-            if tag is None:
-                ev = parse_beacon_line(line)
-            elif extra or prefixes:
-                ev = parse_beacon_line(line)
-                if ev is not None:
-                    et = ev.get("tag") or ""
-                    if (et != tag and et not in extra
-                            and not any(et.startswith(p) for p in prefixes)):
-                        ev = None
-            else:
-                ev = parse_beacon_line(line, tag)
+            ev = parse_beacon_line(line)
             if ev is not None and ev.get("stage"):
                 out.append(ev)
         return out
@@ -358,8 +317,7 @@ class BeaconTail(object):
 class ProbeWatch(object):
     """Per-probe progress/early-death tracker (event-driven, no full scans)."""
 
-    def __init__(self, tag, start, early_death_s=15.0):
-        self.tag = tag
+    def __init__(self, start, early_death_s=15.0):
         self.start = float(start)
         self.early_death_s = float(early_death_s)
         self.s1built_at = None
@@ -400,7 +358,7 @@ class ProbeWatch(object):
             dead, reason = True, "early-death:s1built-no-setup"
         elif self.done_nofake or self.saw_nofake:
             dead, reason = True, "nofake"
-        return {"tag": self.tag, "probeD": self.probe_d,
+        return {"probeD": self.probe_d,
                 "seen": self.saw_probe_d, "saw_setup": self.saw_setup,
                 "s1built": self.s1built_at is not None,
                 "dead": dead, "reason": reason,
@@ -415,90 +373,6 @@ def _ts_epoch(stamp):
                                              "%Y-%m-%dT%H:%M:%S"))
     except Exception:
         return None
-
-
-_ACTIVE_TAIL_BYTES = 512 * 1024
-
-
-def _recent_tag_items_from_file(path, now, window_s, since=None):
-    out = []
-    try:
-        st = os.stat(path)
-        start = max(0, st.st_size - _ACTIVE_TAIL_BYTES)
-        with open(path, "rb") as fh:
-            if start > 0:
-                fh.seek(start - 1)
-                if fh.read(1) != b"\n":
-                    # Seeking into a multi-MB log can land in the middle of
-                    # a row; discard the truncated prefix so an untimestamped
-                    # fragment is never mistaken for an unconditionally
-                    # active tag.
-                    fh.readline()
-                else:
-                    fh.seek(start)
-            data = fh.read().decode("utf-8", "replace")
-    except OSError:
-        return out
-    pat = re.compile(r"/beacon/([A-Za-z0-9_.-]+?)(?:%2F|/)")
-    for line in data.splitlines():
-        tag = None
-        ts = None
-        if line.lstrip().startswith("{"):
-            try:
-                row = json.loads(line)
-                # kind=fq is clean-start epoch bookkeeping, not page/tag
-                # activity; counting it makes every FQ tag look active for
-                # active_window_s and livelocks DUPLICATE_TAG.
-                if str(row.get("kind") or "") == "fq":
-                    continue
-                tag = row.get("tag") or ""
-                ts = _ts_epoch(row.get("ts") or "")
-            except ValueError:
-                pass
-        else:
-            m = pat.search(line)
-            if m:
-                tag = m.group(1)
-            fm = re.match(
-                r"^(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z)",
-                line)
-            if fm:
-                ts = _ts_epoch(fm.group(1))
-        # A tag is only active if the row carries a parseable timestamp inside
-        # the window.  Untimestamped/truncated rows cannot establish recency.
-        # Shared glue beacons (tag `nc`) are not a competing page.
-        if (tag and tag not in GLOBAL_BEACON_TAGS
-                and ts is not None and (now - ts) <= window_s
-                and (since is None or ts >= float(since))):
-            out.append((tag, ts))
-    return out
-
-
-def _recent_tags_from_file(path, now, window_s):
-    return [t for t, _ts in _recent_tag_items_from_file(path, now, window_s)]
-
-
-def active_tag_times(data_dir, now=None, window_s=1800.0, since=None):
-    """Tag -> latest in-window activity epoch (stale-tab / duplicate guard).
-
-    When `since` is set (the pass's verified FQ epoch), activity from before
-    that clean-start boundary is stale residue, not a competing active page;
-    a restored old tab that beacons after the epoch still counts.
-    """
-    now = time.time() if now is None else float(now)
-    times = {}
-    for name in ("beacons.log", "w18-events.jsonl"):
-        for t, ts in _recent_tag_items_from_file(
-                os.path.join(data_dir, name), now, window_s, since=since):
-            if t not in times or ts > times[t]:
-                times[t] = ts
-    return times
-
-
-def active_tags(data_dir, now=None, window_s=1800.0, since=None):
-    """Tags with recent beacon/event activity (stale-tab / duplicate guard)."""
-    return sorted(active_tag_times(data_dir, now=now, window_s=window_s,
-                                   since=since))
 
 
 # ---------------------------------------------------------------- runner
@@ -536,21 +410,27 @@ def _copy_run_dir(src, dst):
         return False
 
 
-async def run_probe(cfg, sink, alloc, extra=None, timeout=DEFAULT_TIMEOUT_S,
+def _probe_ev_dir(cfg, evidence_root, now_fn):
+    root = evidence_root or _reroll.bootgate_dir(cfg)
+    base = os.path.join(root, "probe-%d" % int(float(now_fn()) * 1000))
+    cand, n = base, 1
+    while os.path.exists(cand):
+        n += 1
+        cand = "%s-%d" % (base, n)
+    return cand
+
+
+async def run_probe(cfg, sink, extra=None, timeout=DEFAULT_TIMEOUT_S,
                     boot_expect="", evidence_root=None, sleep=asyncio.sleep,
                     pwn_argv=None, early_death_s=15.0, now_fn=time.time,
                     poll_s=PROBE_POLL_S):
-    """One probe roll with a fresh tag; returns {tag, prefix, rc, d, verdict}.
+    """One tagless probe roll; returns {at, rc, d, verdict, boot, levers}.
 
-    The pwn is launched detached from this process (its own `./pwn --rolls 1
-    --prefix <pfx>`), polled for the probeD beacon, and stopped the moment
-    the beacon lands (or the timeout / exit ends it).  The run dir is copied
-    to the bootgate evidence dir before anything can rotate it.
+    The pwn is launched detached from this process (its own `./pwn --rolls 1`),
+    polled for the probeD beacon, and stopped the moment the beacon lands (or
+    the timeout / exit ends it).  Correlation is by timestamp + boot session.
     """
-    prefix = alloc.alloc(PROBE_TAG_BASE)
-    tag = prefix + "a"
-    alloc.note_used(prefix)
-    ev = os.path.join(evidence_root or _reroll.bootgate_dir(cfg), tag)
+    ev = _probe_ev_dir(cfg, evidence_root, now_fn)
     try:
         os.makedirs(ev, exist_ok=True)
     except OSError:
@@ -559,13 +439,12 @@ async def run_probe(cfg, sink, alloc, extra=None, timeout=DEFAULT_TIMEOUT_S,
     plog = os.path.join(ev, "probe.log")
     levers = extra or probe_extra()
     argv = pwn_argv or [os.path.join(cfg.root, "pwn"), "--rolls", "1",
-                        "--prefix", prefix, "--utc"]
+                        "--utc"]
     env = dict(os.environ)
     env["W18_UDID"] = cfg.udid
     env["W18_SUP"] = "0"
     env["W18_EXTRA"] = _stream.strip_retry_param(levers)
-    # Preflight/full-roll mode parity: the probe child must use the same
-    # automation setting as the parent (never silently default to ON).
+    env["W18_RUN_DIR"] = os.path.join(ev, "run")
     if hasattr(cfg, "w18_automation"):
         env["W18_AUTOMATION"] = "1" if cfg.w18_automation else "0"
     if boot_expect:
@@ -578,44 +457,43 @@ async def run_probe(cfg, sink, alloc, extra=None, timeout=DEFAULT_TIMEOUT_S,
         except OSError:
             pass
 
-    note("PROBE tag=%s start boot=%s extra=%s cmd=%s"
-         % (tag, boot_expect or "?", levers, " ".join(argv)))
-    sink.emit("BOOT", "PROBE tag=%s start (boot=%s)" % (tag, boot_expect or "?"), 0)
+    note("PROBE start boot=%s extra=%s cmd=%s"
+         % (boot_expect or "?", levers, " ".join(argv)))
+    sink.emit("BOOT", "PROBE start (boot=%s)" % (boot_expect or "?"), 0)
     t0 = now_fn()
+    tail = BeaconTail(_beacon_file(cfg.data), start_at_end=True)
     out_fh = open(rigout, "wb")
     try:
         p = await asyncio.create_subprocess_exec(
             *argv, env=env, stdout=out_fh, stderr=asyncio.subprocess.STDOUT)
     except OSError as exc:
         out_fh.close()
-        sink.emit("ERR", "PROBE tag=%s could not start: %r" % (tag, exc), 0)
+        sink.emit("ERR", "PROBE could not start: %r" % (exc,), 0)
         note("PROBE start failed: %r" % (exc,))
         try:
-            _reroll.BootLedger(cfg.state).append_probe(tag, boot_expect, "",
+            _reroll.BootLedger(cfg.state).append_probe(boot_expect, "",
                                                        "UNKNOWN")
         except OSError:
             pass
-        return {"tag": tag, "prefix": prefix, "rc": 127, "d": "",
-                "verdict": "UNKNOWN", "boot": boot_expect, "levers": levers}
+        return {"at": t0, "rc": 127, "d": "", "verdict": "UNKNOWN",
+                "boot": boot_expect, "levers": levers, "evidence": ev}
     seen = False
-    tail = BeaconTail(_beacon_file(cfg.data), start_at_end=True)
-    watch = ProbeWatch(tag, t0, early_death_s=early_death_s)
+    watch = ProbeWatch(t0, early_death_s=early_death_s)
     try:
         while True:
             await sleep(poll_s)
-            watch.ingest(tail.read(tag), now_fn())
+            watch.ingest(tail.read(), now_fn())
             if watch.saw_probe_d:
                 seen = True
                 note("PROBE probeD seen -> stopping pwn pid=%s" % p.pid)
-                sink.emit("BOOT", "PROBE probeD seen tag=%s -> stopping pwn"
-                          % tag, 0)
+                sink.emit("BOOT", "PROBE probeD seen -> stopping pwn", 0)
                 await _stop_child(p)
                 break
             if watch.summary(now_fn())["dead"]:
                 note("PROBE early-death %s -> stopping pwn pid=%s"
                      % (watch.summary(now_fn())["reason"], p.pid))
-                sink.emit("WARN", "PROBE early-death tag=%s (%s) -> stopping "
-                          "pwn" % (tag, watch.summary(now_fn())["reason"]), 0)
+                sink.emit("WARN", "PROBE early-death (%s) -> stopping pwn"
+                          % watch.summary(now_fn())["reason"], 0)
                 await _stop_child(p)
                 break
             if p.returncode is not None:
@@ -623,8 +501,8 @@ async def run_probe(cfg, sink, alloc, extra=None, timeout=DEFAULT_TIMEOUT_S,
             if now_fn() - t0 >= timeout:
                 note("PROBE timeout %.0fs -> stopping pwn pid=%s"
                      % (timeout, p.pid))
-                sink.emit("WARN", "PROBE timeout %.0fs tag=%s -> stopping pwn"
-                          % (timeout, tag), 0)
+                sink.emit("WARN", "PROBE timeout %.0fs -> stopping pwn"
+                          % timeout, 0)
                 await _stop_child(p)
                 break
         try:
@@ -635,47 +513,36 @@ async def run_probe(cfg, sink, alloc, extra=None, timeout=DEFAULT_TIMEOUT_S,
         out_fh.close()
     d = watch.probe_d
     if d is None:
-        d = find_probe_d(_beacon_file(cfg.data), tag)
+        d = find_probe_d(_beacon_file(cfg.data), offset=tail.initial_offset)
     d = "" if d is None else d
     v = verdict(d)
-    _copy_run_dir(os.path.join(cfg.data, "runs", tag),
-                  os.path.join(ev, "run"))
-    note("PROBE tag=%s rc=%s D=%s verdict=%s seen=%s"
-         % (tag, rc, d or "none", v, seen))
+    note("PROBE rc=%s D=%s verdict=%s seen=%s"
+         % (rc, d or "none", v, seen))
     try:
         _reroll.BootLedger(cfg.state).append_probe(
-            tag, boot_expect, d or "none", v)
+            boot_expect, d or "none", v)
     except OSError:
         pass
-    sink.emit("BOOT", "PROBE tag=%s rc=%s D=%s verdict=%s"
-              % (tag, rc, d or "none", v), 0)
-    return {"tag": tag, "prefix": prefix, "rc": rc, "d": d,
-            "verdict": v, "boot": boot_expect, "levers": levers}
+    sink.emit("BOOT", "PROBE rc=%s D=%s verdict=%s"
+              % (rc, d or "none", v), 0)
+    return {"at": t0, "rc": rc, "d": d, "verdict": v,
+            "boot": boot_expect, "levers": levers, "evidence": ev}
 
 
-def attach_url(base, tag, levers):
-    """Canonical short attach URL: <base>/r/<tag>?<levers>."""
+def attach_url(base, levers):
+    """Canonical short attach URL: <base>/r[?<levers>]."""
     b = (base or "").rstrip("/")
     q = (levers or "").strip("&")
-    return "%s/r/%s%s" % (b, tag, ("?" + q) if q else "")
+    return "%s/r%s" % (b, ("?" + q) if q else "")
 
 
-async def run_probe_attach(cfg, sink, alloc, extra=None,
+async def run_probe_attach(cfg, sink, extra=None,
                            timeout=DEFAULT_TIMEOUT_S, boot_expect="",
                            evidence_root=None, sleep=asyncio.sleep,
                            attach_base=None, bk=None, early_death_s=15.0,
                            now_fn=time.time, poll_s=PROBE_POLL_S):
-    """One probe against an ALREADY-RUNNING server (no child, no bind).
-
-    Uses the checked-in backend's HID open path (`bk_open_url`, retries,
-    colon-safe typing, first-beacon verification) and the incremental
-    BeaconTail; early death (`s1built` without `setup`, nofake) stops the
-    probe immediately instead of waiting out the timeout.
-    """
-    prefix = alloc.alloc(PROBE_TAG_BASE)
-    tag = prefix + "a"
-    alloc.note_used(prefix)
-    ev = os.path.join(evidence_root or _reroll.bootgate_dir(cfg), tag)
+    """One tagless probe against an ALREADY-RUNNING server (no child, no bind)."""
+    ev = _probe_ev_dir(cfg, evidence_root, now_fn)
     try:
         os.makedirs(ev, exist_ok=True)
     except OSError:
@@ -685,12 +552,13 @@ async def run_probe_attach(cfg, sink, alloc, extra=None,
     base = (attach_base or getattr(cfg, "attach_server", None)
             or getattr(cfg, "base_url", None)
             or os.environ.get("W18_BASE_URL") or "").strip()
+    t_start = now_fn()
     if not base:
         sink.emit("ERR", "PROBE attach requires --attach-server/W18_BASE_URL", 0)
-        return {"tag": tag, "prefix": prefix, "rc": 2, "d": "",
+        return {"at": t_start, "rc": 2, "d": "",
                 "verdict": "UNKNOWN", "boot": boot_expect, "levers": levers,
-                "mode": "attach", "reason": "attach-required"}
-    url = attach_url(base, tag, levers)
+                "levers": levers, "mode": "attach", "reason": "attach-required"}
+    url = attach_url(base, levers)
 
     def note(msg):
         try:
@@ -699,13 +567,11 @@ async def run_probe_attach(cfg, sink, alloc, extra=None,
         except OSError:
             pass
 
-    note("PROBE attach tag=%s url=%s boot=%s" % (tag, url, boot_expect or "?"))
-    sink.emit("BOOT", "PROBE attach tag=%s start (boot=%s)"
-              % (tag, boot_expect or "?"), 0)
+    note("PROBE attach url=%s boot=%s" % (url, boot_expect or "?"))
+    sink.emit("BOOT", "PROBE attach start (boot=%s)" % (boot_expect or "?"), 0)
     if bk is None:
         import pwn_backend_air
         bk = pwn_backend_air.AirBackend(cfg, sink)
-    # Held page guard before any FQ/tap/tab/nav.
     marker_path = os.path.join(cfg.data, "state", "recovery-HOLD-OK.json")
     if os.path.exists(marker_path):
         hint = ("clear it explicitly after operator approval with: "
@@ -715,19 +581,17 @@ async def run_probe_attach(cfg, sink, alloc, extra=None,
                   "%s" % hint, 0)
         try:
             _reroll.BootLedger(cfg.state).append_probe(
-                tag, boot_expect, "none", "UNKNOWN")
+                boot_expect, "none", "UNKNOWN")
         except OSError:
             pass
-        return {"tag": tag, "prefix": prefix, "rc": 2, "d": "",
-                "verdict": "UNKNOWN", "boot": boot_expect, "levers": levers,
+        return {"at": t_start, "rc": 2, "d": "", "verdict": "UNKNOWN",
+                "boot": boot_expect, "levers": levers,
                 "mode": "attach", "reason": "hold-marker",
                 "opened": {"ok": False, "verdict": "HOLD_REFUSED"}}
-    # Same recovery transaction shape as a pass: verified clean_start ->
-    # epoch -> open -> verify.  Probes get their own tag/epoch.
     clean = None
     if hasattr(bk, "bk_clean_start"):
         try:
-            clean = await bk.bk_clean_start(tag, ev)
+            clean = await bk.bk_clean_start(run=ev)
         except Exception as exc:
             clean = {"ok": False, "verified": False, "verdict": "FQ_FAIL",
                      "detail": repr(exc)[:160]}
@@ -741,25 +605,25 @@ async def run_probe_attach(cfg, sink, alloc, extra=None,
                 (clean or {}).get("detail") if isinstance(clean, dict) else ""))
         try:
             _reroll.BootLedger(cfg.state).append_probe(
-                tag, boot_expect, "none", "UNKNOWN")
+                boot_expect, "none", "UNKNOWN")
         except OSError:
             pass
-        return {"tag": tag, "prefix": prefix, "rc": 127, "d": "",
-                "verdict": "UNKNOWN", "boot": boot_expect, "levers": levers,
+        return {"at": t_start, "rc": 127, "d": "", "verdict": "UNKNOWN",
+                "boot": boot_expect, "levers": levers,
                 "mode": "attach", "reason": reason,
                 "clean_start": clean if isinstance(clean, dict) else {},
                 "opened": {"ok": False, "verdict": verd or "FQ_UNVERIFIED"}}
     if not clean.get("fq_published"):
         try:
             _server.publish_fq_event(
-                cfg.data, tag, clean.get("epoch"),
+                cfg.data, clean.get("epoch"),
                 safari_pids=clean.get("safari_pids") or [],
                 webcontent_pids=clean.get("webcontent_pids") or [],
                 verified=True, now=now_fn(), source="probe_clean_start")
         except Exception:
             pass
     tail = BeaconTail(_beacon_file(cfg.data), start_at_end=True)
-    watch = ProbeWatch(tag, now_fn(), early_death_s=early_death_s)
+    watch = ProbeWatch(now_fn(), early_death_s=early_death_s)
     opened = {"ok": False, "detail": "no backend"}
     try:
         opened = await bk.bk_open_url(url, run=ev)
@@ -780,7 +644,7 @@ async def run_probe_attach(cfg, sink, alloc, extra=None,
         t0 = now_fn()
         while True:
             await sleep(poll_s)
-            prog = watch.ingest(tail.read(tag), now_fn())
+            prog = watch.ingest(tail.read(), now_fn())
             if prog["seen"]:
                 break
             if prog["dead"]:
@@ -795,36 +659,34 @@ async def run_probe_attach(cfg, sink, alloc, extra=None,
         d = ""
     d = str(d)
     v = verdict(d)
-    _copy_run_dir(os.path.join(cfg.data, "runs", tag),
-                  os.path.join(ev, "run"))
-    note("PROBE attach tag=%s D=%s verdict=%s reason=%s"
-         % (tag, d or "none", v, reason or "ok"))
+    note("PROBE attach D=%s verdict=%s reason=%s"
+         % (d or "none", v, reason or "ok"))
     try:
-        _reroll.BootLedger(cfg.state).append_probe(tag, boot_expect,
+        _reroll.BootLedger(cfg.state).append_probe(boot_expect,
                                                    d or "none", v)
     except OSError:
         pass
-    sink.emit("BOOT", "PROBE attach tag=%s D=%s verdict=%s%s"
-              % (tag, d or "none", v, (" (" + reason + ")") if reason else ""),
+    sink.emit("BOOT", "PROBE attach D=%s verdict=%s%s"
+              % (d or "none", v, (" (" + reason + ")") if reason else ""),
               0)
-    return {"tag": tag, "prefix": prefix, "rc": 0 if open_ok else 127,
+    return {"at": t_start, "rc": 0 if open_ok else 127,
             "d": d, "verdict": v, "boot": boot_expect, "levers": levers,
             "mode": "attach", "reason": reason, "opened": opened,
             "epoch": clean.get("epoch"), "clean_start": clean,
-            "verified_fq": True}
+            "verified_fq": True, "evidence": ev}
 
 
 async def run_gate(cfg, sink, max_probes=DEFAULT_MAX_PROBES,
                    timeout=DEFAULT_TIMEOUT_S, reroll=False, reroll_max=None,
-                   unlock=False, seed=None, base_extra=None, fallback="stop",
-                   lock_good=True, alloc=None, bk=None, probe_fn=None,
+                   unlock=False, base_extra=None, fallback="stop",
+                   lock_good=True, bk=None, probe_fn=None,
                    reroll_fn=None, rebind_fn=None,
                    confirm_probes=DEFAULT_CONFIRM_PROBES,
                    confirm_bad=DEFAULT_CONFIRM_BAD,
                    settle=GATE_SETTLE_S, sleep=asyncio.sleep,
                    attach_base=None, early_death_s=15.0, now_fn=time.time,
                    stop_on_bad=False):
-    """The preflight gate: probe -> (reroll iPhone if bad) -> fresh tag.
+    """The preflight gate: probe -> (reroll iPhone if bad) -> re-probe.
 
     A GOOD draw is only trusted after `confirm_probes` consecutive GOOD probes
     on the same boot (default 2, `settle` seconds apart): the post-boot clock
@@ -858,13 +720,12 @@ async def run_gate(cfg, sink, max_probes=DEFAULT_MAX_PROBES,
     probes.  A rebind failure/None is logged and keeps the old base (the
     next probe fails closed as UNKNOWN; no host/device action).
 
-    Returns {verdict, d, tag, boot, history, rerolls, reroll_max,
+    Returns {verdict, d, boot, history, rerolls, reroll_max,
     unbounded_reroll, confirms, unstable, lock_conflict, boot_undecided,
     reason, locked, lock_path, stop, fallback}.
     `stop` is True when the gate ended with no confirmed GOOD draw and
     fallback == "stop" (the caller exits 6).
     """
-    alloc = alloc or TagAllocator(cfg.data, seed)
     reroll_fn = reroll_fn or _reroll.reroll_once
     if reroll_max is None:
         reroll_max = max_probes
@@ -877,9 +738,9 @@ async def run_gate(cfg, sink, max_probes=DEFAULT_MAX_PROBES,
         bk = pwn_backend_air.AirBackend(cfg, sink)
     if probe_fn is None:
         if attach_base:
-            async def probe_fn(c, s, a, **kw):
+            async def probe_fn(c, s, **kw):
                 return await run_probe_attach(
-                    c, s, a, attach_base=attach_base, bk=bk,
+                    c, s, attach_base=attach_base, bk=bk,
                     early_death_s=early_death_s, now_fn=now_fn, sleep=sleep,
                     **kw)
         else:
@@ -891,12 +752,11 @@ async def run_gate(cfg, sink, max_probes=DEFAULT_MAX_PROBES,
     if stop_on_bad:
         confirm_bad = 1
     history = []
-    streak = []                 # the consecutive GOOD probe rows (boot/tag/D)
+    streak = []                 # consecutive GOOD rows (attempt/boot/D)
     bad_streak = []             # BAD-DRAW rows since last GOOD on this boot
     unstable = False
     verdict_ = "UNKNOWN"
     d = ""
-    tag = ""
     boot = ""
     cycle_boot = ""
     k = 0
@@ -914,12 +774,13 @@ async def run_gate(cfg, sink, max_probes=DEFAULT_MAX_PROBES,
             bad_streak = []
         if boot:
             cycle_boot = boot
-        res = await probe_fn(cfg, sink, alloc, extra=levers,
+        res = await probe_fn(cfg, sink, extra=levers,
                              timeout=timeout, boot_expect=boot)
-        history.append(res)
-        verdict_ = res.get("verdict", "UNKNOWN")
-        d = res.get("d", "")
-        tag = res.get("tag", "")
+        row = dict(res)
+        row["attempt"] = k
+        history.append(row)
+        verdict_ = row.get("verdict", "UNKNOWN")
+        d = row.get("d", "")
         lj = lock.read()
         lock_matches_boot = bool(
             lj.get("mode") == "good" and lj.get("session")
@@ -934,7 +795,7 @@ async def run_gate(cfg, sink, max_probes=DEFAULT_MAX_PROBES,
                     sink.emit("BOOT", "DRAW-BOOT MOVED %s -> %s: confirm chain "
                               "restarts" % (prev_boot, boot), 0)
                     streak = []
-            streak.append({"tag": tag, "d": d, "boot": boot})
+            streak.append({"attempt": k, "d": d, "boot": boot})
         else:
             if streak:
                 unstable = True
@@ -943,9 +804,9 @@ async def run_gate(cfg, sink, max_probes=DEFAULT_MAX_PROBES,
                           % ("/".join(x["d"] or "?" for x in streak),
                              verdict_, d or "none"), 0)
             streak = []
-        sink.emit("BOOT", "PREFLIGHT attempt=%d/%d tag=%s verdict=%s D=%s "
+        sink.emit("BOOT", "PREFLIGHT attempt=%d/%d verdict=%s D=%s "
                   "boot=%s confirm=%d/%d bad=%d/%d"
-                  % (k, max_probes, tag, verdict_, d or "none", boot or "?",
+                  % (k, max_probes, verdict_, d or "none", boot or "?",
                      len(streak), confirm, len(bad_streak), confirm_bad), 0)
         if verdict_ == "GOOD" and len(streak) >= confirm:
             # Read the boot again: the lock must name the boot the GOOD draw
@@ -954,9 +815,9 @@ async def run_gate(cfg, sink, max_probes=DEFAULT_MAX_PROBES,
             if lock_good:
                 locked = bool(lock.write(
                     session=boot, draw=d,
-                    evidence=[x["tag"] for x in streak]))
-            sink.emit("BOOT", "PREFLIGHT GOOD tag=%s D=%s boot=%s -- %s"
-                      % (tag, d, boot or "?",
+                    evidence=["attempt-%d" % x["attempt"] for x in streak]))
+            sink.emit("BOOT", "PREFLIGHT GOOD D=%s boot=%s -- %s"
+                      % (d, boot or "?",
                          "LOCKED" if locked else
                          ("not locked" if not lock_good else "LOCK FAILED")), 0)
             break
@@ -982,7 +843,7 @@ async def run_gate(cfg, sink, max_probes=DEFAULT_MAX_PROBES,
                 continue
             break
         if verdict_ == "BAD-DRAW":
-            bad_streak.append({"tag": tag, "d": d, "boot": boot})
+            bad_streak.append({"attempt": k, "d": d, "boot": boot})
             if len(bad_streak) < confirm_bad:
                 if k < max_probes:
                     sink.emit("WARN", "BAD-TOLERATED: BAD-DRAW D=%s %d/%d "
@@ -1093,7 +954,8 @@ async def run_gate(cfg, sink, max_probes=DEFAULT_MAX_PROBES,
             unstable = True
             lock_invalidated = bool(lock.write(
                 session=boot, draw=d or "0x0",
-                evidence=[h.get("tag") for h in history if h.get("tag")],
+                evidence=["attempt-%s" % h.get("attempt")
+                          for h in history if h.get("attempt")],
                 mode="degraded", reason="re-observed BAD-DRAW"))
             sink.emit("WARN", "LOCK-INVALIDATED boot=%s -> degraded after "
                       "BAD-DRAW D=%s (no reboot)"
@@ -1120,14 +982,14 @@ async def run_gate(cfg, sink, max_probes=DEFAULT_MAX_PROBES,
         reason = "lock-conflict"
     elif verdict_ == "UNKNOWN":
         reason = "boot-undecided"
-    return {"verdict": verdict_, "d": d, "tag": tag, "boot": boot,
+    return {"verdict": verdict_, "d": d, "boot": boot,
             "history": history, "rerolls": rerolls,
             "reroll_max": reroll_max,
             "unbounded_reroll": unbounded_reroll,
             "confirms": [x["d"] for x in streak] if verdict_ == "GOOD" else [],
             "confirm_probes": confirm,
             "confirm_bad": confirm_bad,
-            "bad_confirms": ([x.get("tag") for x in bad_streak]
+            "bad_confirms": ([x.get("attempt") for x in bad_streak]
                              if verdict_ == "BAD-DRAW" else []),
             "unstable": unstable,
             "lock_conflict": lock_conflict,

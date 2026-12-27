@@ -13,10 +13,10 @@ Why the beacon and not a page edit
 ----------------------------------
 The proven `quiet2` page is untouched.  Its success path ends
 
-    beacon(PLTAG+'/pl/arr', ...)           <- V's butterfly is still XA and the
+    beacon('pl/arr', ...)                  <- V's butterfly is still XA and the
     write64(arrCell+0x08n,Barr);              fake 512 MiB IndexingHeader is
-    beacon(PLTAG+'/pl/restored', ...)         still what makes the window work
-    beacon(PLTAG+'/budget', ...)
+    beacon('pl/restored', ...)                still what makes the window work
+    beacon('budget', ...)
     GCFLUSH(); QEND(); return;
 
 so the glue runs the rows *inside* the `/pl/arr` call, synchronously -- no
@@ -305,10 +305,13 @@ PRE = r"""
      route ("arr" | "restored") and, on the wrapper path, "wrap/" before it. */
   function hit(tag) {
     if (typeof tag !== "string") return 0;
-    if (tag.slice(-7) === "/pl/arr") return 1;
+    var st = tag.replace(/^\/+/, "");
+    if (st === "pl/arr" || st.slice(-7) === "/pl/arr") return 1;
     /* the page restored its butterfly here: from this instant V.butterfly is
        Barr, so a re-heal would destroy it (runRow/run below, item 5) */
-    if (tag.slice(-12) === "/pl/restored") { restored = 1; return 2; }
+    if (st === "pl/restored" || st.slice(-12) === "/pl/restored") {
+      restored = 1; return 2;
+    }
     return 0;
   }
   function fire(kind, route) {
@@ -326,7 +329,7 @@ PRE = r"""
     /* A2: stash the /qN reports BEFORE the hook gates (they are not /pl/arr
        or /pl/restored, so hit() would return 0 and drop them).  The test
        asserts this ordering: capture first, gate second. */
-    if (QSEEN.length < 4 && /\/q[1-9]$/.test(tag)) {
+    if (QSEEN.length < 4 && /(?:^|\/)q[1-9]$/.test(String(tag).replace(/^\/+/, ""))) {
       try {
         QSEEN.push(String(tag).slice(-2) + " " +
                    String(text).slice(0, 900));

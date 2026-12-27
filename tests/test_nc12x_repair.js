@@ -140,7 +140,7 @@ ok(/finally\{\s*try\{\s*if\(r39wasArmed===false && window\.disarmWin\)\s*window\
   ok(src.includes('if(r39sc20===r39sr)') &&
      !/if\(r39sc\+0x18n\)|d18===sdoc&&d20===srn\)\s*{\s*if\(r39/.test(src),
      '2 the shadow scope gate is sc+0x20===srn (NOT sc+0x18 -- the VFIXALL failure)');
-  ok(src.includes("beacon(PLTAG+'/defuse'"),
+  ok(src.includes("beacon('defuse'"),
      '2 the defuse books its own beacon');
   ok(src.indexOf('var r39one=r39defuseOne(r39docs[r39j]);') <
      src.indexOf('r39fl=r39fdoc.styleSheets.length'),
@@ -150,7 +150,7 @@ ok(/finally\{\s*try\{\s*if\(r39wasArmed===false && window\.disarmWin\)\s*window\
 
 /* ---- 3. the post-rows defuse + the Reader lever ------------------------- */
 {
-  const i = src.indexOf("beacon(PLTAG+'/pl/restored'");
+  const i = src.indexOf("beacon('pl/restored'");
   const seg = src.slice(i, i + 6000);
   ok(seg.includes('window.defuseResolvers=function()'),
      '3 /pl/restored defines window.defuseResolvers (the hold keeper\u2019s entry)');
@@ -178,7 +178,7 @@ ok(/finally\{\s*try\{\s*if\(r39wasArmed===false && window\.disarmWin\)\s*window\
   const prepAt = src.indexOf('if(PREPOPT){');
   ok(prepAt > i && src.slice(i, prepAt).indexOf('defuseResolvers();') > 0,
      '3 the removal runs AFTER the defuse (the sampler\u2019s target goes last)');
-  const budgetAt = src.indexOf("beacon(PLTAG+'/budget'", i);
+  const budgetAt = src.indexOf("beacon('budget'", i);
   ok(prepAt > i && budgetAt > prepAt,
      '3 the removal lives in the /pl/restored task (before /budget)');
   /* pdet=2 stays opt-in/iso-only */
@@ -785,7 +785,7 @@ ok(/finally\{\s*try\{\s*if\(r39wasArmed===false && window\.disarmWin\)\s*window\
      src.indexOf("r39rd0(XA-0x08n)===0n", ip) > ip,
      '7 the park is VERIFIED (write 0 + readback 0) and books the prior ' +
      'value in /hdrpark {ok, was}');
-  ok(src.indexOf("PLTAG+'/hdrpark'") > 0,
+  ok(src.indexOf("beacon('hdrpark'") > 0,
      '7 the park books its own /hdrpark beacon');
   /* the warm-up: BOTH the row loop and mountSys pre-reify the Intl
      statics (P1.9) -- they live in the GLUE (nc-native.js), not the page */

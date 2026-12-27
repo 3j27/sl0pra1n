@@ -333,13 +333,13 @@ function runCase(opt) {
   };
   return {
     heap, R, DP, DP2, SP, SP2, CEL, XA, arrCell: ARRC, marks, beacons, faults, reads, q, doc,
-    rep0d: payload(/\/rep0d$/), rep1d: payload(/\/rep1d$/), rep2d: payload(/\/rep2d$/),
+    rep0d: payload(/(?:^|\/)rep0d$/), rep1d: payload(/(?:^|\/)rep1d$/), rep2d: payload(/(?:^|\/)rep2d$/),
     retargets: retargets, vf: () => __vf, grows: () => grows,
-    rep1e: payload(/\/rep1e$/),
+    rep1e: payload(/(?:^|\/)rep1e$/),
     /* nc44: the deeper pass (i>=100) is its own beacon (/rep1e) so that neither
        pass can truncate the other in the 3500-character beacon URL. */
     rec: (i) => {
-      for (const d of [payload(/\/rep1d$/), payload(/\/rep1e$/)]) {
+      for (const d of [payload(/(?:^|\/)rep1d$/), payload(/(?:^|\/)rep1e$/)]) {
         if (d && d.recs) { const r = d.recs.find((x) => x.i === i); if (r) return r; }
       }
       return null;

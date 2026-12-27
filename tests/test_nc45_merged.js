@@ -337,14 +337,14 @@ function runCase(opt) {
       if (re.test(beacons[i][0])) { try { return JSON.parse(beacons[i][1]); } catch (e) { return null; } }
     return null;
   };
-  const rep1d = payload(/\/rep1d$/), rep1e = payload(/\/rep1e$/);
+  const rep1d = payload(/(?:^|\/)rep1d$/), rep1e = payload(/(?:^|\/)rep1e$/);
   const recsOf = (d) => (d && d.recs) || [];
   const allRecs = () => recsOf(rep1d).concat(recsOf(rep1e));
   return {
     heap, R, XA, DP0, SP0, CEL0, DP1, SP1, DP2, FSP, SPS, marks, beacons, faults,
     reads, q, grows: () => grows,
-    rep0d: payload(/\/rep0d$/), rep1d, rep1e,
-    rep1s: payload(/\/rep1s$/), rep2d: payload(/\/rep2d$/),
+    rep0d: payload(/(?:^|\/)rep0d$/), rep1d, rep1e,
+    rep1s: payload(/(?:^|\/)rep1s$/), rep2d: payload(/(?:^|\/)rep2d$/),
     rec: (i) => allRecs().find((x) => x.i === i) || null,
     anyRec: (pred) => allRecs().find(pred) || null
   };

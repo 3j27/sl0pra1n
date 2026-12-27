@@ -25,6 +25,7 @@ sys.path.insert(0, ROOT)
 import pwn_preflight as P       # noqa: E402
 import pwn_cli as C            # noqa: E402
 import pwn_reroll as R         # noqa: E402
+import pwn_backend_air as B    # noqa: E402
 
 N = [0]
 
@@ -54,50 +55,61 @@ def fake_cfg(tmp, boot_expect=""):
         boot_expect=boot_expect)
 
 
-# ---------------------------------------------------------------- allocator
+# ---------------------------------------------------------------- tagless
 def test_allocator(tmp):
-    data = os.path.join(tmp, "alloc", "data")
-    runs = os.path.join(data, "runs")
-    os.makedirs(runs)
-    os.makedirs(os.path.join(runs, "pf1000a"))     # old dir must not be scanned
-    with open(os.path.join(data, "beacons.log"), "w") as fh:
-        fh.write('1.2.3.4 "POST /beacon/pf1001b%2FprobeD?%7B%22D%22%3A%220x0%22%7D'
-                 ' HTTP/1.1" 204 -\n')
-    ok(not hasattr(P, "tag_taken") and not hasattr(P, "prefix_free") and
-       not hasattr(P, "_seen_tags"),
-       "alloc: historical tag-reuse scan helpers removed")
-    a = P.TagAllocator(data, seed=1000)
-    ok(a.alloc() == "pf1000",
-       "alloc: O(1) seed allocator does not scan old logs/run dirs")
-    ok(a.alloc() == "pf1001", "alloc: cursor is strictly increasing")
-    a.note_used("pf1001")
-    ok(a.alloc() == "pf1002", "alloc: note_used stays in-memory/no rescans")
+    ok(not hasattr(P, "TagAllocator") and not hasattr(P, "PROBE_TAG_BASE")
+       and not hasattr(P, "GLOBAL_BEACON_TAGS") and
+       not hasattr(P, "active_tags") and not hasattr(P, "active_tag_times"),
+       "alloc: per-run tag allocator and active-tag guards removed")
+    ok(P.attach_url("https://example.test:8443", "probe=1")
+       == "https://example.test:8443/r?probe=1",
+       "alloc: short attach URL is tagless /r?levers")
+    ok(P.attach_url("https://example.test:8443/", "")
+       == "https://example.test:8443/r",
+       "alloc: empty levers leaves bare /r")
 
 
 # ------------------------------------------------------------- probe parsing
 def test_probe_parse(tmp):
-    p = os.path.join(tmp, "beacons.log")
-    with open(p, "w") as fh:
-        fh.write('192.0.2.240 "POST /beacon/pfx1a%2FprobeD?%7B%22D%22%3A'
-                 '%220x0%22%7D HTTP/1.1" 204 -\n')
-        fh.write('192.0.2.240 "POST /beacon/pfx2a%2FprobeD?%7B%22D%22%3A'
-                 '%220x11197c6a0%22%7D HTTP/1.1" 204 -\n')
-        fh.write('1.2.3.4 "POST /beacon/pfx3a/probeD?{"D":"0x1148c0d00"}'
-                 ' HTTP/1.1" 204 -\n')
-        fh.write('1.2.3.4 "POST /beacon/pfx4a%2FprobeD?%7B%22D%22%3A%220xabc'
-                 '\n')
-        fh.write('1.2.3.4 "POST /beacon/pfx5a%2FD?%7B%22D%22%3A%220x0%22%7D'
-                 ' HTTP/1.1" 204 -\n')
-    ok(P.find_probe_d(p, "pfx1a") == "0x0", "parse: encoded bad draw D=0x0")
-    ok(P.find_probe_d(p, "pfx2a") == "0x11197c6a0",
-       "parse: encoded good draw D=0x11197c6a0")
-    ok(P.find_probe_d(p, "pfx3a") == "0x1148c0d00",
+    base = os.path.join(tmp, "pp")
+    os.makedirs(base)
+    def wf(name, rows):
+        p = os.path.join(base, name)
+        with open(p, "w") as fh:
+            for r in rows:
+                fh.write(r)
+        return p
+    p_bad = wf("bad.log", [
+        '192.0.2.240 "POST /beacon/pfx1a%2FprobeD?%7B%22D%22%3A'
+        '%220x0%22%7D HTTP/1.1" 204 -\n'])
+    p_good = wf("good.log", [
+        '192.0.2.240 "POST /beacon/probeD?%7B%22D%22%3A'
+        '%220x11197c6a0%22%7D HTTP/1.1" 204 -\n'])
+    p_lit = wf("lit.log", [
+        '1.2.3.4 "POST /beacon/probeD?{"D":"0x1148c0d00"}'
+        ' HTTP/1.1" 204 -\n'])
+    p_trunc = wf("trunc.log", [
+        '1.2.3.4 "POST /beacon/probeD?%7B%22D%22%3A%220xabc\n'])
+    p_d = wf("d.log", [
+        '1.2.3.4 "POST /beacon/D?%7B%22D%22%3A%220x0%22%7D'
+        ' HTTP/1.1" 204 -\n'])
+    ok(P.find_probe_d(p_bad) == "0x0", "parse: encoded bad draw D=0x0")
+    ok(P.find_probe_d(p_good) == "0x11197c6a0",
+       "parse: encoded tagless good draw D=0x11197c6a0")
+    ok(P.find_probe_d(p_lit) == "0x1148c0d00",
        "parse: literal-slash raw row decoded")
-    ok(P.find_probe_d(p, "pfx4a") == "0xabc",
+    ok(P.find_probe_d(p_trunc) == "0xabc",
        "parse: truncated payload falls back to regex")
-    ok(P.find_probe_d(p, "pfx5a") is None,
+    ok(P.find_probe_d(p_d) is None,
        "parse: /D row is not a /probeD row")
-    ok(P.find_probe_d(p, "nosuch") is None, "parse: unseen tag -> None")
+    ok(P.find_probe_d(wf("empty.log", [])) is None,
+       "parse: no probeD -> None")
+    # legacy tagged probeD still parses read-only
+    p_leg = wf("leg.log", [
+        '1.2.3.4 "POST /beacon/g1a%2FprobeD?%7B%22D%22%3A%220x99%22%7D'
+        ' HTTP/1.1" 204 -\n'])
+    ok(P.find_probe_d(p_leg) == "0x99",
+       "parse: historical tagged probeD still decoded read-only")
     ok(P.verdict("0x0") == "BAD-DRAW", "verdict: 0x0 is BAD-DRAW")
     ok(P.verdict("0") == "BAD-DRAW", "verdict: 0 is BAD-DRAW")
     ok(P.verdict("0x11197c6a0") == "GOOD", "verdict: nonzero is GOOD")
@@ -127,16 +139,13 @@ class FakeBk(object):
 def _fake_probe(results):
     seq = list(results)
 
-    def probe_fn(cfg, sink, alloc, extra=None, timeout=None, boot_expect=""):
-        prefix = alloc.alloc(P.PROBE_TAG_BASE)
-        alloc.note_used(prefix)
-        tag = prefix + "a"
+    def probe_fn(cfg, sink, extra=None, timeout=None, boot_expect=""):
         verdict_, d = seq.pop(0)
-        R.BootLedger(cfg.state).append_probe(tag, boot_expect, d or "none",
+        R.BootLedger(cfg.state).append_probe(boot_expect, d or "none",
                                              verdict_)
 
         async def _done():
-            return {"tag": tag, "prefix": prefix, "rc": 0, "d": d,
+            return {"at": time.time(), "rc": 0, "d": d,
                     "verdict": verdict_, "boot": boot_expect}
         return _done()
     return probe_fn
@@ -147,23 +156,21 @@ def test_gate(tmp):
     os.makedirs(cfg.data)
     sink = FakeSink()
     bk = FakeBk(["BOOT-A"])
-    alloc = P.TagAllocator(cfg.data, seed=5000)
     res = asyncio.run(P.run_gate(
-        cfg, sink, max_probes=3, seed=5000, bk=bk, alloc=alloc,
-        confirm_probes=1,
+        cfg, sink, max_probes=3, bk=bk, confirm_probes=1,
         probe_fn=_fake_probe([("BAD-DRAW", "0x0"), ("GOOD", "0x111")])))
     ok(res["verdict"] == "GOOD", "gate: second probe GOOD ends the gate")
     ok(res["rerolls"] == 0, "gate: no reroll without --reroll")
     ok(len(res["history"]) == 2, "gate: two probes in history")
-    ok([h["tag"] for h in res["history"]] == ["pf5000a", "pf5001a"],
-       "gate: every attempt gets a fresh tag")
+    ok([h["attempt"] for h in res["history"]] == [1, 2],
+       "gate: every attempt is numbered in history")
     lock = R.BootLock(res["lock_path"]).read()
     ok(lock.get("session") == "BOOT-A" and lock.get("draw") == "0x111",
        "gate: GOOD locks the boot session + draw")
     rows = R.BootLedger(cfg.state).probes()
-    ok(len(rows) == 2 and rows[0][4] == "BAD-DRAW" and rows[1][4] == "GOOD"
-       and rows[0][3] == "0x0" and rows[1][3] == "0x111",
-       "gate: probes.tsv has both verdicts")
+    ok(len(rows) == 2 and rows[0][3] == "BAD-DRAW" and rows[1][3] == "GOOD"
+       and rows[0][2] == "0x0" and rows[1][2] == "0x111",
+       "gate: probes.tsv has both verdicts (timestamp/boot columns)")
     ok(res["locked"] is True and res["stop"] is False,
        "gate: GOOD is locked and not stopped")
 
@@ -181,7 +188,7 @@ def test_gate(tmp):
         async def bk_boot_id(self):
             return boots[min(len(calls), len(boots) - 1)]
     res = asyncio.run(P.run_gate(
-        cfg2, FakeSink(), max_probes=5, seed=6000, reroll=True,
+        cfg2, FakeSink(), max_probes=5, reroll=True,
         reroll_max=2, unlock=True, bk=StepBk(), confirm_probes=1,
         probe_fn=_fake_probe([("BAD-DRAW", "0x0"), ("BAD-DRAW", "0x0"),
                               ("BAD-DRAW", "0x0"), ("BAD-DRAW", "0x0"),
@@ -198,7 +205,7 @@ def test_gate(tmp):
     cfg3 = fake_cfg(os.path.join(tmp, "c"))
     os.makedirs(cfg3.data)
     res = asyncio.run(P.run_gate(
-        cfg3, FakeSink(), max_probes=2, seed=7000, bk=FakeBk(["BOOT-X"]),
+        cfg3, FakeSink(), max_probes=2, bk=FakeBk(["BOOT-X"]),
         probe_fn=_fake_probe([("BAD-DRAW", "0x0"), ("BAD-DRAW", "0x0")])))
     ok(res["verdict"] == "BAD-DRAW" and res["stop"] is True,
        "gate: no good draw with fallback=stop stops")
@@ -220,15 +227,15 @@ def test_gate_unknown_and_lock_conflict(tmp):
         return {"ok": True, "old": "BOOT-U", "new": "BOOT-V", "reason": ""}
     sink = FakeSink()
     res = asyncio.run(P.run_gate(
-        cfg, sink, max_probes=3, seed=8500, reroll=True, reroll_max=2,
+        cfg, sink, max_probes=3, reroll=True, reroll_max=2,
         bk=FakeBk(["BOOT-U"]), confirm_probes=1,
         probe_fn=_fake_probe([("UNKNOWN", ""), ("GOOD", "0x111")]),
         reroll_fn=reroll_fn))
     ok(calls == [], "unknown: UNKNOWN probe never triggers a reroll")
     ok(res["verdict"] == "GOOD" and res["rerolls"] == 0,
        "unknown: same-boot reprobe reaches GOOD without a reboot")
-    ok([h["tag"] for h in res["history"]] == ["pf8500a", "pf8501a"],
-       "unknown: reprobe still uses a fresh tag")
+    ok([h["attempt"] for h in res["history"]] == [1, 2],
+       "unknown: reprobe is numbered (no tag)")
 
     # UNKNOWN-only stops boot-undecided, still no reroll
     cfg2 = fake_cfg(os.path.join(tmp, "unk2"))
@@ -240,7 +247,7 @@ def test_gate_unknown_and_lock_conflict(tmp):
         return {"ok": True, "old": "BOOT-U", "new": "BOOT-V", "reason": ""}
     sink2 = FakeSink()
     res = asyncio.run(P.run_gate(
-        cfg2, sink2, max_probes=2, seed=8600, reroll=True, reroll_max=2,
+        cfg2, sink2, max_probes=2, reroll=True, reroll_max=2,
         bk=FakeBk(["BOOT-U"]), confirm_probes=1,
         probe_fn=_fake_probe([("UNKNOWN", ""), ("UNKNOWN", "")]),
         reroll_fn=reroll_fn2))
@@ -265,7 +272,7 @@ def test_gate_unknown_and_lock_conflict(tmp):
                 "reason": "boot BOOT-L is locked GOOD (draw=0xaaa) -- no reboot"}
     sink3 = FakeSink()
     res = asyncio.run(P.run_gate(
-        cfg3, sink3, max_probes=3, seed=8700, reroll=True, reroll_max=2,
+        cfg3, sink3, max_probes=3, reroll=True, reroll_max=2,
         bk=FakeBk(["BOOT-L"]), confirm_probes=2, settle=0,
         probe_fn=_fake_probe([("BAD-DRAW", "0x0"), ("GOOD", "0xbbb"),
                               ("GOOD", "0xccc")]),
@@ -289,7 +296,7 @@ def test_gate_unknown_and_lock_conflict(tmp):
         return {"ok": True, "old": "BOOT-L", "new": "BOOT-M", "reason": ""}
     sink3b = FakeSink()
     res3b = asyncio.run(P.run_gate(
-        cfg3b, sink3b, max_probes=3, seed=8750, reroll=True, reroll_max=2,
+        cfg3b, sink3b, max_probes=3, reroll=True, reroll_max=2,
         bk=FakeBk(["BOOT-L"]), confirm_probes=1,
         probe_fn=_fake_probe([("BAD-DRAW", "0x0"), ("BAD-DRAW", "0x0")]),
         reroll_fn=reroll_lock3b))
@@ -311,7 +318,7 @@ def test_gate_unknown_and_lock_conflict(tmp):
     R.BootLock(R.lock_path(cfg4)).write("BOOT-L", draw="0xaaa",
                                         evidence=["pf0a"])
     res = asyncio.run(P.run_gate(
-        cfg4, FakeSink(), max_probes=2, seed=8800, reroll=True, reroll_max=2,
+        cfg4, FakeSink(), max_probes=2, reroll=True, reroll_max=2,
         bk=FakeBk(["BOOT-L"]), confirm_probes=1,
         probe_fn=_fake_probe([("BAD-DRAW", "0x0"), ("BAD-DRAW", "0x0")]),
         reroll_fn=reroll_lock))
@@ -332,7 +339,7 @@ def test_gate_confirm(tmp):
     cfg = fake_cfg(os.path.join(tmp, "cf"))
     os.makedirs(cfg.data)
     res = asyncio.run(P.run_gate(
-        cfg, FakeSink(), max_probes=3, seed=8000, bk=FakeBk(["BOOT-A"]),
+        cfg, FakeSink(), max_probes=3, bk=FakeBk(["BOOT-A"]),
         settle=7.5, sleep=fake_sleep,
         probe_fn=_fake_probe([("GOOD", "0x111"), ("GOOD", "0x112")])))
     ok(res["verdict"] == "GOOD" and len(res["history"]) == 2,
@@ -342,8 +349,8 @@ def test_gate_confirm(tmp):
     ok(sleeps == [7.5], "confirm: the settle gap runs between the probes")
     lock = R.BootLock(res["lock_path"]).read()
     ok(lock.get("draw") == "0x112" and
-       lock.get("evidence") == ["pf8000a", "pf8001a"],
-       "confirm: the lock carries the stable draw and both tags")
+       lock.get("evidence") == ["attempt-1", "attempt-2"],
+       "confirm: the lock carries the stable draw and both attempt labels")
 
     # GOOD then BAD -> treated as BAD-DRAW, the reroll loop continues
     cfg2 = fake_cfg(os.path.join(tmp, "cf2"))
@@ -359,7 +366,7 @@ def test_gate_confirm(tmp):
         async def bk_boot_id(self):
             return boots[min(len(calls), len(boots) - 1)]
     res = asyncio.run(P.run_gate(
-        cfg2, FakeSink(), max_probes=6, seed=8100, reroll=True,
+        cfg2, FakeSink(), max_probes=6, reroll=True,
         reroll_max=1, bk=StepBk(), settle=0, sleep=fake_sleep,
         probe_fn=_fake_probe([("GOOD", "0x1"), ("BAD-DRAW", "0x0"),
                               ("BAD-DRAW", "0x0"),
@@ -378,7 +385,7 @@ def test_gate_confirm(tmp):
     cfg3 = fake_cfg(os.path.join(tmp, "cf3"))
     os.makedirs(cfg3.data)
     res = asyncio.run(P.run_gate(
-        cfg3, FakeSink(), max_probes=3, seed=8200, bk=FakeBk(["BOOT-C"]),
+        cfg3, FakeSink(), max_probes=3, bk=FakeBk(["BOOT-C"]),
         confirm_probes=1, settle=0, sleep=fake_sleep,
         probe_fn=_fake_probe([("GOOD", "0x9")])))
     ok(res["verdict"] == "GOOD" and len(res["history"]) == 1 and
@@ -394,7 +401,7 @@ def test_gate_confirm(tmp):
         async def bk_boot_id(self):
             return moved.pop(0)
     res = asyncio.run(P.run_gate(
-        cfg4, FakeSink(), max_probes=4, seed=8300, bk=MoveBk(),
+        cfg4, FakeSink(), max_probes=4, bk=MoveBk(),
         settle=0, sleep=fake_sleep,
         probe_fn=_fake_probe([("GOOD", "0xa"), ("GOOD", "0xb"),
                               ("GOOD", "0xc")])))
@@ -405,7 +412,7 @@ def test_gate_confirm(tmp):
     cfg5 = fake_cfg(os.path.join(tmp, "cf5"))
     os.makedirs(cfg5.data)
     res = asyncio.run(P.run_gate(
-        cfg5, FakeSink(), max_probes=1, seed=8400, bk=FakeBk(["BOOT-D"]),
+        cfg5, FakeSink(), max_probes=1, bk=FakeBk(["BOOT-D"]),
         settle=0, sleep=fake_sleep,
         probe_fn=_fake_probe([("GOOD", "0xd")])))
     ok(res["verdict"] == "UNCONFIRMED" and res["stop"] is True and
@@ -467,8 +474,8 @@ def test_eval(tmp):
 # ----------------------------------------------------------------- defuse
 def _defuse_row(tag, payload_str):
     enc = urllib.parse.quote(payload_str, safe="")
-    return ('192.0.2.240 "POST /beacon/%s%%2Fdefuse?%s HTTP/1.1" 204 -\n'
-            % (tag, enc))
+    return ('192.0.2.240 "POST /beacon/defuse?%s HTTP/1.1" 204 -\n'
+            % enc)
 
 
 def test_defuse(tmp):
@@ -483,8 +490,9 @@ def test_defuse(tmp):
         fh.write(_defuse_row("g1a", good))
         fh.write('1.2.3.4 "POST /beacon/g2a%2FD?%7B%22D%22%3A%220x1%22%7D'
                  ' HTTP/1.1" 204 -\n')
-    tag, line = C.last_defuse_line(f, prefix="g1")
-    ok(tag == "g1a", "defuse: last row for prefix picked (got %s)" % tag)
+    line = C.last_defuse_line(f)
+    ok(line is not None and "0x10f234680" in line,
+       "defuse: last /defuse row picked (tagless path)")
     fields, trunc, _raw = C.parse_defuse(line)
     v = C.judge_defuse(fields, trunc)
     ok(trunc is False and fields.get("cleared") == 12,
@@ -507,23 +515,23 @@ def test_defuse(tmp):
     vc = C.judge_defuse(fc, tc)
     ok(tc is True and vc["all_clear"] is False,
        "defuse: truncated row is flagged, not passed")
-    tag2, line2 = C.last_defuse_line(f)
-    ok(tag2 == "g1a", "defuse: no prefix picks the newest /defuse row")
-    tag3, line3 = C.last_defuse_line(f, prefix="zz")
-    ok(line3 is None, "defuse: unknown prefix -> none")
+    line2 = C.last_defuse_line(f)
+    ok(line2 == line, "defuse: newest /defuse row returned")
+    empty = os.path.join(tmp, "nodefuse.log")
+    with open(empty, "w") as fh:
+        fh.write('1.2.3.4 "POST /beacon/D?%7B%22D%22%3A%220x1%22%7D HTTP/1.1" 204 -\n')
+    ok(C.last_defuse_line(empty) is None, "defuse: no row -> None")
 
     # the CLI prints the verdict and returns the right exit code
     fg = types.SimpleNamespace(ROOT=ROOT)
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        rc = C.cmd_defuse(fg, ["--data", os.path.dirname(f),
-                               "--file", f, "--prefix", "g1"])
+        rc = C.cmd_defuse(fg, ["--data", os.path.dirname(f), "--file", f])
     ok(rc == 0 and "ALL-CLEAR" in buf.getvalue(),
        "defuse: CLI exits 0 on ALL-CLEAR")
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        rc = C.cmd_defuse(fg, ["--data", os.path.dirname(f), "--file", f,
-                               "--prefix", "nope"])
+        rc = C.cmd_defuse(fg, ["--data", os.path.dirname(f), "--file", empty])
     ok(rc == 1 and "DEFUSE none" in buf.getvalue(),
        "defuse: CLI exits 1 when no defuse row exists")
 
@@ -581,7 +589,7 @@ def test_defuse_nested(tmp):
     fg = types.SimpleNamespace(ROOT=ROOT)
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        rc = C.cmd_defuse(fg, ["--data", tmp, "--file", f, "--prefix", "g5"])
+        rc = C.cmd_defuse(fg, ["--data", tmp, "--file", f])
     ok(rc == 0 and "ALL-CLEAR" in buf.getvalue() and
        "NOT-ALL-CLEAR" not in buf.getvalue(),
        "defuse: CLI exits 0 on the nested restored row")
@@ -591,31 +599,31 @@ def test_defuse_nested(tmp):
 def test_status(tmp):
     data = os.path.join(tmp, "statusdata")
     os.makedirs(os.path.join(data, "state"))
-    os.makedirs(os.path.join(data, "runs", "g9a", "eval"))
+    os.makedirs(os.path.join(data, "runs", "pass-1", "eval"))
     with open(os.path.join(data, "state", "pwn.pid"), "w") as fh:
         fh.write("%d\n" % os.getpid())
     R.BootLock(os.path.join(data, "state", "boot-lock.json")).write(
-        "BOOT-Z", draw="0x123", evidence=["pf1a"])
+        "BOOT-Z", draw="0x123", evidence=["attempt-1"])
     with open(os.path.join(data, "beacons.log"), "w") as fh:
-        fh.write('127.0.0.1 "GET /beacon/g9a/drv/holdprobe?%7B%22alive%22%3A'
+        fh.write('127.0.0.1 "GET /beacon/drv/holdprobe?%7B%22alive%22%3A'
                  'true%2C%22t%22%3A820.3%7D HTTP/1.1" 204 -\n')
-        fh.write('127.0.0.1 "GET /beacon/g9a/drv/cap?%7B%22D%22%3A%220x1%22'
+        fh.write('127.0.0.1 "GET /beacon/drv/cap?%7B%22D%22%3A%220x1%22'
                  '%7D HTTP/1.1" 204 -\n')
-    open(os.path.join(data, "runs", "g9a", "eval", "ctl.sock"), "w").close()
-    with open(os.path.join(data, "runs", "g9a", "gates.json"), "w") as fh:
+    open(os.path.join(data, "runs", "pass-1", "eval", "ctl.sock"), "w").close()
+    with open(os.path.join(data, "runs", "pass-1", "gates.json"), "w") as fh:
         json.dump({"install_ok": True, "selftest_ok": True,
                    "phasec_ok": True, "all_ok": True}, fh)
     rep = C.status_report(data)
     ok(rep["pwn_pid"] == os.getpid() and rep["pwn_alive"] is True,
        "status: pwn pid alive from state/pwn.pid")
     ok(rep["lock"]["session"] == "BOOT-Z", "status: boot lock read")
-    ok(rep["hold"]["tag"] == "g9a" and '"alive":true' in rep["hold"]["payload"],
+    ok('"alive":true' in rep["hold"]["payload"],
        "status: last holdprobe row decoded")
-    ok(rep["cap"]["tag"] == "g9a" and '"D":"0x1"' in rep["cap"]["payload"],
+    ok('"D":"0x1"' in rep["cap"]["payload"],
        "status: last cap row decoded")
-    ok(rep["eval_sock"] and rep["eval_sock"].endswith("g9a/eval/ctl.sock"),
+    ok(rep["eval_sock"] and rep["eval_sock"].endswith("pass-1/eval/ctl.sock"),
        "status: eval socket found")
-    ok(rep["newest_run"] == "g9a", "status: newest run dir named")
+    ok(rep["newest_run"] == "pass-1", "status: newest run dir named")
     ok(rep["gates"] and rep["gates"].get("all_ok") is True,
        "status: gated install/selftest/phasec evidence is surfaced")
     fg = types.SimpleNamespace(ROOT=ROOT)
@@ -656,10 +664,10 @@ def test_help_and_dispatch():
     ok("c43try-" not in page and "q.get('retry')" not in page and
        "location.reload" not in page,
        "retry: page-level retry/self-reload removed from w18 page")
-    ok("beacon(RUNID+'/nofake'" in page and
-       "beacon(RUNID+'/done',JSON.stringify({err:'no-fake'}))" in page and
-       "window.__done=true" in page,
-       "retry: nofake directly emits nofake + done err:no-fake")
+    ok("beacon('nofake'" in page and
+       "beacon('done',JSON.stringify({err:'no-fake'}))" in page and
+       "window.__done=true" in page and "RUNID" not in page,
+       "retry: nofake directly emits tagless nofake + done err:no-fake")
     restore_path = os.path.join(ROOT, "tools", "wznext", "restore.sh")
     if os.path.exists(restore_path):
         restore = open(restore_path, encoding="utf-8").read()
@@ -701,104 +709,77 @@ def test_help_and_dispatch():
         C.main = orig_cli_main
 
 
-# --------------------------------------------------- beacon tail / tags
+# --------------------------------------------------- beacon tail (tagless)
 def test_beacon_tail_and_tags(tmp):
     data = os.path.join(tmp, "taildata")
     os.makedirs(os.path.join(data, "runs"))
     bcn = os.path.join(data, "beacons.log")
     open(bcn, "w").close()
-    row1 = ('127.0.0.1 /beacon/t1a/pl/install?{"ret":true} 204 -\n')
     tail = P.BeaconTail(bcn, start_at_end=True)
-    ok(tail.read("t1a") == [], "tail: starts at EOF for a fresh tag")
+    ok(tail.read() == [], "tail: starts at EOF")
     with open(bcn, "a") as fh:
-        fh.write(row1)
-    evs = tail.read("t1a")
+        fh.write('127.0.0.1 /beacon/pl/install?{"ret":true} 204 -\n')
+    evs = tail.read()
     ok(len(evs) == 1 and evs[0]["stage"] == "pl/install" and
-       evs[0]["payload"].get("ret") is True,
-       "tail: incremental read parses JSON payload without full scan")
+       evs[0]["payload"].get("ret") is True and "tag" not in evs[0],
+       "tail: incremental read parses tagless JSON payload")
     with open(bcn, "a") as fh:
-        fh.write("127.0.0.1 /beacon/t1a/D?{\"D\":\"0x1\"}")  # torn line
-    ok(tail.read("t1a") == [], "tail: incomplete line waits for newline")
+        fh.write('127.0.0.1 /beacon/D?{"D":"0x1"}')  # torn line
+    ok(tail.read() == [], "tail: incomplete line waits for newline")
     with open(bcn, "a") as fh:
         fh.write("\n")
-    evs = tail.read("t1a")
+    evs = tail.read()
     ok(len(evs) == 1 and evs[0]["stage"] == "D",
        "tail: torn line is consumed whole once newline arrives")
+    # child frame fixed id path
+    with open(bcn, "a") as fh:
+        fh.write('127.0.0.1 /beacon/f1/stage/uc1?{"st":"uc1"} 204 -\n')
+    evs = tail.read()
+    ok(len(evs) == 1 and evs[0]["stage"] == "stage/uc1" and
+       evs[0]["frame"] == "f1",
+       "tail: fixed child frame id parses as frame + stage/uc1")
     # rotation: replace with a new inode
     tmpf = bcn + ".new"
     with open(tmpf, "w") as fh:
-        fh.write("127.0.0.1 /beacon/t1a/pool?{\"b\":1} 204 -\n")
+        fh.write('127.0.0.1 /beacon/pool?{"b":1} 204 -\n')
     os.replace(tmpf, bcn)
-    evs = tail.read("t1a")
+    evs = tail.read()
     ok(len(evs) == 1 and evs[0]["stage"] == "pool",
        "tail: replaced/rotated file restarts at offset 0")
-    # truncation (shorter than the old offset)
     with open(bcn, "w") as fh:
-        fh.write("127.0.0.1 /beacon/t1a/D?{} 204 -\n")
-    evs = tail.read("t1a")
+        fh.write("127.0.0.1 /beacon/D?{} 204 -\n")
+    evs = tail.read()
     ok(len(evs) == 1 and evs[0]["stage"] == "D",
        "tail: truncated file restarts at offset 0")
-    # active tags / duplicate detection
+    # shared nc glue rows are tagless stages; legacy tagged nc also parses
     now = time.time()
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(now))
-    with open(bcn, "a") as fh:
-        fh.write("%s 127.0.0.1 /beacon/old1a/pool?{\"b\":1} 204 -\n" % stamp)
-    with open(os.path.join(data, "w18-events.jsonl"), "a") as fh:
-        fh.write(json.dumps({"ts": stamp, "kind": "req",
-                             "path": "/w18-gcquiet4-gck-quiet2-pq.html",
-                             "tag": "new2a"}) + "\n")
-        fh.write(json.dumps({"ts": stamp, "kind": "fq", "tag": "fqonly9a",
-                             "epoch": 123.0, "verified": True}) + "\n")
-    with open(bcn, "a") as fh:
-        fh.write("%s 127.0.0.1 /beacon/nc%%2Fdone?23 204 -\n" % stamp)
     ev_nc = P.parse_beacon_line(
-        "%s 127.0.0.1 /beacon/nc%%2Fdone?23 204 -" % stamp)
-    ok(ev_nc and ev_nc.get("tag") == "nc" and
-       ev_nc.get("stage") == "nc/done",
-       "beacons: shared nc beacon keeps nc/done stage")
-    tags = P.active_tags(data, now=now, window_s=60)
-    ok("old1a" in tags and "new2a" in tags and "nc" not in tags,
-       "tags: active_tags sees recent beacon and event tags, ignores shared "
-       "glue tag nc")
-    ok("fqonly9a" not in tags,
-       "tags: active_tags ignores kind=fq epoch rows (no DUPLICATE_TAG "
-       "livelock from FQ bookkeeping)")
-    ok(P.active_tags(data, now=now, window_s=60, since=now + 1) == [],
-       "tags: activity before the verified FQ epoch is stale residue, not "
-       "a competing active tag")
-    tail2 = P.BeaconTail(bcn, start_at_end=True)
-    with open(bcn, "a") as fh:
-        fh.write("%s 127.0.0.1 /beacon/nc%%2Fdone?23 204 -\n" % stamp)
-        fh.write("%s 127.0.0.1 /beacon/other9a/pool?{} 204 -\n" % stamp)
-    evs2 = tail2.read("t1a", extra_tags=("nc",))
-    ok(len(evs2) == 1 and evs2[0].get("tag") == "nc" and
-       evs2[0].get("stage") == "nc/done",
-       "tail: extra_tags includes nc glue rows while still filtering foreign "
-       "page tags")
-    ok(not hasattr(P, "tag_used"),
-       "tags: full-history tag_used scan removed")
-    # regression: multi-MB tail seek landing mid-row must not treat a
-    # truncated/untimestamped fragment as unconditionally active.
+        "%s 127.0.0.1 /beacon/nc/done?23 204 -" % stamp)
+    ok(ev_nc and ev_nc.get("stage") == "nc/done" and
+       ev_nc.get("frame") == "" and "tag" not in ev_nc,
+       "beacons: nc glue keeps nc/done stage on tagless path")
+    ev_leg = P.parse_beacon_line(
+        "%s 127.0.0.1 /beacon/g1a%%2Fpl%%2Finstall?%%7B%%22ret%%22%%3Atrue%%7D"
+        " 204 -" % stamp)
+    ok(ev_leg and ev_leg.get("stage") == "pl/install" and
+       ev_leg.get("legacy_tag") == "g1a",
+       "beacons: historical tagged path decoded read-only")
+    ok(not hasattr(P, "active_tags") and not hasattr(P, "active_tag_times"),
+       "beacons: active-tag / duplicate-tag scans removed")
+    # global tail window aligned to a line boundary
     reg = os.path.join(data, "reg")
     os.makedirs(reg, exist_ok=True)
     bpath = os.path.join(reg, "beacons.log")
-    partial_line = b'x' * 500 + b' /beacon/frag9a/pool?{"b":1} ' + b'A' * 500 + b"\n"
-    suffix_len = 2 * 1024 * 1024 - 600
     with open(bpath, "wb") as fh:
-        fh.write(partial_line)
-        fh.write(b"z" * suffix_len + b"\n")
-        fh.write(("127.0.0.1 /beacon/nots1a/pool?{} 204 -\n").encode())
-        fh.write(("%s 127.0.0.1 /beacon/recent1a/pool?{} 204 -\n"
+        fh.write(b"x" * 500 + b" /beacon/frag/pool?{} " + b"A" * 500 + b"\n")
+        fh.write(b"z" * 2000 + b"\n")
+        fh.write(("%s 127.0.0.1 /beacon/recent/pool?{} 204 -\n"
                   % stamp).encode())
-        old_stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ",
-                                  time.gmtime(now - 7200))
-        fh.write(("%s 127.0.0.1 /beacon/stale1a/pool?{} 204 -\n"
-                  % old_stamp).encode())
-    rtags = P.active_tags(reg, now=now, window_s=60)
-    ok("recent1a" in rtags, "tags: tail-seek regression finds recent tag")
-    ok("frag9a" not in rtags and "nots1a" not in rtags
-       and "stale1a" not in rtags,
-       "tags: truncated/untimestamped/stale rows are not active")
+    t2 = P.BeaconTail(bpath, tail_bytes=1024)
+    evs = t2.read()
+    ok(evs and evs[-1]["stage"] == "pool" and evs[-1]["raw"].startswith(stamp),
+       "tail: bounded tail_bytes starts on a complete line")
 
 
 # --------------------------------------------------------- attach probe
@@ -815,30 +796,23 @@ class _AttachBk(object):
     async def bk_boot_id(self):
         return self.boot
 
-    async def bk_clean_start(self, tag, run=None, hold_released=False):
-        self.clean.append(tag)
+    async def bk_clean_start(self, run=None, hold_released=False):
+        self.clean.append(run or "")
         ep = 1000.0 + len(self.clean)
-        self.epochs[tag] = ep
-        return {"ok": True, "verified": True, "tag": tag,
+        self.epochs[run or len(self.clean)] = ep
+        return {"ok": True, "verified": True,
                 "verdict": "VERIFIED", "epoch": ep,
                 "safari_pids": ["100"], "webcontent_pids": []}
 
     async def bk_open_url(self, url, run=None):
         self.opened.append(url)
-        tag = B.tag_of_url(url)
-        with open(self.beacons, "a") as fh:
-            for stage, payload in self.rows(tag):
-                fh.write("127.0.0.1 /beacon/%s/%s?%s 204 -\n"
-                         % (tag, stage, json.dumps(payload)))
-        return {"ok": True, "mode": "fake", "seen": True,
-                "verdict": "VERIFIED", "verified": True, "detail": ""}
-
-    async def bk_reboot(self):
-        self.reboots += 1
-        return (0, "", "")
-
-
-import pwn_backend_air as B  # noqa: E402
+        rows = self.rows() if callable(self.rows) else self.rows
+        for stage, payload in rows:
+            with open(self.beacons, "a") as fh:
+                fh.write("127.0.0.1 /beacon/%s?%s 204 -\n"
+                         % (stage, json.dumps(payload)))
+        return {"ok": True, "verdict": "VERIFIED", "verified": True,
+                "seen": True}
 
 
 def test_attach_probe_no_child(tmp):
@@ -856,9 +830,8 @@ def test_attach_probe_no_child(tmp):
     cfg.extra = ""
     cfg.http = False
     cfg.port = 8443
-    alloc = P.TagAllocator(data, seed=1200)
     bk = _AttachBk(os.path.join(data, "beacons.log"),
-                   lambda tag: [("probeD", {"D": "0x123"})])
+                   lambda: [("probeD", {"D": "0x123"})])
     old_exec = asyncio.create_subprocess_exec
 
     async def forbidden(*a, **k):
@@ -866,7 +839,7 @@ def test_attach_probe_no_child(tmp):
     asyncio.create_subprocess_exec = forbidden
     try:
         res = asyncio.run(P.run_probe_attach(
-            cfg, FakeSink(), alloc, extra="probe=1&skippool=1",
+            cfg, FakeSink(), extra="probe=1&skippool=1",
             timeout=5, attach_base=cfg.attach_server, bk=bk,
             sleep=lambda t: asyncio.sleep(0), early_death_s=15,
             now_fn=lambda: 1000.0, poll_s=0.01))
@@ -875,16 +848,16 @@ def test_attach_probe_no_child(tmp):
     ok(res["verdict"] == "GOOD" and res["mode"] == "attach",
        "attach: probe uses persistent server, no child spawned")
     ok(bk.opened and bk.opened[0].startswith(
-        "https://example.test:8443/r/pf1200a?"),
-       "attach: probe URL is <base>/r/<fresh-tag>?levers")
-    ok(alloc.alloc() == "pf1201", "attach: probe tag comes from TagAllocator")
+        "https://example.test:8443/r?"),
+       "attach: probe URL is <base>/r?levers (tagless)")
+    ok("u=" not in bk.opened[0] and "pf" not in bk.opened[0],
+       "attach: no tag in probe URL or state")
 
     # BAD-DRAW path
-    alloc2 = P.TagAllocator(data, seed=1300)
     bk2 = _AttachBk(os.path.join(data, "beacons.log"),
-                    lambda tag: [("probeD", {"D": "0x0"})])
+                    lambda: [("probeD", {"D": "0x0"})])
     res2 = asyncio.run(P.run_probe_attach(
-        cfg, FakeSink(), alloc2, extra="probe=1&skippool=1", timeout=5,
+        cfg, FakeSink(), extra="probe=1&skippool=1", timeout=5,
         attach_base=cfg.attach_server, bk=bk2,
         sleep=lambda t: asyncio.sleep(0), now_fn=lambda: 1000.0))
     ok(res2["verdict"] == "BAD-DRAW", "attach: D=0x0 probe is BAD-DRAW")
@@ -894,11 +867,10 @@ def test_attach_probe_no_child(tmp):
 
     async def fake_sleep(dt):
         clock[0] += dt
-    alloc3 = P.TagAllocator(data, seed=1400)
     bk3 = _AttachBk(os.path.join(data, "beacons.log"),
-                    lambda tag: [("s1built", {"bytes": 1})])
+                    lambda: [("s1built", {"bytes": 1})])
     res3 = asyncio.run(P.run_probe_attach(
-        cfg, FakeSink(), alloc3, extra="probe=1&skippool=1", timeout=420,
+        cfg, FakeSink(), extra="probe=1&skippool=1", timeout=420,
         attach_base=cfg.attach_server, bk=bk3, sleep=fake_sleep,
         early_death_s=15, now_fn=lambda: clock[0], poll_s=5))
     ok(res3["verdict"] == "UNKNOWN" and
@@ -946,8 +918,8 @@ def test_boot_lock_and_reroll(tmp):
 
 # ----------------------------------------------------------- hold proof
 def _beacon_line(tag, stage, payload):
-    return ("127.0.0.1 /beacon/%s/%s?%s 204 -\n"
-            % (tag, stage, json.dumps(payload)))
+    return ("127.0.0.1 /beacon/%s?%s 204 -\n"
+            % (stage, json.dumps(payload)))
 
 
 def _write_hold_beacons(path, tag, include=("gates", "restored", "nc",
@@ -980,7 +952,7 @@ def test_hold_proof_and_marker(tmp):
     os.makedirs(os.path.join(data, "runs", "g1a"))
     bcn = os.path.join(data, "beacons.log")
     _write_hold_beacons(bcn, "g1a")
-    proof = C.hold_verify_tag(data, "g1a", now=1000.0)
+    proof = C.hold_verify(data, now=1000.0)
     ok(proof["ok"] and proof["script_verified"] and
        not proof["eval_verified"] and
        proof["verified_level"] == "script-verified",
@@ -988,13 +960,13 @@ def test_hold_proof_and_marker(tmp):
     ok("window_sys" in proof["unverified"] and
        "halfboard" in proof["unverified"],
        "proof: missing eval is explicitly listed as unverified, never claimed")
-    ok(C.hold_write_marker(data, proof, url="https://x/r/g1a",
+    ok(C.hold_write_marker(data, proof, url="https://x/r",
                            boot="BOOT-A"),
        "proof: marker writes only for a passing proof")
     mk = C.hold_read_marker(data)
-    ok(mk and mk["tag"] == "g1a" and mk["script_verified"] is True and
+    ok(mk and "tag" not in mk and mk["script_verified"] is True and
        mk["eval_verified"] is False,
-       "proof: structured marker carries level/tag/boot/checks")
+       "proof: structured marker carries level/boot/checks (no tag)")
     C.hold_remove_marker(data)
     ok(C.hold_read_marker(data) is None, "proof: stale marker removal works")
 
@@ -1004,7 +976,7 @@ def test_hold_proof_and_marker(tmp):
     os.makedirs(os.path.join(data2, "runs", "g2a"))
     _write_hold_beacons(os.path.join(data2, "beacons.log"), "g2a",
                         include=("gates", "restored", "sum"))
-    bad = C.hold_verify_tag(data2, "g2a")
+    bad = C.hold_verify(data2)
     ok(bad["ok"] is False and not bad["script_verified"] and
        "defuse_all_clear" in bad["missing"] and
        "nc_done" in bad["missing"],
@@ -1019,9 +991,9 @@ def test_hold_proof_and_marker(tmp):
     os.makedirs(os.path.join(data3, "runs", "g3a"))
     bcn3 = os.path.join(data3, "beacons.log")
     with open(bcn3, "w") as fh:
-        fh.write("2026-12-23T19:00:00Z 127.0.0.1 /beacon/nc%2Fdone?23 "
+        fh.write("2026-12-23T19:00:00Z 127.0.0.1 /beacon/nc/done?23 "
                  "204 -\n")
-        fh.write("2026-12-23T20:00:00Z 127.0.0.1 /beacon/g3a/pool?%7B%22b%22"
+        fh.write("2026-12-23T20:00:00Z 127.0.0.1 /beacon/pool?%7B%22b%22"
                  "%3A1%7D 204 -\n")
         for st, pl in (("D", {"D": "0x123"}),
                        ("aftrigger", {"fired": True}),
@@ -1034,15 +1006,15 @@ def test_hold_proof_and_marker(tmp):
                                    "mapafter": "0x0"}),
                        ("budget", {"pops": 1}),
                        ("sum", {"ok": True})):
-            fh.write("2026-12-23T20:00:01Z 127.0.0.1 /beacon/g3a/%s?%s "
+            fh.write("2026-12-23T20:00:01Z 127.0.0.1 /beacon/%s?%s "
                      "204 -\n" % (st, json.dumps(pl)))
-    stale = C.hold_verify_tag(data3, "g3a")
+    stale = C.hold_verify(data3)
     ok(stale["ok"] is False and "nc_done" in stale["missing"],
        "proof: stale nc/done before the tag's first row is excluded")
     with open(bcn3, "a") as fh:
-        fh.write("2026-12-23T20:00:02Z 127.0.0.1 /beacon/nc%2Fdone?23 "
+        fh.write("2026-12-23T20:00:02Z 127.0.0.1 /beacon/nc/done?23 "
                  "204 -\n")
-    fresh = C.hold_verify_tag(data3, "g3a")
+    fresh = C.hold_verify(data3)
     ok(fresh["ok"] and fresh["checks"].get("nc_done") is True,
        "proof: nc-tagged nc/done after tag start satisfies nc_done")
 
@@ -1050,27 +1022,26 @@ def test_hold_proof_and_marker(tmp):
     good_eval = {"sys": "object", "sysKeys": 3, "pgS": "0x10",
                  "chainCompleted": True, "anchor": "x", "connState": "y",
                  "halfHash": "0xabc"}
-    pe = C.hold_verify_tag(data, "g1a", eval_fn=lambda t: good_eval)
+    pe = C.hold_verify(data, eval_fn=lambda: good_eval)
     ok(pe["ok"] and pe["eval_verified"] and
        pe["verified_level"] == "eval-verified",
        "proof: read-only eval result promotes to eval-verified")
     bad_eval = dict(good_eval, pgS="0x0")
-    pb = C.hold_verify_tag(data, "g1a", eval_fn=lambda t: bad_eval)
+    pb = C.hold_verify(data, eval_fn=lambda: bad_eval)
     ok(pb["ok"] is False and not pb["eval_verified"],
        "proof: eval failure fails closed even with script evidence")
-    pr = C.hold_verify_tag(data, "g1a", require_eval=True)
+    pr = C.hold_verify(data, require_eval=True)
     ok(pr["ok"] is False, "proof: require_eval without eval fails closed")
 
     fg = types.SimpleNamespace(ROOT=ROOT)
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        rc = C.cmd_holdcheck(fg, ["--data", data, "--tag", "g1a",
-                                  "--json"])
+        rc = C.cmd_holdcheck(fg, ["--data", data, "--json"])
     ok(rc == 0 and '"script_verified": true' in buf.getvalue(),
        "holdcheck CLI: passes with script evidence and prints JSON")
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        rc = C.cmd_holdcheck(fg, ["--data", data2, "--tag", "g2a"])
+        rc = C.cmd_holdcheck(fg, ["--data", data2])
     ok(rc == 1 and "HOLDCHECK" in buf.getvalue() and
        "missing:" in buf.getvalue(),
        "holdcheck CLI: missing evidence exits 1")
@@ -1086,17 +1057,30 @@ def test_hold_proof_and_marker(tmp):
     bcn4 = os.path.join(data4, "beacons.log")
     _write_hold_beacons(bcn4, "g4a")
     with open(bcn4, "a") as fh:
-        fh.write("2026-12-23T23:22:10Z 127.0.0.1 /beacon/g4a/probe?%7B%7D "
+        fh.write("2026-12-23T23:22:10Z 127.0.0.1 /beacon/probe?%7B%7D "
                  "204 -\n")
-        fh.write("2026-12-23T23:25:56Z 127.0.0.1 /beacon/g4a/nofake?"
+        fh.write("2026-12-23T23:25:56Z 127.0.0.1 /beacon/nofake?"
                  "%7B%22mism%22%3A0%7D 204 -\n")
-        fh.write("2026-12-23T23:25:56Z 127.0.0.1 /beacon/g4a/done?"
+        fh.write("2026-12-23T23:25:56Z 127.0.0.1 /beacon/done?"
                  "%7B%22err%22%3A%22no-fake%22%7D 204 -\n")
-    stale_after_reload = C.hold_verify_tag(data4, "g4a")
+    stale_after_reload = C.hold_verify(data4)
     ok(stale_after_reload["ok"] is False and
        not stale_after_reload["script_verified"] and
        "gate_install" in stale_after_reload["missing"],
        "proof: post-HOLD_OK page reload/nofake invalidates stale proof")
+
+    # A restored-tab chain that completed before our own page's later pool
+    # beacon must still count globally (the pool slice must not hide it).
+    data5 = os.path.join(tmp, "proofdata5")
+    os.makedirs(os.path.join(data5, "state"))
+    os.makedirs(os.path.join(data5, "runs", "g5a"))
+    bcn5 = os.path.join(data5, "beacons.log")
+    _write_hold_beacons(bcn5, "g5a")
+    with open(bcn5, "a") as fh:
+        fh.write(_beacon_line("g5a", "pool", {"b": 2}))
+    restored_ok = C.hold_verify(data5)
+    ok(restored_ok["ok"] and restored_ok["script_verified"],
+       "proof: restored-tab completion survives a later pool beacon")
 
 
 # ----------------------------------------------------- recovery state machine
@@ -1138,19 +1122,18 @@ class _RecBk(object):
         return {"ok": True, "verdict": "VERIFIED", "verified": True,
                 "seen": True}
 
-    async def bk_clean_start(self, tag, run=None, hold_released=False):
-        # Keep legacy `fq` bookkeeping for restore-only assertions while
+    async def bk_clean_start(self, run=None, hold_released=False):
         # clean_starts records every mandatory pre-open clean start.
-        self.clean_starts.append(tag)
+        self.clean_starts.append(run or "")
         if self.opened:
-            self.fq.append(tag)
-        return {"ok": True, "verified": True, "tag": tag,
+            self.fq.append(run or "")
+        return {"ok": True, "verified": True,
                 "verdict": "VERIFIED",
                 "epoch": 1000.0 + 0.001 * len(self.clean_starts),
                 "safari_pids": ["1"], "webcontent_pids": []}
 
-    async def bk_fresh(self, tag, run):
-        self.fq.append(tag)
+    async def bk_fresh(self, run):
+        self.fq.append(run or "")
         return ("1", "1", "1", "1")
 
     async def bk_reboot(self):
@@ -1175,8 +1158,8 @@ class _RecBk(object):
 
 
 def _ok_gate_result(tag="pf-gate", d="0x111", boot="BOOT-A"):
-    return {"verdict": "GOOD", "d": d, "tag": tag, "boot": boot,
-            "history": [{"tag": tag, "verdict": "GOOD", "d": d,
+    return {"verdict": "GOOD", "d": d, "boot": boot,
+            "history": [{"attempt": 1, "verdict": "GOOD", "d": d,
                          "boot": boot}],
             "confirms": [d], "confirm_probes": 1, "rerolls": 0,
             "stop": False, "reason": "", "locked": True,
@@ -1232,7 +1215,7 @@ def _rec_opts(**over):
              no_progress_s=1000.0, pass_timeout_s=100.0,
              proof_timeout_s=10.0, backoff_s=0.0, boot_check_s=100.0,
              active_window_s=1800.0, attach_base="https://example.test:8443",
-             tag_base="gh", seed=1000, skip_boot_gate=False,
+             tag_base="gh", skip_boot_gate=False,
              skip_health=True, json=True, dry_run=False, verify_only=False,
              clear_hold=False,
              pre_open_settle_s=0.0, no_pre_open=False)
@@ -1263,11 +1246,11 @@ def _emit_fn(cfg, tag):
     return emit
 
 
-def _append_hop(cfg, tag, ts="1970-01-01T00:16:40.000Z"):
+def _append_hop(cfg, tag=None, ts="1970-01-01T00:16:40.000Z"):
     with open(os.path.join(cfg.data, "w18-events.jsonl"), "a") as fh:
         fh.write(json.dumps({
-            "ts": ts, "kind": "req", "path": "/r/" + tag, "tag": tag,
-            "q": {"u": tag}, "method": "GET", "status": 302}) + "\n")
+            "ts": ts, "kind": "req", "path": "/r",
+            "q": {}, "method": "GET", "status": 302}) + "\n")
 
 
 def _get_fn(cfg, tag):
@@ -1280,8 +1263,8 @@ def _get_fn(cfg, tag):
         with open(os.path.join(cfg.data, "w18-events.jsonl"), "a") as fh:
             fh.write(json.dumps({
                 "ts": "1970-01-01T00:16:40.000Z", "kind": "req",
-                "path": "/w18-gcquiet4-gck-quiet2-pq.html", "tag": tag,
-                "q": {"u": tag}, "method": "GET",
+                "path": "/w18-gcquiet4-gck-quiet2-pq.html",
+                "q": {"os": "27.0"}, "method": "GET",
                 "status": 200}) + "\n")
     return get
 
@@ -1297,7 +1280,7 @@ def test_recovery_hold_and_proof(tmp):
 
         def emit_nc(stage, payload):
             with open(os.path.join(cfg.data, "beacons.log"), "a") as fh:
-                fh.write(_beacon_line("nc", stage, payload))
+                fh.write(_beacon_line("", "nc/" + stage, payload))
 
         holder.update(emit=emit, get=get, emit_nc=emit_nc)
         return [
@@ -1342,21 +1325,20 @@ def test_recovery_hold_and_proof(tmp):
        rec["proof"]["verified_level"] == "script-verified",
        "recover: HOLD_OK requires the full hold proof")
     mk = C.hold_read_marker(cfg.data)
-    ok(mk and mk["tag"] == "gh1000a" and mk["verified_level"] ==
+    ok(mk and "tag" not in mk and mk["verified_level"] ==
        "script-verified" and mk["script_verified"] is True,
-       "recover: structured marker written after proof")
+       "recover: structured marker written after proof (no tag)")
     ok(os.path.isfile(os.path.join(cfg.state, C.RECOVERY_STATE_NAME)),
        "recover: structured state JSON written")
     ok(os.path.isfile(os.path.join(cfg.state, C.RECOVERY_PASSES_NAME)),
        "recover: per-pass JSONL ledger written")
     ok(bk.opened and
-       bk.opened[0] == "https://example.test:8443/r/gh1000a?hdprobe=1",
-       "recover: default attach URL is /r/<tag>?hdprobe=1 (canonical levers "
+       bk.opened[0] == "https://example.test:8443/r?hdprobe=1",
+       "recover: default attach URL is /r?hdprobe=1 (canonical levers "
        "come from server defaults; high-D probe default on)")
-    ok("nc" not in rec.get("proof", {}).get("missing", []) and
+    ok("nc_done" not in rec.get("proof", {}).get("missing", []) and
        rec["proof"]["checks"].get("nc_done") is True,
-       "recover: nc-tagged glue beacon (nc/done) satisfies hold proof and "
-       "does not trip the duplicate-tag guard")
+       "recover: nc/done glue beacon satisfies hold proof (no tag guard)")
     ok(bk.fq == [], "recover: no FQ restore on a normal pass")
 
 
@@ -1371,14 +1353,16 @@ def test_recovery_fail_fast_cases(tmp):
         (1002.0, lambda: emit("D", {"D": "0x0"})),
     ]
     runner = _new_runner(
-        cfg, FakeSink(), _rec_opts(),
+        cfg, FakeSink(), _rec_opts(d_zero_grace_s=2.0, d_zero_reloads=1),
         deps={"now_fn": clock.now, "sleep_fn": clock.sleep, "bk": bk,
               "health_fn": lambda b: {"ok": True}})
     rc = asyncio.run(runner.run())
     rec = runner.pass_records[-1]
-    ok(rec["verdict"] == "D_ZERO" and rec["elapsed_s"] < 30.0 and
+    ok(rec["verdict"] == "D_ZERO" and rec["elapsed_s"] >= 4.0 and
        rc == C.EXIT_RETRIES_EXHAUSTED,
-       "recover: D=0x0 fails fast (<30s simulated), bounded exit")
+       "recover: D=0x0 gets grace + same-URL reload before a bounded miss")
+    ok(len(bk.opened) == 2 and bk.opened[0] == bk.opened[1],
+       "recover: D=0x0 retry reopens the same tagless URL (no new tag)")
     ok(C.hold_read_marker(cfg.data) is None,
        "recover: D=0x0 writes no hold marker")
     an = rec.get("anomaly_dir")
@@ -1467,16 +1451,15 @@ def test_recovery_fq_same_tag_guard(tmp):
     get = _get_fn(cfg, "gh1000a")
 
     class _FQBk(_RecBk):
-        async def bk_clean_start(self, tag, run=None, hold_released=False):
+        async def bk_clean_start(self, run=None, hold_released=False):
             # no Safari session-restore GET here: the explicit reopen below
             # is the one allowed first load of the new epoch.
-            return await _RecBk.bk_clean_start(self, tag, run, hold_released)
+            return await _RecBk.bk_clean_start(self, run, hold_released)
 
         async def bk_open_url(self, url, run=None):
             rec = await _RecBk.bk_open_url(self, url, run)
             if len(self.opened) >= 2:
-                t = B.tag_of_url(url)
-                _append_hop(cfg, t, "1970-01-01T00:16:43.000Z")
+                _append_hop(cfg, None, "1970-01-01T00:16:43.000Z")
                 get()   # explicit reopen of the same short URL
             return rec
 
@@ -1509,20 +1492,19 @@ def test_recovery_fq_same_tag_guard(tmp):
     rec = runner.pass_records[-1]
     ok(rc == 0 and rec["verdict"] == "HOLD_OK" and bk.fq == [],
        "recover: nofake same-Safari reopen (no FQ) allows exactly one "
-       "second same-tag GET and reaches HOLD_OK")
+       "second same-URL GET and reaches HOLD_OK")
     ok(len(bk.opened) == 2
-       and bk.opened[0].startswith("https://example.test:8443/r/gh1000a")
-       and bk.opened[1].startswith("https://example.test:8443/r/gh1000a"),
-       "recover: nofake reopens the same short /r/<tag> URL in-session "
-       "(no different tag)")
+       and bk.opened[0] == "https://example.test:8443/r?hdprobe=1"
+       and bk.opened[1] == "https://example.test:8443/r?hdprobe=1",
+       "recover: nofake reopens the same short /r URL in-session (tagless)")
     ok(rec.get("fq_order") == ["same_safari_reload"]
        and rec.get("fq_restore", {}).get("same_safari") is True
        and rec.get("nofake_reopen") is True,
        "recover: nofake restore ordering is same-Safari reload/reopen")
     ok(rec.get("counts") and rec["state"] == "HOLD_PROOF",
-       "recover: same-tag reopen GET is not misclassified as RELOAD")
-    ok(C.hold_read_marker(cfg.data)["tag"] == "gh1000a",
-       "recover: marker names the same restored tag")
+       "recover: same-URL reopen GET is not misclassified as RELOAD")
+    ok("tag" not in C.hold_read_marker(cfg.data),
+       "recover: marker has no tag field")
 
     # second nofake after FQ -> RESTORE_NOFAKE, never a second FQ
     cfg2 = _rec_cfg(os.path.join(tmp, "fq2"), boot="BOOT-A")
@@ -1585,15 +1567,14 @@ def test_recovery_own_child_tags(tmp):
         (t0 + 2.0, lambda: emit("D", {"D": "0x0"})),
     ]
     runner = _new_runner(
-        cfg, FakeSink(), _rec_opts(poll_s=1.0,
-                                   active_window_s=1800.0),
+        cfg, FakeSink(), _rec_opts(poll_s=1.0, d_zero_grace_s=1.0),
         deps={"now_fn": clock.now, "sleep_fn": clock.sleep, "bk": bk,
               "health_fn": lambda b: {"ok": True}})
     asyncio.run(runner.run())
     rec = runner.pass_records[-1]
     ok(rec["verdict"] == "D_ZERO",
-       "recover: own chain child tags do not trigger DUPLICATE_TAG (%s)"
-       % rec.get("detail"))
+       "recover: legacy child-frame beacons do not trigger duplicate guard "
+       "(%s)" % rec.get("detail"))
 
 
 def test_recovery_preopen_restore_residue(tmp):
@@ -1608,7 +1589,7 @@ def test_recovery_preopen_restore_residue(tmp):
             _RecBk.__init__(self, "BOOT-A")
             self.fresh_calls = 0
 
-        async def bk_clean_start(self, tag, run=None, hold_released=False):
+        async def bk_clean_start(self, run=None, hold_released=False):
             self.fresh_calls += 1
             stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ",
                                   time.gmtime(time.time()))
@@ -1617,7 +1598,7 @@ def test_recovery_preopen_restore_residue(tmp):
                          % stamp)
             # Bounded restore policy exhausted: PARK + blocked (never
             # silently ignore a restored old tab).
-            return {"ok": False, "verified": False, "tag": tag,
+            return {"ok": False, "verified": False,
                     "verdict": "CLEAN_START_BLOCKED", "blocked": True,
                     "parked": {"safari": 0, "webcontent": 0},
                     "epoch": None,
@@ -1632,7 +1613,7 @@ def test_recovery_preopen_restore_residue(tmp):
         (t0 + 4.0, lambda: emit2("D", {"D": "0x0"})),
     ]
     opts = _rec_opts(no_pre_open=False, pre_open_settle_s=1.0,
-                     max_passes=2, seed=1000, poll_s=1.0,
+                     max_passes=2, poll_s=1.0,
                      active_window_s=60.0)
     runner = _new_runner(
         cfg, FakeSink(), opts,
@@ -1652,37 +1633,24 @@ def test_recovery_preopen_restore_residue(tmp):
 
 
 def test_recovery_guards_and_dry_run(tmp):
-    # duplicate active tag aborts before open/pool
+    # old pool beacon is not a duplicate-tag guard anymore (tagless)
     cfg = _rec_cfg(os.path.join(tmp, "dup"), boot="BOOT-A")
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     with open(os.path.join(cfg.data, "beacons.log"), "a") as fh:
-        fh.write("%s 127.0.0.1 /beacon/old9a/pool?{\"b\":1} 204 -\n" % stamp)
+        fh.write("%s 127.0.0.1 /beacon/pool?{\"b\":1} 204 -\n" % stamp)
     clock = _Clock(time.time())
     bk = _RecBk("BOOT-A")
     runner = _new_runner(
-        cfg, FakeSink(), _rec_opts(),
+        cfg, FakeSink(), _rec_opts(no_pool_s=1.0),
         deps={"now_fn": clock.now, "sleep_fn": clock.sleep, "bk": bk,
               "health_fn": lambda b: {"ok": True}})
     rc = asyncio.run(runner.run())
     rec = runner.pass_records[-1]
-    ok(rc == C.EXIT_DUPLICATE_TAG and rec["verdict"] == "DUPLICATE_TAG"
-       and bk.opened == [],
-       "recover: duplicate active tag aborts before open/pool (exit 9)")
-
-    # explicit historical tag is not refused by a full-log reuse scan
-    cfgd = _rec_cfg(os.path.join(tmp, "dup2"), boot="BOOT-A")
-    with open(os.path.join(cfgd.data, "beacons.log"), "a") as fh:
-        fh.write("127.0.0.1 /beacon/used1a/pool?{\"b\":1} 204 -\n")
-    clockd = _Clock()
-    bkd = _RecBk("BOOT-A")
-    runnerd = _new_runner(
-        cfgd, FakeSink(), _rec_opts(tag="used1a"),
-        deps={"now_fn": clockd.now, "sleep_fn": clockd.sleep, "bk": bkd,
-              "health_fn": lambda b: {"ok": True}})
-    rcd = asyncio.run(runnerd.run())
-    ok(rcd != C.EXIT_DUPLICATE_TAG and bkd.opened and
-       "used1a" in bkd.opened[0],
-       "recover: explicit tag does not run a historical reuse scan")
+    ok(not hasattr(runner, "own_tags") and not hasattr(runner, "probe_tags")
+       and bk.opened and rec["verdict"] != "DUPLICATE_TAG",
+       "recover: tagless pass has no duplicate-tag guard and still opens")
+    ok("u=" not in bk.opened[0] and "/r?" in bk.opened[0],
+       "recover: open URL is tagless /r")
 
     # boot mismatch before pass
     cfgb = _rec_cfg(os.path.join(tmp, "bootmm"), boot="BOOT-A")
@@ -1762,7 +1730,7 @@ def test_recovery_guards_and_dry_run(tmp):
         cfgnp, FakeSink(), _rec_opts(max_passes=1, skip_boot_gate=True),
         deps={"now_fn": clocknp.now, "sleep_fn": clocknp.sleep, "bk": bknp,
               "health_fn": lambda b: {"ok": True}})
-    ev_np = asyncio.run(runner_np._boot_gate(None))
+    ev_np = asyncio.run(runner_np._boot_gate())
     ok(ev_np is None and bknp.opened is not None,
        "recover: --no-probe remains accepted as a no-op")
 
@@ -1792,7 +1760,7 @@ def test_recovery_guards_and_dry_run(tmp):
     # valid hold marker blocks live recover (before pre-open/marker removal);
     # read-only dry-run remains allowed.
     cfgm = _rec_cfg(os.path.join(tmp, "markerguard"), boot="BOOT-A")
-    C.hold_write_marker(cfgm.data, {"ok": True, "tag": "held1a",
+    C.hold_write_marker(cfgm.data, {"ok": True,
                                     "at": "2026-12-23T00:00:00Z"})
     clockm = _Clock()
     bkm = _RecBk("BOOT-A")
@@ -1845,7 +1813,7 @@ def test_recovery_guards_and_dry_run(tmp):
     # explicit --clear-hold removes json+txt after operator approval, logs
     # tag/epoch, and proceeds with live recovery in the same invocation.
     cfgmc = _rec_cfg(os.path.join(tmp, "markerclear"), boot="BOOT-A")
-    C.hold_write_marker(cfgmc.data, {"ok": True, "tag": "held2a",
+    C.hold_write_marker(cfgmc.data, {"ok": True,
                                      "at": "2026-12-23T00:00:00Z"},
                         epoch=1700.0, verified=True)
     clockmc = _Clock()
@@ -1862,12 +1830,11 @@ def test_recovery_guards_and_dry_run(tmp):
     ok(rcmc != C.EXIT_ERROR and C.hold_read_marker(cfgmc.data) is None and
        not os.path.exists(os.path.join(cfgmc.state,
                                        C.HOLD_MARKER_TEXT_NAME)) and
-       len(bkmc.opened) == 1 and runnermc.pass_records and
+       len(bkmc.opened) >= 1 and runnermc.pass_records and
        runnermc.pass_records[-1]["verdict"] == "D_ZERO" and
        "HOLD-MARKER cleared explicitly with --clear-hold" in blobmc and
-       "operator approval" in blobmc and "tag=held2a" in blobmc and
-       "epoch=1700.0" in blobmc,
-       "recover: --clear-hold removes json+txt, logs tag/epoch + operator "
+       "operator approval" in blobmc and "epoch=1700.0" in blobmc,
+       "recover: --clear-hold removes json+txt, logs epoch + operator "
        "approval, and proceeds live in same invocation")
 
     # --clear-hold with no marker does not alter normal recovery behavior.
@@ -1881,7 +1848,7 @@ def test_recovery_guards_and_dry_run(tmp):
         deps={"now_fn": clocknm.now, "sleep_fn": clocknm.sleep, "bk": bknm,
               "health_fn": lambda b: {"ok": True}})
     rcnm = asyncio.run(runnernm.run())
-    ok(rcnm != C.EXIT_ERROR and len(bknm.opened) == 1 and
+    ok(rcnm != C.EXIT_ERROR and len(bknm.opened) >= 1 and
        C.hold_read_marker(cfgnm.data) is None,
        "recover: --clear-hold with absent marker leaves normal recovery "
        "unchanged")
@@ -1924,7 +1891,7 @@ def test_recovery_crash_pull_and_redaction(tmp):
     try:
         fake_id = "0000" + "1234-" + ("0" * 16)
         runner = _new_runner(
-            cfg, FakeSink(), _rec_opts(),
+            cfg, FakeSink(), _rec_opts(d_zero_grace_s=1.0),
             deps={"now_fn": clock.now, "sleep_fn": clock.sleep, "bk": bk,
                   "health_fn": lambda b: {"ok": True,
                                           "ip": "192.0.2.7",
@@ -1935,7 +1902,7 @@ def test_recovery_crash_pull_and_redaction(tmp):
     rec = runner.pass_records[-1]
     ok(rec["crash"].get("pulled") == ["WebContent-2.ips"],
        "recover: crash .ips name-diff pulls the new receipt before rotation")
-    ok(os.path.isfile(os.path.join(cfg.runs, "gh1000a", "ips",
+    ok(os.path.isfile(os.path.join(cfg.runs, "pass-1", "ips",
                                    "WebContent-2.ips")),
        "recover: new .ips archived under <run>/ips/")
     an = rec.get("anomaly_dir")
@@ -2108,7 +2075,7 @@ def test_attach_health_and_cli(tmp):
             if self.path.startswith("/status"):
                 body = json.dumps({
                     "ok": True, "boot_mode": "good",
-                    "stage": "asset", "tag": "g1a",
+                    "stage": "asset",
                     "listener": {"port": 8443, "scheme": "https",
                                  "tls_mode": "boringfail",
                                  "public_host":
@@ -2152,12 +2119,12 @@ def test_attach_health_and_cli(tmp):
 
     data = os.path.join(tmp, "clidata")
     os.makedirs(os.path.join(data, "state"))
-    os.makedirs(os.path.join(data, "runs", "g1a"))
+    os.makedirs(os.path.join(data, "runs", "pass-1"))
     _write_hold_beacons(os.path.join(data, "beacons.log"), "g1a")
     import pwn_foreground as F
     buf = io.StringIO()
     with contextlib.redirect_stdout(buf):
-        rc = C.cmd_recover(F, ["--data", data, "--tag", "g1a",
+        rc = C.cmd_recover(F, ["--data", data,
                                "--verify-only", "--json"])
     ok(rc == 0 and '"script_verified": true' in buf.getvalue(),
        "recover CLI: --verify-only is read-only and uses hold proof")
@@ -2511,7 +2478,7 @@ def test_recovery_integrated_lifecycle(tmp):
         hold_until_stop())
     blob = " ".join(t for _k, t in lines)
     ok(held and rc == 0 and state.get("verdict") == "HOLD_OK" and
-       bool(lanes) and marker and marker.get("tag") == tag and
+       bool(lanes) and marker and "tag" not in marker and
        not os.path.exists(os.path.join(cfg.state, lanes[0])),
        "recover integrated: HOLD_OK stays holding with lease/state/marker "
        "until stop, then cleans lease")
@@ -2709,20 +2676,10 @@ def test_recovery_live_hold_watchdog(tmp):
     cfg = _rec_cfg(os.path.join(tmp, "livewatch"), boot="BOOT-A")
     clock = _Clock()
     bk = _RecBk("BOOT-A")
-    tag1 = "gh9999a"
-    e1 = _emit_fn(cfg, tag1)
-    seen = {}
-
-    def _last_open_tag():
-        import urllib.parse
-        pu = urllib.parse.urlsplit(bk.opened[-1])
-        if pu.path.startswith("/r/"):
-            return pu.path[3:].split("/", 1)[0]
-        q = urllib.parse.parse_qs(pu.query)
-        return (q.get("u") or [""])[0]
+    e1 = _emit_fn(cfg, "")
 
     def emit_open(stage, payload):
-        _emit_fn(cfg, _last_open_tag())(stage, payload)
+        e1(stage, payload)
 
     def complete_pass(emit):
         emit("pl/restored", {"ph": "restored"})
@@ -2733,8 +2690,7 @@ def test_recovery_live_hold_watchdog(tmp):
         emit("budget", {"pops": 1})
         emit("sum", {"ok": True})
 
-    def reload_tag1():
-        seen["reload_t"] = clock.t
+    def reload_page():
         e1("probe", {"touch": "function"})
         e1("build", {"key": "27.0"})
         e1("nofake", {"mism": 0})
@@ -2748,20 +2704,19 @@ def test_recovery_live_hold_watchdog(tmp):
                           e1("pl/selftest", {"ok": True}),
                           e1("pl/phasec", {"ok": True}))),
         (1004.0, lambda: complete_pass(e1)),
-        (1008.0, reload_tag1),
+        (1008.0, reload_page),
         (1011.0, lambda: emit_open("pool", {"b": 1})),
         (1012.0, lambda: emit_open("D", {"D": "0x456"})),
         (1013.0, lambda: (emit_open("aftrigger", {"fired": True}),
                           emit_open("pl/install", {"ret": True}),
                           emit_open("pl/selftest", {"ok": True}),
                           emit_open("pl/phasec", {"ok": True}))),
-        (1014.0, lambda: complete_pass(lambda st, pl: emit_open(st, pl))),
+        (1014.0, lambda: complete_pass(emit_open)),
     ]
 
     async def run_until_second_hold():
         stop = asyncio.Event()
-        opts = _rec_opts(max_passes=2, hold_after_ok=True, hold_watch_s=1.0,
-                         tag=tag1, seed=1000)
+        opts = _rec_opts(max_passes=2, hold_after_ok=True, hold_watch_s=1.0)
         runner = _new_runner(
             cfg, FakeSink(), opts,
             deps={"now_fn": clock.now, "sleep_fn": clock.sleep, "bk": bk,
@@ -2781,15 +2736,13 @@ def test_recovery_live_hold_watchdog(tmp):
     rc, runner, marker, state, events = asyncio.run(run_until_second_hold())
     verdicts = [r.get("verdict") for r in runner.pass_records]
     blob = "\n".join(events)
-    ok(seen.get("reload_t") == 1008.0 and
-       verdicts == ["HOLD_OK", "HOLD_OK"] and len(runner.pass_records) == 2 and
-       runner.pass_records[0].get("tag") == tag1 and
-       runner.pass_records[1].get("tag") == "gh1000a" and
-       rc == 0 and marker and marker.get("tag") == "gh1000a" and
-       state.get("verdict") == "HOLD_OK" and state.get("tag") == "gh1000a",
+    ok(verdicts == ["HOLD_OK", "HOLD_OK"] and len(runner.pass_records) == 2
+       and all("tag" not in r for r in runner.pass_records)
+       and rc == 0 and marker and "tag" not in marker
+       and state.get("verdict") == "HOLD_OK" and "tag" not in state,
        "recover live watchdog: post-HOLD_OK reload clears stale marker and "
-       "continues to a new-tag HOLD_OK")
-    ok("HOLD_LOST tag=%s" % tag1 in blob and
+       "continues to a fresh tagless HOLD_OK")
+    ok("HOLD_LOST reason=" in blob and
        "stale marker cleared; resuming recovery" in blob and
        "live watchdog every 1.0s" in blob,
        "recover live watchdog: logs HOLD_LOST/stale-clear and watchdog rate")
@@ -2822,7 +2775,7 @@ def test_recovery_replay_incidents(tmp):
                           emit("sum", {"ok": True}))),
     ]
     runner = _new_runner(
-        cfg, FakeSink(), _rec_opts(seed=1798013982, tag_base="gh"),
+        cfg, FakeSink(), _rec_opts(),
         deps={"now_fn": clock.now, "sleep_fn": clock.sleep, "bk": bk,
               "health_fn": lambda b: {"ok": True}})
     rc = asyncio.run(runner.run())
@@ -2841,13 +2794,14 @@ def test_recovery_replay_incidents(tmp):
         (1002.0, lambda: emit2("D", {"D": "0x0"})),
     ]
     runner2 = _new_runner(
-        cfg2, FakeSink(), _rec_opts(seed=1798025791, tag_base="gh"),
+        cfg2, FakeSink(), _rec_opts(d_zero_grace_s=1.0),
         deps={"now_fn": clock2.now, "sleep_fn": clock2.sleep, "bk": bk2,
               "health_fn": lambda b: {"ok": True}})
     asyncio.run(runner2.run())
     rec2 = runner2.pass_records[-1]
-    ok(rec2["verdict"] == "D_ZERO" and rec2["elapsed_s"] < 30.0,
-       "replay gh1798025791a: fired D=0x0 fails fast (<30s simulated)")
+    ok(rec2["verdict"] == "D_ZERO" and rec2["elapsed_s"] >= 2.0,
+       "replay gh1798025791a: fired D=0x0 gets grace + same-URL retry "
+       "before a bounded miss")
 
     # gh1798022141a: fresh page GET reload -> RELOAD, no FQ
     cfg3 = _rec_cfg(os.path.join(tmp, "rp3"), boot="BOOT-A")
@@ -2857,36 +2811,35 @@ def test_recovery_replay_incidents(tmp):
     get3 = _get_fn(cfg3, tag3)
     clock3.script = [(1001.0, lambda: get3()), (1002.0, lambda: get3())]
     runner3 = _new_runner(
-        cfg3, FakeSink(), _rec_opts(seed=1798022141, tag_base="gh"),
+        cfg3, FakeSink(), _rec_opts(),
         deps={"now_fn": clock3.now, "sleep_fn": clock3.sleep, "bk": bk3,
               "health_fn": lambda b: {"ok": True}})
     asyncio.run(runner3.run())
     ok(runner3.pass_records[-1]["verdict"] == "RELOAD" and bk3.fq == [],
        "replay gh1798022141a: reload detected, never FQ-reloaded")
 
-    # gh1798013913a: concurrent stale active tag -> duplicate abort
+    # gh1798013913a: stale old beacon does not abort a tagless pass
     cfg4 = _rec_cfg(os.path.join(tmp, "rp4"), boot="BOOT-A")
     stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
     with open(os.path.join(cfg4.data, "beacons.log"), "a") as fh:
-        fh.write("%s 127.0.0.1 /beacon/gh1798013913a/pool?{\"b\":1} "
-                 "204 -\n" % stamp)
+        fh.write("%s 127.0.0.1 /beacon/pool?{\"b\":1} 204 -\n" % stamp)
     clock4 = _Clock(time.time())
     bk4 = _RecBk("BOOT-A")
     runner4 = _new_runner(
-        cfg4, FakeSink(), _rec_opts(seed=1798013982, tag_base="gh"),
+        cfg4, FakeSink(), _rec_opts(no_pool_s=1.0),
         deps={"now_fn": clock4.now, "sleep_fn": clock4.sleep, "bk": bk4,
               "health_fn": lambda b: {"ok": True}})
     rc4 = asyncio.run(runner4.run())
-    ok(rc4 == C.EXIT_DUPLICATE_TAG and bk4.opened == [],
-       "replay gh1798013913a: duplicate active tag aborts before pool")
+    ok(bk4.opened and rc4 != getattr(C, "EXIT_DUPLICATE_TAG", 9),
+       "replay gh1798013913a: old pool beacon no longer blocks a tagless "
+       "pass")
 
     # gh1798028630a: no pool yet -> bounded NO_POOL (not infinite)
     cfg5 = _rec_cfg(os.path.join(tmp, "rp5"), boot="BOOT-A")
     clock5 = _Clock()
     bk5 = _RecBk("BOOT-A")
     runner5 = _new_runner(
-        cfg5, FakeSink(), _rec_opts(no_pool_s=5.0, seed=1798028630,
-                                    tag_base="gh"),
+        cfg5, FakeSink(), _rec_opts(no_pool_s=5.0),
         deps={"now_fn": clock5.now, "sleep_fn": clock5.sleep, "bk": bk5,
               "health_fn": lambda b: {"ok": True}})
     asyncio.run(runner5.run())
@@ -2896,22 +2849,19 @@ def test_recovery_replay_incidents(tmp):
 
 # ------------------------------------------ empirical probeD boot revalidation
 def _seq_probe(results):
-    """probe_fn returning scripted (verdict, D) rows with fresh probe tags."""
+    """probe_fn returning scripted (verdict, D) rows (tagless)."""
     seq = list(results)
     calls = []
 
-    def probe_fn(cfg, sink, alloc, extra=None, timeout=None, boot_expect=""):
-        prefix = alloc.alloc(P.PROBE_TAG_BASE)
-        alloc.note_used(prefix)
-        tag = prefix + "a"
+    def probe_fn(cfg, sink, extra=None, timeout=None, boot_expect=""):
         verdict_, d = seq.pop(0)
-        calls.append({"tag": tag, "boot": boot_expect,
+        calls.append({"attempt": len(calls) + 1, "boot": boot_expect,
                       "verdict": verdict_, "d": d})
-        R.BootLedger(cfg.state).append_probe(tag, boot_expect, d or "none",
+        R.BootLedger(cfg.state).append_probe(boot_expect, d or "none",
                                              verdict_)
 
         async def _done():
-            return {"tag": tag, "prefix": prefix, "rc": 0, "d": d,
+            return {"at": time.time(), "rc": 0, "d": d,
                     "verdict": verdict_, "boot": boot_expect}
         return _done()
     probe_fn.calls = calls
@@ -2948,15 +2898,15 @@ def test_full_chain_first_reboot_after_misses(tmp):
         deps={"now_fn": clock.now, "sleep_fn": clock.sleep, "bk": bk,
               "probe_fn": probe_fn, "reroll_fn": reroll_fn,
               "health_fn": lambda b: {"ok": True}})
-    asyncio.run(runner._boot_gate(None))
+    asyncio.run(runner._boot_gate())
     rec = {"verdict": "D_ZERO", "D": "0x0", "D_A": "0x111c868a0",
-           "boot": "BOOT-A", "tag": "gh1a"}
-    out1 = asyncio.run(runner._note_full_chain_outcome(None, rec))
-    out2 = asyncio.run(runner._note_full_chain_outcome(None, rec))
+           "boot": "BOOT-A"}
+    out1 = asyncio.run(runner._note_full_chain_outcome(rec))
+    out2 = asyncio.run(runner._note_full_chain_outcome(rec))
     ok(out1 is None and out2 is None and rerolls == [] and
        runner.consecutive_boot_misses == 2,
        "full-chain-first: first two misses do not reboot")
-    out3 = asyncio.run(runner._note_full_chain_outcome(None, rec))
+    out3 = asyncio.run(runner._note_full_chain_outcome(rec))
     ok(out3 == "continue" and rerolls == [("BOOT-A", "BOOT-1")] and
        bk.boot == "BOOT-1" and runner.boot_reboots == 1 and
        probe_calls == [],
@@ -2985,10 +2935,10 @@ def test_full_chain_first_reboot_after_misses(tmp):
         deps={"now_fn": clock2.now, "sleep_fn": clock2.sleep, "bk": bk2,
               "reroll_fn": reroll_fn2,
               "health_fn": lambda b: {"ok": True}})
-    asyncio.run(runner2._boot_gate(None))
+    asyncio.run(runner2._boot_gate())
     for _cycle in range(15):
         for _i in range(3):
-            out = asyncio.run(runner2._note_full_chain_outcome(None, rec))
+            out = asyncio.run(runner2._note_full_chain_outcome(rec))
         if out != "continue":
             break
     ok(out == "continue" and len(rerolls2) == 15 and
@@ -3004,12 +2954,12 @@ def test_full_chain_first_reboot_after_misses(tmp):
         cfg4, FakeSink(), _rec_opts(max_passes=1),
         deps={"now_fn": clock4.now, "sleep_fn": clock4.sleep, "bk": bk4,
               "health_fn": lambda b: {"ok": True}})
-    asyncio.run(runner4._boot_gate(None))
-    asyncio.run(runner4._note_full_chain_outcome(None, rec))
-    asyncio.run(runner4._note_full_chain_outcome(None, rec))
+    asyncio.run(runner4._boot_gate())
+    asyncio.run(runner4._note_full_chain_outcome(rec))
+    asyncio.run(runner4._note_full_chain_outcome(rec))
     normal = {"verdict": "RELOAD", "D": "0x111d00000",
-              "D_A": "0x111c868a0", "boot": "BOOT-A", "tag": "gh2a"}
-    asyncio.run(runner4._note_full_chain_outcome(None, normal))
+              "D_A": "0x111c868a0", "boot": "BOOT-A"}
+    asyncio.run(runner4._note_full_chain_outcome(normal))
     lk4 = R.BootLock(R.lock_path(cfg4)).read()
     ok(runner4.consecutive_boot_misses == 0 and
        lk4.get("mode") == "good" and lk4.get("draw") == "0x111d00000",
@@ -3037,22 +2987,22 @@ def test_geometry_reroll_rule(tmp):
               "health_fn": lambda b: {"ok": True}})
     calls = []
 
-    async def fake_gate(alloc):
+    async def fake_gate():
         calls.append(1)
         return None
 
     runner._boot_gate = fake_gate
     for i in range(11):
         rec = {"verdict": "D_ZERO", "D": "0x0", "D_A": "0x111c868a0",
-               "boot": "BOOT-A", "tag": "gh%da" % i, "pass": i + 1}
+               "boot": "BOOT-A", "pass": i + 1}
         runner._record_landing(rec)
-        ok(asyncio.run(runner._geometry_reroll(rec, None)) is None,
+        ok(asyncio.run(runner._geometry_reroll(rec)) is None,
            "geometry-reroll: landing %d does not reroll before threshold"
            % (i + 1))
     rec12 = {"verdict": "D_ZERO", "D": "0x0", "D_A": "0x111c868a0",
-             "boot": "BOOT-A", "tag": "gh11a", "pass": 12}
+             "boot": "BOOT-A", "pass": 12}
     runner._record_landing(rec12)
-    ok(asyncio.run(runner._geometry_reroll(rec12, None)) == "continue" and
+    ok(asyncio.run(runner._geometry_reroll(rec12)) == "continue" and
        calls == [1] and rerolls == [1] and
        R.BootLock(R.lock_path(cfg)).read().get("mode") == "degraded",
        "geometry-reroll: 12th zero-normal landing degrades lock, forces "
@@ -3070,9 +3020,9 @@ def test_geometry_reroll_rule(tmp):
         rec = {"verdict": "D_ZERO" if i < 11 else "RELOAD",
                "D": "0x0" if i < 11 else "0x111d00000",
                "D_A": "0x111c868a0", "boot": "BOOT-B",
-               "tag": "gh%da" % i, "pass": i + 1}
+               "pass": i + 1}
         runner2._record_landing(rec)
-        ok(asyncio.run(runner2._geometry_reroll(rec, None)) is None,
+        ok(asyncio.run(runner2._geometry_reroll(rec)) is None,
            "geometry-reroll: normal landing suppresses reroll")
     ok(R.BootLock(R.lock_path(cfg2)).read().get("mode") == "good" and
        rerolls == [1],
@@ -3094,7 +3044,7 @@ def test_boot_gate_full_chain_first(tmp):
         deps={"now_fn": clock.now, "sleep_fn": clock.sleep, "bk": bk,
               "gate_fn": gate_fn,
               "health_fn": lambda b: {"ok": True}})
-    res = asyncio.run(runner._boot_gate(None))
+    res = asyncio.run(runner._boot_gate())
     blob = "\n".join(runner.events)
     ok(res is None and calls == [] and runner.locked_boot == "BOOT-A" and
        "full-chain-first (no probeD gate)" in blob,
@@ -3106,8 +3056,7 @@ def test_server_status_telemetry(tmp):
     import server as S
     old = (S.DATA, S.LOG, S.EVENTS, S.DECODED, S.PORT, S.TLS_MODE,
            S.PUBLIC_HOST, S._EV_CACHE.get("stamp"),
-           list(S._EV_CACHE.get("rows") or []),
-           dict(S._EV_CACHE.get("by_tag") or {}))
+           list(S._EV_CACHE.get("rows") or []))
     data = os.path.join(tmp, "srvdata")
     os.makedirs(os.path.join(data, "state"))
     S.DATA = data
@@ -3117,7 +3066,7 @@ def test_server_status_telemetry(tmp):
     S.PORT = 8443
     S.TLS_MODE = "boringfail"
     S.PUBLIC_HOST = "web--169-254-178-70.bf.test"
-    S._EV_CACHE.update({"stamp": None, "rows": [], "by_tag": {}})
+    S._EV_CACHE.update({"stamp": None, "rows": []})
     try:
         old_stall = os.environ.get("W18_STALL_MS")
         try:
@@ -3150,22 +3099,22 @@ def test_server_status_telemetry(tmp):
                     ("pl/phasec", {"ok": True})]):
                 stamp = time.strftime("%Y-%m-%dT%H:%M:%SZ",
                                       time.gmtime(now0 - 100 + i))
-                fh.write("%s 127.0.0.1 /beacon/g1a/%s?%s 204 -\n"
+                fh.write("%s 127.0.0.1 /beacon/%s?%s 204 -\n"
                          % (stamp, st, json.dumps(payload)))
         with open(S.EVENTS, "w") as fh:
-            for i, tag in enumerate(("g1a", "g1a", "old9a")):
+            for i in range(3):
                 stamp = time.strftime("%Y-%m-%dT%H:%M:%S.000Z",
                                       time.gmtime(now0 - 90 + i))
                 fh.write(json.dumps({
                     "ts": stamp, "kind": "req",
                     "port": 8443, "path":
-                    "/w18-gcquiet4-gck-quiet2-pq.html", "q": {"u": tag},
-                    "status": 200, "bytes": 1000, "tag": tag,
+                    "/w18-gcquiet4-gck-quiet2-pq.html", "q": {"os": "27.0"},
+                    "status": 200, "bytes": 1000,
                     "stage": "asset", "verdict": "ok",
                     "critical": False}) + "\n")
         ok(not hasattr(S, "_rebuild") and not hasattr(S, "_load_events"),
            "server: historical startup rebuild/replay code removed")
-        tel = S._recovery_telemetry("g1a")
+        tel = S._recovery_telemetry()
         ok(tel["boot_session"] == "BOOT-TELEM" and
            tel["boot_lock_mode"] == "good",
            "status telemetry: boot session/mode exposed from boot lock")
@@ -3175,11 +3124,11 @@ def test_server_status_telemetry(tmp):
            tel["age_s"] is not None and
            (tel.get("probeD_evidence") or {}).get("D") == "0x123",
            "status telemetry: probe phase/first_req/s1built/setup/probeD/age")
-        ok(tel["page_gets"] == 2 and tel["reloads"] == 1,
+        ok(tel["page_gets"] == 3 and tel["reloads"] == 2,
            "status telemetry: page GET/reload count derived from events")
-        ok("old9a" in tel["active_tags"] and
-           len(tel["duplicate_tags"]) >= 1,
-           "status telemetry: duplicate active tags are surfaced")
+        ok("active_tags" not in tel and "duplicate_tags" not in tel and
+           "tag" not in tel,
+           "status telemetry: tag/duplicate fields removed")
         ok(tel["listener"]["port"] == 8443 and
            tel["listener"]["scheme"] == "https" and
            tel["listener"]["tls_mode"] == "boringfail" and
@@ -3189,7 +3138,7 @@ def test_server_status_telemetry(tmp):
            "PRIVATE KEY" not in json.dumps(tel),
            "status telemetry: listener health/public_host exposed, no "
            "sensitive leak")
-        vf = S._verdict_fields("g1a")
+        vf = S._verdict_fields()
         ok(vf["boot_mode"] == "good" and
            vf["probe"].get("no_automation") is True,
            "status: no-automation gates + nonzero D yields meaningful "
@@ -3211,16 +3160,16 @@ def test_server_status_telemetry(tmp):
            "status: /status JSON includes additive recovery telemetry")
     finally:
         (S.DATA, S.LOG, S.EVENTS, S.DECODED, S.PORT, S.TLS_MODE,
-         S.PUBLIC_HOST, stamp, rows, by_tag) = old
-        S._EV_CACHE.update({"stamp": stamp, "rows": rows, "by_tag": by_tag})
+         S.PUBLIC_HOST, stamp, rows) = old
+        S._EV_CACHE.update({"stamp": stamp, "rows": rows})
 
 
 def test_hold_marker_epoch_and_reconcile(tmp):
     data = os.path.join(tmp, "markrec", "data")
     os.makedirs(os.path.join(data, "state"), exist_ok=True)
-    proof = {"ok": True, "tag": "held1a", "verified_level": "script-verified",
+    proof = {"ok": True, "verified_level": "script-verified",
              "script_verified": True, "checks": {}, "gates": {}}
-    ok(C.hold_write_marker(data, proof, url="https://x/r/held1a",
+    ok(C.hold_write_marker(data, proof, url="https://x/r",
                            epoch=1000.0, verified=True),
        "marker: extended structured marker writes")
     mk = C.hold_read_marker(data)
@@ -3235,7 +3184,7 @@ def test_hold_marker_epoch_and_reconcile(tmp):
     ok(r["action"] == "block" and r["reason"] == "webcontent-live",
        "marker reconcile: live WebContent blocks for operator")
     with open(os.path.join(data, "beacons.log"), "a") as fh:
-        fh.write("1990-01-01T00:20:00Z 1.2.3.4 /beacon/held1a/probe?{} 204 -\n")
+        fh.write("1990-01-01T00:20:00Z 1.2.3.4 /beacon/probe?{} 204 -\n")
     r = C.hold_reconcile_marker(data, mk, wc_pids="", now=now)
     ok(r["action"] == "block" and r["reason"] == "fresh-beacons-for-epoch",
        "marker reconcile: fresh beacon for epoch blocks for operator")
@@ -3247,7 +3196,7 @@ def test_hold_marker_epoch_and_reconcile(tmp):
        "release)")
     # runner auto-releases strong-death stale marker, never kills/navigates
     cfg = _rec_cfg(os.path.join(tmp, "markauto"), boot="BOOT-A")
-    C.hold_write_marker(cfg.data, {"ok": True, "tag": "heldold",
+    C.hold_write_marker(cfg.data, {"ok": True,
                                    "at": "2026-12-23T00:00:00Z"},
                         epoch=900.0, verified=True)
     clock = _Clock()
@@ -3261,7 +3210,7 @@ def test_hold_marker_epoch_and_reconcile(tmp):
     rc = asyncio.run(runner.run())
     ok(C.hold_read_marker(cfg.data) is None and
        runner.pass_records[-1]["verdict"] == "D_ZERO" and
-       len(bk.opened) == 1 and
+       len(bk.opened) >= 1 and
        any("STALE-HOLD-MARKER auto-released" in e for e in runner.events),
        "marker reconcile: runner auto-releases stale marker on strong death "
        "evidence and proceeds; held page is not touched")
@@ -3275,7 +3224,7 @@ def test_recovery_transaction_contract(tmp):
     runner = _new_runner(
         cfg, FakeSink(), _rec_opts(),
         deps={"now_fn": clock.now, "sleep_fn": clock.sleep, "bk": bk,
-              "prepare_fn": lambda tag, run: ("1", "1", "1", "1"),
+              "prepare_fn": lambda run: ("1", "1", "1", "1"),
               "health_fn": lambda b: {"ok": True}})
     rc = asyncio.run(runner.run())
     rec = runner.pass_records[-1]
@@ -3290,7 +3239,7 @@ def test_recovery_transaction_contract(tmp):
     runner2 = _new_runner(
         cfg2, FakeSink(), _rec_opts(),
         deps={"now_fn": clock2.now, "sleep_fn": clock2.sleep, "bk": bk2,
-              "clean_start_fn": lambda tag, run: {
+              "clean_start_fn": lambda run: {
                   "ok": False, "verified": False, "epoch": None,
                   "verdict": "FQ_SKIP_UNVERIFIED",
                   "detail": "W18_SKIP_FQ diagnostic"},
@@ -3312,7 +3261,8 @@ def test_recovery_transaction_contract(tmp):
     asyncio.run(runner3.run())
     rec3 = runner3.pass_records[-1]
     ok(rec3.get("pre_open_bypass_rejected") is True and
-       bk3.clean_starts == ["gh1000a"],
+       len(bk3.clean_starts) == 1 and
+       bk3.clean_starts[0].endswith("pass-1"),
        "transaction: --no-pre-open cannot bypass verified clean_start")
     # held marker appearing before nofake FQ blocks clean_start/explicit open
     cfg4 = _rec_cfg(os.path.join(tmp, "txn_heldfq"), boot="BOOT-A")
@@ -3321,7 +3271,7 @@ def test_recovery_transaction_contract(tmp):
     emit4 = _emit_fn(cfg4, "gh1000a")
 
     def mark_and_nofake():
-        C.hold_write_marker(cfg4.data, {"ok": True, "tag": "gh1000a",
+        C.hold_write_marker(cfg4.data, {"ok": True,
                                         "at": "2026-12-23T00:00:00Z"})
         emit4("nofake", {"mism": 1})
         emit4("done", {"err": "no-fake"})
@@ -3337,6 +3287,108 @@ def test_recovery_transaction_contract(tmp):
        C.hold_read_marker(cfg4.data) is not None,
        "transaction: held marker blocks FQ clean_start and explicit reopen")
     # stale marker runner: touched page only after release above (already)
+
+
+def test_recovery_global_success_and_dzero_rescue(tmp):
+    # 1) global success proof BEFORE any device action: a chain that already
+    # completed in a restored/old tab (tagless rows in beacons.log) is
+    # accepted as HOLD_OK without open/clean_start/reboot.
+    cfg = _rec_cfg(os.path.join(tmp, "globpre"), boot="BOOT-A")
+    _write_hold_beacons(os.path.join(cfg.data, "beacons.log"), "ignored")
+    clock = _Clock()
+    bk = _RecBk("BOOT-A")
+    reboots = []
+
+    async def reroll_fn(*a, **k):
+        reboots.append(1)
+        raise AssertionError("success must never reboot")
+
+    runner = _new_runner(
+        cfg, FakeSink(), _rec_opts(max_passes=1),
+        deps={"now_fn": clock.now, "sleep_fn": clock.sleep, "bk": bk,
+              "reroll_fn": reroll_fn,
+              "health_fn": lambda b: {"ok": True}})
+    rc = asyncio.run(runner.run())
+    rec = runner.pass_records[-1]
+    ok(rc == 0 and rec["verdict"] == "HOLD_OK" and
+       rec.get("global_success") is True and
+       "pre-open" in (rec.get("detail") or "") and
+       bk.opened == [] and bk.clean_starts == [] and reboots == [] and
+       bk.reboots == 0,
+       "recover: pre-open global chain proof reaches HOLD_OK with no "
+       "open/clean-start/reboot")
+    mk = C.hold_read_marker(cfg.data)
+    ok(mk and mk.get("verified_level") == "script-verified" and
+       "tag" not in mk,
+       "recover: global pre-open success writes a verified tagless marker")
+
+    # 2) global success from a restored tab that completed during clean_start
+    # (post-FQ, before the explicit open): accepted globally, no open.
+    cfg2 = _rec_cfg(os.path.join(tmp, "globfq"), boot="BOOT-A")
+    clock2 = _Clock()
+    bk2 = _RecBk("BOOT-A")
+
+    class RestoreHoldBk(_RecBk):
+        async def bk_clean_start(self, run=None, hold_released=False):
+            r = await _RecBk.bk_clean_start(self, run, hold_released)
+            _write_hold_beacons(os.path.join(cfg2.data, "beacons.log"),
+                                "oldtag")
+            return r
+
+    bk2 = RestoreHoldBk("BOOT-A")
+    runner2 = _new_runner(
+        cfg2, FakeSink(), _rec_opts(max_passes=1, pre_open_settle_s=1.0),
+        deps={"now_fn": clock2.now, "sleep_fn": clock2.sleep, "bk": bk2,
+              "health_fn": lambda b: {"ok": True}})
+    rc2 = asyncio.run(runner2.run())
+    rec2 = runner2.pass_records[-1]
+    ok(rc2 == 0 and rec2["verdict"] == "HOLD_OK" and
+       rec2.get("global_success") is True and
+       "post-FQ" in (rec2.get("detail") or "") and
+       bk2.opened == [] and len(bk2.clean_starts) == 1,
+       "recover: restored-tab chain completed during clean_start is "
+       "recognized post-FQ as HOLD_OK (no explicit open)")
+
+    # 3) D=0x0 grace/reload self-rescue: the same-URL retry loads a good draw
+    # and completes the chain -> HOLD_OK, not a draw miss.
+    cfg3 = _rec_cfg(os.path.join(tmp, "dzero_rescue"), boot="BOOT-A")
+    clock3 = _Clock()
+    bk3 = _RecBk("BOOT-A")
+    emit3 = _emit_fn(cfg3, "gh1000a")
+    clock3.script = [
+        (1001.0, lambda: (emit3("pool", {"b": 1}),
+                          emit3("D", {"D": "0x0"}))),
+        (1005.0, lambda: (emit3("pool", {"b": 1}),
+                          emit3("D", {"D": "0x111c868a0"}))),
+        (1006.0, lambda: (emit3("aftrigger", {"fired": True}),
+                          emit3("pl/install", {"ret": True}),
+                          emit3("pl/selftest", {"ok": True}),
+                          emit3("pl/phasec", {"ok": True}))),
+        (1007.0, lambda: (emit3("pl/restored", {"ph": "restored"}),
+                          emit3("nc/done", {"ok": True}),
+                          emit3("defuse", {"ds": "0x1", "rt": "c",
+                                           "cleared": 4, "rbf": 0,
+                                           "r28after": "0x0",
+                                           "mapafter": "0x0",
+                                           "census": None}),
+                          emit3("budget", {"pops": 1}),
+                          emit3("sum", {"ok": True}))),
+    ]
+    runner3 = _new_runner(
+        cfg3, FakeSink(), _rec_opts(poll_s=1.0, d_zero_grace_s=2.0,
+                                    d_zero_reloads=1),
+        deps={"now_fn": clock3.now, "sleep_fn": clock3.sleep, "bk": bk3,
+              "health_fn": lambda b: {"ok": True}})
+    rc3 = asyncio.run(runner3.run())
+    rec3 = runner3.pass_records[-1]
+    ok(rc3 == 0 and rec3["verdict"] == "HOLD_OK" and
+       len(bk3.opened) == 2 and bk3.opened[0] == bk3.opened[1] and
+       any("D_ZERO grace expired -> reload/retry same URL" in e
+           for e in runner3.events) and bk3.reboots == 0,
+       "recover: D=0x0 same-URL reload self-rescues to HOLD_OK without a "
+       "draw miss or reboot")
+    ok(runner3.consecutive_boot_misses == 0,
+       "recover: D=0x0 self-rescue resets the consecutive-miss streak")
 
 
 def test_recovery_phase_reload_and_dhigh(tmp):
@@ -3643,7 +3695,7 @@ def test_gate_confirm_bad(tmp):
         return {"ok": True, "old": "BOOT-A", "new": "BOOT-B", "reason": ""}
     sink = FakeSink()
     res = asyncio.run(P.run_gate(
-        cfg, sink, max_probes=4, seed=9700, reroll=True, reroll_max=2,
+        cfg, sink, max_probes=4, reroll=True, reroll_max=2,
         bk=FakeBk(["BOOT-A"]), confirm_probes=2, confirm_bad=2,
         settle=0, sleep=fake_sleep,
         probe_fn=_fake_probe([("BAD-DRAW", "0x0"), ("GOOD", "0x111"),
@@ -3664,7 +3716,7 @@ def test_gate_confirm_bad(tmp):
         calls2.append(1)
         return {"ok": True, "old": "BOOT-A", "new": "BOOT-B", "reason": ""}
     res2 = asyncio.run(P.run_gate(
-        cfg2, FakeSink(), max_probes=5, seed=9710, reroll=True,
+        cfg2, FakeSink(), max_probes=5, reroll=True,
         reroll_max=2, bk=FakeBk(["BOOT-A"]), confirm_probes=2,
         confirm_bad=2, settle=0, sleep=fake_sleep,
         probe_fn=_fake_probe([("GOOD", "0x1"), ("BAD-DRAW", "0x0"),
@@ -3688,7 +3740,7 @@ def test_gate_confirm_bad(tmp):
         calls3.append(1)
         return {"ok": True, "old": "BOOT-A", "new": "BOOT-B", "reason": ""}
     res3 = asyncio.run(P.run_gate(
-        cfg3, FakeSink(), max_probes=5, seed=9720, reroll=True,
+        cfg3, FakeSink(), max_probes=5, reroll=True,
         reroll_max=2, bk=BootBk3(), confirm_probes=1, confirm_bad=2,
         settle=0, sleep=fake_sleep,
         probe_fn=_fake_probe([("BAD-DRAW", "0x0"), ("UNKNOWN", ""),
@@ -3707,7 +3759,7 @@ def test_gate_confirm_bad(tmp):
         calls4.append(1)
         return {"ok": True, "old": "BOOT-A", "new": "BOOT-B", "reason": ""}
     res4 = asyncio.run(P.run_gate(
-        cfg4, FakeSink(), max_probes=1, seed=9730, reroll=True,
+        cfg4, FakeSink(), max_probes=1, reroll=True,
         reroll_max=2, bk=FakeBk(["BOOT-A"]), confirm_probes=1,
         confirm_bad=2, settle=0, sleep=fake_sleep,
         probe_fn=_fake_probe([("BAD-DRAW", "0x0")]),
@@ -3723,7 +3775,7 @@ def test_gate_confirm_bad(tmp):
     R.BootLock(R.lock_path(cfg5)).write("BOOT-A", draw="0xaaa",
                                         evidence=["pf0a"])
     res5 = asyncio.run(P.run_gate(
-        cfg5, FakeSink(), max_probes=4, seed=9740, reroll=False,
+        cfg5, FakeSink(), max_probes=4, reroll=False,
         bk=FakeBk(["BOOT-A"]), confirm_probes=1, confirm_bad=2,
         settle=0, sleep=fake_sleep,
         probe_fn=_fake_probe([("BAD-DRAW", "0x0"), ("GOOD", "0xbbb")])))
@@ -3752,13 +3804,14 @@ def test_recover_full_chain_reboot_after_misses(tmp):
     clock.script = [
         (1001.0, lambda: emit("pool", {"b": 1})),
         (1002.0, lambda: emit("D", {"D": "0x0"})),
-        (1003.0, lambda: emit1("pool", {"b": 1})),
-        (1004.0, lambda: emit1("D", {"D": "0x0"})),
-        (1005.0, lambda: emit2("pool", {"b": 1})),
-        (1006.0, lambda: emit2("D", {"D": "0x0"})),
+        (1006.0, lambda: emit1("pool", {"b": 1})),
+        (1007.0, lambda: emit1("D", {"D": "0x0"})),
+        (1011.0, lambda: emit2("pool", {"b": 1})),
+        (1012.0, lambda: emit2("D", {"D": "0x0"})),
     ]
     runner = C.RecoveryRunner(
-        cfg, sink, _rec_opts(max_passes=3, poll_s=1.0, no_pool_s=1.0),
+        cfg, sink, _rec_opts(max_passes=3, poll_s=1.0, no_pool_s=100.0,
+                             d_zero_grace_s=0.5, d_zero_reloads=0),
         deps={"now_fn": clock.now, "sleep_fn": clock.sleep, "bk": bk,
               "reroll_fn": reroll_fn,
               "health_fn": lambda b: {"ok": True}})
@@ -3799,7 +3852,7 @@ def test_gate_unbounded_reroll(tmp):
     results = [("BAD-DRAW", "0x0")] * 16 + [("GOOD", "0xaaa"),
                                             ("GOOD", "0xbbb")]
     res = asyncio.run(P.run_gate(
-        cfg, sink, max_probes=2, seed=9100, reroll=True, reroll_max=0,
+        cfg, sink, max_probes=2, reroll=True, reroll_max=0,
         bk=BootBk(), confirm_probes=2, settle=0, sleep=fake_sleep,
         probe_fn=_fake_probe(results), reroll_fn=reroll_fn))
     ok(len(calls) == 8 and res["rerolls"] == 8 and
@@ -3830,7 +3883,7 @@ def test_gate_unbounded_reroll(tmp):
         good_calls.append(1)
         return {"ok": True, "old": "BOOT-G", "new": "BOOT-H", "reason": ""}
     res2 = asyncio.run(P.run_gate(
-        cfg2, FakeSink(), max_probes=3, seed=9200, reroll=True,
+        cfg2, FakeSink(), max_probes=3, reroll=True,
         reroll_max=0, bk=FakeBk(["BOOT-G"]), confirm_probes=2, settle=0,
         sleep=fake_sleep, probe_fn=_fake_probe([("GOOD", "0x1"),
                                                 ("GOOD", "0x2")]),
@@ -3848,7 +3901,7 @@ def test_gate_unbounded_reroll(tmp):
         unk_calls.append(1)
         return {"ok": True, "old": "BOOT-U", "new": "BOOT-V", "reason": ""}
     res3 = asyncio.run(P.run_gate(
-        cfg3, FakeSink(), max_probes=2, seed=9300, reroll=True, reroll_max=0,
+        cfg3, FakeSink(), max_probes=2, reroll=True, reroll_max=0,
         bk=FakeBk(["BOOT-U"]), confirm_probes=1,
         probe_fn=_fake_probe([("UNKNOWN", ""), ("UNKNOWN", "")]),
         reroll_fn=reroll_unk))
@@ -3870,7 +3923,7 @@ def test_gate_unbounded_reroll(tmp):
                 "reason": "boot BOOT-L is locked GOOD (draw=0xaaa) -- no reboot"}
     sink4 = FakeSink()
     res4 = asyncio.run(P.run_gate(
-        cfg4, sink4, max_probes=2, seed=9400, reroll=True, reroll_max=0,
+        cfg4, sink4, max_probes=2, reroll=True, reroll_max=0,
         bk=FakeBk(["BOOT-L"]), confirm_probes=1,
         probe_fn=_fake_probe([("BAD-DRAW", "0x0"), ("BAD-DRAW", "0x0")]),
         reroll_fn=reroll_locked))
@@ -3969,23 +4022,22 @@ def test_recover_reboot_explicit_bound(tmp):
         reroll_calls.append((old, bk.boot))
         return {"ok": True, "old": old, "new": bk.boot, "reason": ""}
 
-    opts = _rec_opts(max_passes=1, no_pool_s=1.0, seed=1000,
-                     reroll=True, reroll_max=2)
+    opts = _rec_opts(max_passes=1, no_pool_s=1.0, reroll=True, reroll_max=2)
     runner = C.RecoveryRunner(
         cfg, sink, opts,
         deps={"now_fn": clock.now, "sleep_fn": clock.sleep, "bk": bk,
               "reroll_fn": reroll_fn,
               "health_fn": lambda b: {"ok": True}})
-    asyncio.run(runner._boot_gate(None))
+    asyncio.run(runner._boot_gate())
     rec = {"verdict": "D_ZERO", "D": "0x0", "D_A": "0x111c868a0",
-           "boot": "BOOT-0", "tag": "gh1a"}
+           "boot": "BOOT-0"}
     for _cycle in range(2):
         for _i in range(3):
-            out = asyncio.run(runner._note_full_chain_outcome(None, rec))
+            out = asyncio.run(runner._note_full_chain_outcome(rec))
         ok(out == "continue", "explicit reroll-max: miss threshold reboots")
     out_stop = None
     for _i in range(3):
-        out_stop = asyncio.run(runner._note_full_chain_outcome(None, rec))
+        out_stop = asyncio.run(runner._note_full_chain_outcome(rec))
     ok(len(reroll_calls) == 2 and runner.boot_reboots == 2 and
        out_stop == C.EXIT_BOOT_GATE_STOP,
        "explicit reroll-max: positive --reroll-max is an opt-in bound")
@@ -4023,19 +4075,16 @@ def test_gate_rebind_after_reroll(tmp):
                ("GOOD", "0x111"), ("GOOD", "0x222")]
     old_probe = P.run_probe_attach
 
-    async def fake_probe_attach(c, s, a, **kw):
+    async def fake_probe_attach(c, s, **kw):
         seen.append(kw.get("attach_base"))
         events.append("probe")
-        prefix = a.alloc(P.PROBE_TAG_BASE)
-        a.note_used(prefix)
-        tag = prefix + "a"
         verdict_, d = results.pop(0)
         try:
             R.BootLedger(c.state).append_probe(
-                tag, kw.get("boot_expect", ""), d or "none", verdict_)
+                kw.get("boot_expect", ""), d or "none", verdict_)
         except OSError:
             pass
-        return {"tag": tag, "prefix": prefix, "rc": 0, "d": d,
+        return {"at": time.time(), "rc": 0, "d": d,
                 "verdict": verdict_, "boot": kw.get("boot_expect", "")}
 
     async def fake_sleep(t):
@@ -4044,7 +4093,7 @@ def test_gate_rebind_after_reroll(tmp):
     try:
         P.run_probe_attach = fake_probe_attach
         res = asyncio.run(P.run_gate(
-            cfg, sink, max_probes=4, seed=9500, reroll=True, reroll_max=2,
+            cfg, sink, max_probes=4, reroll=True, reroll_max=2,
             bk=BootBk(), confirm_probes=2, settle=0, sleep=fake_sleep,
             attach_base=old_base, reroll_fn=reroll_fn, rebind_fn=rebind_fn))
     finally:
@@ -4072,14 +4121,14 @@ def test_gate_rebind_after_reroll(tmp):
     cfg2 = fake_cfg(os.path.join(tmp, "rebind_good"))
     os.makedirs(cfg2.data)
     res2 = asyncio.run(P.run_gate(
-        cfg2, FakeSink(), max_probes=2, seed=9501, reroll=True, reroll_max=2,
+        cfg2, FakeSink(), max_probes=2, reroll=True, reroll_max=2,
         bk=FakeBk(["BOOT-G"]), confirm_probes=1, settle=0,
         attach_base=old_base, probe_fn=_fake_probe([("GOOD", "0x9")]),
         rebind_fn=rebind_noop))
     cfg3 = fake_cfg(os.path.join(tmp, "rebind_unk"))
     os.makedirs(cfg3.data)
     res3 = asyncio.run(P.run_gate(
-        cfg3, FakeSink(), max_probes=2, seed=9502, reroll=True, reroll_max=2,
+        cfg3, FakeSink(), max_probes=2, reroll=True, reroll_max=2,
         bk=FakeBk(["BOOT-U"]), confirm_probes=1,
         attach_base=old_base,
         probe_fn=_fake_probe([("UNKNOWN", ""), ("UNKNOWN", "")]),
@@ -4116,20 +4165,17 @@ def test_gate_rebind_after_reroll(tmp):
                         ("UNKNOWN", "")]
         old_probe = P.run_probe_attach
 
-        async def fake_fail_probe(c, s, a, **kw):
+        async def fake_fail_probe(c, s, **kw):
             fail_seen.append(kw.get("attach_base"))
-            prefix = a.alloc(P.PROBE_TAG_BASE)
-            a.note_used(prefix)
-            tag = prefix + "a"
             verdict_, d = fail_results.pop(0)
-            return {"tag": tag, "prefix": prefix, "rc": 0, "d": d,
+            return {"at": time.time(), "rc": 0, "d": d,
                     "verdict": verdict_, "boot": kw.get("boot_expect", "")}
 
         sinkn = FakeSink()
         try:
             P.run_probe_attach = fake_fail_probe
             resn = asyncio.run(P.run_gate(
-                cfgn, sinkn, max_probes=3, seed=9503, reroll=True,
+                cfgn, sinkn, max_probes=3, reroll=True,
                 reroll_max=2, bk=FailBk(), confirm_probes=1, settle=0,
                 attach_base=old_base, reroll_fn=reroll_fail,
                 rebind_fn=rebind_fail))
@@ -4176,7 +4222,7 @@ def test_recover_diagnostic_reboot_rebind(tmp):
             "public_host": parsed.get("host")}}
 
     opts = _rec_opts(
-        max_passes=1, no_pool_s=1.0, seed=1100, skip_health=False,
+        max_passes=1, no_pool_s=1.0, skip_health=False,
         attach_base=old_base, attach_derived=True,
         attach_expected_host=old_host, attach_explicit=False)
     runner = C.RecoveryRunner(
@@ -4184,11 +4230,11 @@ def test_recover_diagnostic_reboot_rebind(tmp):
         deps={"now_fn": clock.now, "sleep_fn": clock.sleep, "bk": bk,
               "reroll_fn": reroll_fn,
               "rebind_fn": rebind_fn, "health_fn": health_fn})
-    asyncio.run(runner._boot_gate(None))
+    asyncio.run(runner._boot_gate())
     rec = {"verdict": "D_ZERO", "D": "0x0", "D_A": "0x111c868a0",
-           "boot": "BOOT-0", "tag": "gh1a"}
+           "boot": "BOOT-0"}
     for _i in range(3):
-        out = asyncio.run(runner._note_full_chain_outcome(None, rec))
+        out = asyncio.run(runner._note_full_chain_outcome(rec))
     blob = "\n".join(runner.events + [t for _k, t in sink.lines])
     ok(out == "continue" and rebinds == [1] and bk.boot == "BOOT-1",
        "full-chain reboot rebind: reroll triggers rebind")
@@ -4340,46 +4386,43 @@ def test_probe_transaction_and_automation(tmp):
     cfg.extra = ""
     cfg.http = False
     cfg.port = 8443
-    alloc = P.TagAllocator(data, seed=2200)
     bk = _AttachBk(os.path.join(data, "beacons.log"),
-                   lambda tag: [("probeD", {"D": "0x123"})])
+                   lambda: [("probeD", {"D": "0x123"})])
     res = asyncio.run(P.run_probe_attach(
-        cfg, FakeSink(), alloc, extra="probe=1&skippool=1", timeout=5,
+        cfg, FakeSink(), extra="probe=1&skippool=1", timeout=5,
         attach_base=cfg.attach_server, bk=bk,
         sleep=lambda t: asyncio.sleep(0), now_fn=lambda: 1000.0,
         poll_s=0.01))
     evs = [json.loads(x) for x in open(
         os.path.join(data, "w18-events.jsonl")) if x.strip()]
-    ok(res["verdict"] == "GOOD" and bk.clean == [res["tag"]] and
+    ok(res["verdict"] == "GOOD" and len(bk.clean) == 1 and
        res.get("epoch") is not None and
-       any(e.get("kind") == "fq" and e.get("tag") == res["tag"] and
+       any(e.get("kind") == "fq" and "tag" not in e and
            e.get("verified") is True for e in evs),
        "probe transaction: run_probe_attach uses its own clean_start/epoch "
-       "before open")
+       "before open (tagless)")
     # unverified clean_start fails the probe before any open
     class BadCleanBk(_AttachBk):
-        async def bk_clean_start(self, tag, run=None, hold_released=False):
+        async def bk_clean_start(self, run=None, hold_released=False):
             return {"ok": False, "verified": False, "epoch": None,
                     "verdict": "FQ_SKIP_UNVERIFIED",
                     "detail": "W18_SKIP_FQ diagnostic"}
-    alloc2 = P.TagAllocator(data, seed=2300)
     bk2 = BadCleanBk(os.path.join(data, "beacons.log"),
-                     lambda tag: [("probeD", {"D": "0x123"})])
+                     lambda: [("probeD", {"D": "0x123"})])
     res2 = asyncio.run(P.run_probe_attach(
-        cfg, FakeSink(), alloc2, extra="probe=1&skippool=1", timeout=5,
+        cfg, FakeSink(), extra="probe=1&skippool=1", timeout=5,
         attach_base=cfg.attach_server, bk=bk2,
         sleep=lambda t: asyncio.sleep(0), now_fn=lambda: 1000.0))
     ok(res2.get("reason") == "fq-unverified" and bk2.opened == [],
        "probe transaction: unverified clean_start rejected before open")
     # held marker blocks probe clean_start/open
     with open(os.path.join(cfg.state, "recovery-HOLD-OK.json"), "w") as fh:
-        json.dump({"v": 1, "ok": True, "tag": "held1a"}, fh)
-    alloc3 = P.TagAllocator(data, seed=2400)
+        json.dump({"v": 1, "ok": True, "epoch": 1.0}, fh)
     bk3 = _AttachBk(os.path.join(data, "beacons.log"),
-                    lambda tag: [("probeD", {"D": "0x123"})])
+                    lambda: [("probeD", {"D": "0x123"})])
     sink3 = FakeSink()
     res3 = asyncio.run(P.run_probe_attach(
-        cfg, sink3, alloc3, extra="probe=1&skippool=1", timeout=5,
+        cfg, sink3, extra="probe=1&skippool=1", timeout=5,
         attach_base=cfg.attach_server, bk=bk3,
         sleep=lambda t: asyncio.sleep(0), now_fn=lambda: 1000.0))
     blob3 = "\n".join(t for _k, t in sink3.lines)
@@ -4405,9 +4448,8 @@ def test_probe_transaction_and_automation(tmp):
         for d in (cfgA.data, cfgA.state, cfgA.runs):
             os.makedirs(d, exist_ok=True)
         cfgA.w18_automation = False
-        alloc4 = P.TagAllocator(cfgA.data, seed=2501)
         asyncio.run(P.run_probe(
-            cfgA, FakeSink(), alloc4, extra="probe=1&skippool=1",
+            cfgA, FakeSink(), extra="probe=1&skippool=1",
             timeout=2, evidence_root=os.path.join(tmp, "probe_child", "ev"),
             pwn_argv=[sys.executable, "-c", script],
             sleep=lambda t: asyncio.sleep(0.02), poll_s=0.02))
@@ -4452,6 +4494,7 @@ def main():
         test_geometry_reroll_rule(tmp)
         test_boot_gate_full_chain_first(tmp)
         test_recovery_phase_reload_and_dhigh(tmp)
+        test_recovery_global_success_and_dzero_rescue(tmp)
         test_gate_confirm_bad(tmp)
         test_recover_full_chain_reboot_after_misses(tmp)
         test_gate_unbounded_reroll(tmp)

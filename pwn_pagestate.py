@@ -11,10 +11,10 @@ is the proof: three same-URL reloads of the chain page under
 close the blind spot but can wedge the renderer; this module closes it from
 OUTSIDE the renderer, read-only, with no page change and no HID:
 
-  * reload counter -- every GET of the chain page URL for the tag is one
-    document load; GETs beyond the first are reloads.  Source: the server's
-    own access log, data/w18-events.jsonl `req` rows (the same file /status
-    reads).  `/r/<tag>` 302 hops are counted separately as `opens`.
+  * reload counter -- every GET of the chain page URL is one document load;
+    GETs beyond the first are reloads.  Source: the server's own access log,
+    data/w18-events.jsonl `req` rows (the same file /status reads).  `/r`
+    302 hops are counted separately as `opens`.
   * page heartbeat -- data/beacons.log already carries the page's own
     beacons (probe/build/s1built/pool/pooldone/.../sum/done/pl/restored).
     The last one is the page's heartbeat: `hb_age` seconds old, and its
@@ -37,6 +37,8 @@ import re
 import time
 import urllib.parse
 
+import pwn_beacon as _pwn_beacon
+
 __all__ = ["PageTracker", "describe", "unknown_sample", "PAGE_NAME",
            "RUN_START_BEACONS", "TERMINAL_BEACONS", "TRIGGER_STAGES",
            "STALE_S", "FRESH_S"]
@@ -55,7 +57,7 @@ TERMINAL_BEACONS = ("done", "sum", "nc/done", "pl/restored", "final",
                     "hold", "holdend")
 
 # Beacons that mark the trigger/landing phase of a run.  Any document GET
-# after one of these on the same tag is an unexpected post-trigger reload
+# after one of these is an unexpected post-trigger reload
 # (never the deliberate nofake eval reload, which happens earlier).
 # NOTE: do NOT include bare "aftrigger": the cold first load emits
 # /aftrigger {"fired":false} before nofake, and the deliberate eval reload
@@ -119,7 +121,7 @@ def unknown_sample(opens=0):
 
 
 class PageTracker(object):
-    """One tag's page liveness, from the logs the pwn already keeps.
+    """Page liveness from the logs the pwn already keeps (single active tab).
 
     Read-only: tails data/beacons.log (the page's own beacons) and
     data/w18-events.jsonl (the server's req rows) incrementally.  Never
@@ -127,10 +129,9 @@ class PageTracker(object):
     the hold loop.  `sample(now)` is the whole API the driver needs.
     """
 
-    def __init__(self, data_dir, tag, page=PAGE_NAME, stale_s=STALE_S,
+    def __init__(self, data_dir, page=PAGE_NAME, stale_s=STALE_S,
                  fresh_s=FRESH_S):
         self.data = data_dir or ""
-        self.tag = tag or ""
         self.page = page
         self.stale_s = float(stale_s)
         self.fresh_s = float(fresh_s)
@@ -139,11 +140,11 @@ class PageTracker(object):
         self._id_bcn = None       # (st_dev, st_ino) of each log: a file that
         self._id_ev = None        # was REPLACED restarts its tail at 0
         self._bcn = []          # [(epoch, stage)] in arrival order
-        self._gets = []         # [(seq, epoch, q-dict)] this tag's page GETs
-        self._opens = 0         # /r/<tag> 302 hops (open attempts)
-        self._open_seqs = []    # [(seq, ts)] this tag's /r hops in order
-        self._all_opens = []    # [(seq, ts, tag)] every /r hop seen
-        self._all_docs = []     # doc GETs (any tag) after scan start
+        self._gets = []         # [(seq, epoch, q-dict)] page GETs
+        self._opens = 0         # /r 302 hops (open attempts)
+        self._open_seqs = []    # [(seq, ts)] /r hops in order
+        self._all_opens = []    # [(seq, ts)] every /r hop seen
+        self._all_docs = []     # doc GETs after scan start
         self._epochs = []       # kind=fq records in arrival order
         self._seq = 0           # event-file arrival ordinal (epoch boundary)
         self._nofake_ts = []    # epochs of `nofake` beacons (self-retry hint)
@@ -152,16 +153,7 @@ class PageTracker(object):
     def _tail(self, path, off, ident):
         """(new_offset, identity, text): the COMPLETE lines the file grew by
         since `off`.  Read-only, never raises: a missing file gives
-        (off, ident, '').
-
-        * Rotation -- a file replaced under us (new inode) or truncated
-          (shrank) -- restarts at 0.  Size alone is not enough: a log
-          recreated and already regrown past `off` would be read mid-line.
-        * A trailing line the writer has not finished (no newline yet) is
-          NOT consumed: the offset stops after the last newline, so that
-          line is read whole next time instead of parsed torn and then
-          lost.  Byte offsets, so a multi-byte character split by the cut
-          cannot misalign the next read (no UTF-8 sequence holds 0x0A)."""
+        (off, ident, '')."""
         try:
             with open(path, "rb") as fh:
                 st = os.fstat(fh.fileno())
@@ -192,16 +184,17 @@ class PageTracker(object):
         self._off_bcn, self._id_bcn = off, ident
         if not data:
             return
-        pat = re.compile(r"/beacon/%s(?:%%2F|/)([A-Za-z0-9][A-Za-z0-9_./-]*)"
-                         % re.escape(self.tag))
         for line in data.splitlines():
             f = line.split(" ", 2)
             if len(f) < 3:
                 continue
-            m = pat.search(f[2])
-            if not m:
+            i = f[2].find("/beacon/")
+            if i < 0:
                 continue
-            stage = urllib.parse.unquote(m.group(1)).split("?")[0]
+            target = urllib.parse.unquote(f[2][i + 8:]).split("?", 1)[0]
+            _frame, stage, _legacy = _pwn_beacon.classify_target(target)
+            if not stage or stage.startswith("drv/"):
+                continue
             ts = _ts_epoch(f[0]) or 0
             self._bcn.append((ts, stage))
             if stage == "nofake":
@@ -230,8 +223,6 @@ class PageTracker(object):
             self._seq += 1
             kind = row.get("kind")
             if kind == "fq":
-                if (row.get("tag") or "") != self.tag:
-                    continue
                 ver = row.get("verified")
                 if isinstance(ver, str):
                     ver = ver.strip().lower() in ("1", "true", "yes", "on")
@@ -254,20 +245,13 @@ class PageTracker(object):
             p = row.get("path")
             p = p if isinstance(p, str) else ("" if p is None else str(p))
             method = str(row.get("method") or "GET").strip().upper()
-            # GET-only document classification: HEAD/open-fetch probes are
-            # not document loads and must never increment page_gets/reloads.
             if method != "GET":
                 continue
-            tag = row.get("tag") or ""
             ts = _ts_epoch(row.get("ts") or "") or 0
-            if p.startswith("/r/"):
-                hop_tag = str(row.get("tag") or "")
-                if not hop_tag:
-                    hop_tag = p[len("/r/"):].split("/", 1)[0]
-                self._all_opens.append((self._seq, ts, hop_tag))
-                if hop_tag == self.tag:
-                    self._opens += 1
-                    self._open_seqs.append((self._seq, ts))
+            if p in ("/r", "/r/") or p.startswith("/r/"):
+                self._all_opens.append((self._seq, ts))
+                self._opens += 1
+                self._open_seqs.append((self._seq, ts))
                 continue
             is_doc = (p.endswith("/" + self.page) or p == self.page)
             if not is_doc:
@@ -275,13 +259,9 @@ class PageTracker(object):
             q = row.get("q")
             qd = q if isinstance(q, dict) else {}
             self._all_docs.append({
-                "seq": self._seq, "ts": ts, "tag": tag, "path": p, "q": qd,
+                "seq": self._seq, "ts": ts, "path": p, "q": qd,
             })
-            # Only rows belonging to this exact tag count toward this
-            # tracker's page_gets/reloads.  Foreign document loads are kept
-            # separately so a restored old-tag tab is reported, not ignored.
-            if tag == self.tag:
-                self._gets.append((self._seq, ts, qd))
+            self._gets.append((self._seq, ts, qd))
 
     # ------------------------------------------------------------ verdict
     def sample(self, now=None):
@@ -308,39 +288,22 @@ class PageTracker(object):
             # Timestamped pre-epoch beacons belong to the old renderer.
             # Timestamp-less rows (legacy/test fixtures) stay visible.
             beacons = [b for b in beacons if (not b[0]) or b[0] >= ep_ts]
-        # Clean-start violations: a chain-page document GET in this epoch
-        # with no preceding /r/<tag> hop is a restored full-URL load; a
-        # document GET for another tag after our epoch is a restored old-tag
-        # load.  Neither is silently ignored.
+        # Clean-start violation: a chain-page document GET in this epoch with
+        # no preceding /r hop is a restored full-URL load.  It is reported,
+        # never silently ignored (the driver decides whether a restored tab
+        # completed the chain).
         violations = []
         if ep_seq is not None or self._all_docs:
             docs = [d for d in self._all_docs
                     if ep_seq is None or d["seq"] > ep_seq]
             hops = [h for h in self._all_opens
                     if ep_seq is None or h[0] > ep_seq]
-            self_markers = [h[0] for h in hops if h[2] == self.tag] + [
-                d["seq"] for d in docs if d["tag"] == self.tag]
-            first_self = min(self_markers) if self_markers else None
             for d in docs:
-                if d["tag"] == self.tag:
-                    ok_hop = any(
-                        h[2] == self.tag and h[0] < d["seq"] for h in hops)
-                    if not ok_hop:
-                        violations.append({
-                            "kind": "full_url_without_open_hop",
-                            "tag": self.tag, "path": d["path"],
-                            "ts": d["ts"]})
-                else:
-                    # A restored old-tag document load before our target
-                    # /r/<tag> hop (or first target GET) is pre-open residue
-                    # from Safari session restore; the open gate commits the
-                    # new URL over it.  Any foreign load after our target
-                    # open is a real competing/restored-tab violation.
-                    if first_self is not None and d["seq"] < first_self:
-                        continue
+                ok_hop = any(h[0] < d["seq"] for h in hops)
+                if not ok_hop:
                     violations.append({
-                        "kind": "restored_old_tag_load",
-                        "tag": d["tag"], "path": d["path"], "ts": d["ts"]})
+                        "kind": "full_url_without_open_hop",
+                        "path": d["path"], "ts": d["ts"]})
         gets = [(ts, q) for _seq, ts, q in gets_raw]
         if not beacons and not gets:
             ps = unknown_sample(opens)
@@ -426,6 +389,5 @@ class PageTracker(object):
                 "clean_start_ok": not violations,
                 "clean_start_violations": violations,
                 "restored_full_url": any(
-                    v.get("kind") in ("full_url_without_open_hop",
-                                      "restored_old_tag_load")
+                    v.get("kind") == "full_url_without_open_hop"
                     for v in violations)}

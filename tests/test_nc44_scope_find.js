@@ -296,15 +296,15 @@ function runCase(opt) {
   };
   return {
     heap, R, DP, SP, CEL, XA, arrCell: ARRC, marks, beacons, faults, q,
-    rep0d: payload(/\/rep0d$/), rep1d: payload(/\/rep1d$/),
-    rep1e: payload(/\/rep1e$/), rep2d: payload(/\/rep2d$/),
+    rep0d: payload(/(?:^|\/)rep0d$/), rep1d: payload(/(?:^|\/)rep1d$/),
+    rep1e: payload(/(?:^|\/)rep1e$/), rep2d: payload(/(?:^|\/)rep2d$/),
     rec: (i) => {
       for (const d of [this.rep1d, this.rep1e]) {
         if (d && d.recs) { const r = d.recs.find((x) => x.i === i); if (r) return r; }
       }
       return null;
     },
-    recAny: (i) => [payload(/\/rep1d$/), payload(/\/rep1e$/)].map((d) => {
+    recAny: (i) => [payload(/(?:^|\/)rep1d$/), payload(/(?:^|\/)rep1e$/)].map((d) => {
       return d && d.recs ? d.recs.find((x) => x.i === i) : null;
     }).find((x) => x) || null,
     grows: () => grows
@@ -405,7 +405,7 @@ function C(x) { return A(x); }
 
 /* ---- G: the beacon guard (nc43a :2779 HEX(null) TypeError) -------------- */
 {
-  const iRestored = SRC.indexOf("PLTAG+'/pl/restored'");
+  const iRestored = SRC.indexOf("beacon('pl/restored'");
   const seg = SRC.slice(iRestored, iRestored + 400);
   chk('G /pl/restored is still emitted', iRestored > 0);
   chk('G its value is read into a local and guarded', /r44rv===null/.test(seg) &&
@@ -413,7 +413,7 @@ function C(x) { return A(x); }
   chk('G no unguarded HEX(read64(arrCell+0x08n)) remains',
       SRC.indexOf('v:HEX(read64(arrCell+0x08n))') < 0);
   chk('G /budget cannot be skipped by a throw on that path',
-      SRC.indexOf("try{ beacon(PLTAG+'/budget'") > 0 &&
+      SRC.indexOf("try{ beacon('budget'") > 0 &&
       SRC.indexOf("try{ QEND(); }catch(e){}") > 0);
   chk('G the other HEX(read64(...)) site is guarded too',
       /wq===null\|\|wq===undefined\)\?null:HEX\(wq\)/.test(SRC));

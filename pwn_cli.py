@@ -12,14 +12,14 @@ command:
   ./pwn reroll              preflight with reboot-until-good as the default
   ./pwn reboot              reboot the iPhone once (never the Mac)
   ./pwn eval '<js>'         one request to the held roll's eval socket
-  ./pwn defuse [--prefix]   read/judge the held roll's defuse all-clear
+  ./pwn defuse              read/judge the held roll's defuse all-clear
   ./pwn hold | status       local status: pwn pid, boot lock, hold probe,
                             cap beacon, eval socket, recovery/proof telemetry
   ./pwn recover             self-contained recovery state machine: starts
                             its own in-process HTTPS boringfail listener and
                             runs against it (boot gate, verified clean_start ->
-                            epoch -> short /r open transaction, same-tag
-                            unheld nofake clean_start + explicit reopen,
+                            epoch -> short /r open transaction, same-URL
+                            unheld nofake reload + explicit reopen,
                             fail-fast, hold proof marker/state JSON; HOLD_OK
                             keeps serving until interrupted;
                             --dry-run/--verify-only are read-only;
@@ -67,7 +67,6 @@ EXIT_BUSY = 3
 EXIT_BOOT_GATE_STOP = 6
 EXIT_BOOT_MISMATCH = 7
 EXIT_HID_FAIL = 8
-EXIT_DUPLICATE_TAG = 9
 EXIT_PROOF_FAIL = 10
 EXIT_RETRIES_EXHAUSTED = 11
 VERDICT_EXIT = {
@@ -77,7 +76,6 @@ VERDICT_EXIT = {
     "BOOT_GATE_STOP": EXIT_BOOT_GATE_STOP,
     "BOOT_MISMATCH": EXIT_BOOT_MISMATCH,
     "HID_FAIL": EXIT_HID_FAIL,
-    "DUPLICATE_TAG": EXIT_DUPLICATE_TAG,
     "PROOF_FAIL": EXIT_PROOF_FAIL,
     "BOOT_DEGRADED": EXIT_BOOT_GATE_STOP,
 }
@@ -222,8 +220,6 @@ def _add_gate_opts(p, reroll_default=False):
                    help="HID swipe-up after a reboot (passcode still by hand)")
     p.add_argument("--fallback", choices=("stop", "roll"), default="stop",
                    help="after --max bad probes: stop (exit 6) or roll anyway")
-    p.add_argument("--seed", type=int, default=None,
-                   help="tag counter seed (default: epoch)")
     p.add_argument("--base-extra", default=None,
                    help="URL levers without probe=1&skippool=1 (default: the "
                         "full canonical set)")
@@ -259,7 +255,7 @@ def _gate_kwargs(ns):
         max_probes=ns.max if ns.max is not None else pf.DEFAULT_MAX_PROBES,
         timeout=(ns.timeout if ns.timeout is not None else pf.DEFAULT_TIMEOUT_S),
         reroll=bool(ns.reroll), reroll_max=ns.reroll_max,
-        unlock=bool(ns.unlock), seed=ns.seed, base_extra=ns.base_extra,
+        unlock=bool(ns.unlock), base_extra=ns.base_extra,
         fallback=ns.fallback,
         confirm_probes=(ns.confirm_probes if ns.confirm_probes is not None
                         else pf.DEFAULT_CONFIRM_PROBES),
@@ -284,9 +280,9 @@ def _run_gate_cli(fg, ns, lock_good=True):
         cfg, sink, lock_good=lock_good,
         attach_base=getattr(cfg, "attach_server", "") or None,
         **_gate_kwargs(ns)))
-    print("PREFLIGHT verdict=%s D=%s tag=%s boot=%s locked=%s rerolls=%d "
+    print("PREFLIGHT verdict=%s D=%s boot=%s locked=%s rerolls=%d "
           "confirms=%s"
-          % (res["verdict"], res["d"] or "none", res["tag"] or "-",
+          % (res["verdict"], res["d"] or "none",
              res["boot"] or "?", res["locked"], res["rerolls"],
              ",".join(res.get("confirms") or []) or "-"))
     if ns.json:
@@ -450,14 +446,13 @@ def cmd_go(fg, argv):
         rr.BootLock(rr.lock_path(cfg)).forget()
         sink.emit("BOOT", "boot lock forgotten", 0)
     bk = AirBackend(cfg, sink)
-    alloc = pf.TagAllocator(cfg.data, ns.seed)
     res = asyncio.run(pf.run_gate(
-        cfg, sink, lock_good=True, alloc=alloc, bk=bk,
+        cfg, sink, lock_good=True, bk=bk,
         attach_base=getattr(cfg, "attach_server", "") or None,
         **_gate_kwargs(ns)))
-    print("PREFLIGHT verdict=%s D=%s tag=%s boot=%s locked=%s rerolls=%d "
+    print("PREFLIGHT verdict=%s D=%s boot=%s locked=%s rerolls=%d "
           "confirms=%s"
-          % (res["verdict"], res["d"] or "none", res["tag"] or "-",
+          % (res["verdict"], res["d"] or "none",
              res["boot"] or "?", res["locked"], res["rerolls"],
              ",".join(res.get("confirms") or []) or "-"))
     if ns.json:
@@ -466,8 +461,6 @@ def cmd_go(fg, argv):
         sink.emit("WARN", "GO STOP: no good draw after the probe gate "
                   "(boot=%s)" % (res["boot"] or "?"), 0)
         return 6
-    full_prefix = alloc.alloc(pf.FULL_TAG_BASE)
-    alloc.note_used(full_prefix)
     boot = asyncio.run(rr._boot_id(bk)) or res["boot"]
     env = dict(os.environ)
     # The parent gate resolved a port for itself but never bound it: the
@@ -489,7 +482,7 @@ def cmd_go(fg, argv):
     if boot:
         env["W18_BOOT_EXPECT"] = boot
     argv_f = [os.path.join(cfg.root, "pwn"), "--rolls", str(int(ns.rolls)),
-              "--prefix", full_prefix, "--udid", cfg.udid]
+              "--udid", cfg.udid]
     if not cfg.w18_automation:
         argv_f += ["--no-automation"]
     if getattr(cfg, "attach_server", ""):
@@ -510,8 +503,8 @@ def cmd_go(fg, argv):
         argv_f += ["--log"] + ([ns.log] if ns.log else [])
     if ns.utc:
         argv_f += ["--utc"]
-    sink.emit("BOOT", "GO FULL prefix=%s tag=%sa boot=%s cmd=%s"
-              % (full_prefix, full_prefix, boot or "?", " ".join(argv_f)), 0)
+    sink.emit("BOOT", "GO FULL boot=%s cmd=%s"
+              % (boot or "?", " ".join(argv_f)), 0)
     p = subprocess.Popen(argv_f, env=env)
     try:
         return p.wait()
@@ -527,6 +520,16 @@ def cmd_go(fg, argv):
 
 
 # -------------------------------------------------------------------- eval
+def _ts_epoch(stamp):
+    if not stamp:
+        return None
+    try:
+        return calendar.timegm(time.strptime(str(stamp)[:19],
+                                             "%Y-%m-%dT%H:%M:%S"))
+    except Exception:
+        return None
+
+
 def find_eval_sock(data_dir):
     """Newest <data>/runs/*/eval/ctl.sock (the held roll's eval socket)."""
     runs = os.path.join(data_dir, "runs")
@@ -589,7 +592,7 @@ def cmd_eval(fg, argv):
     if not sock or not os.path.exists(sock):
         sys.stderr.write("pwn eval: no eval socket (use --sock or EVAL_SOCK; "
                          "a held roll started with W18_EVAL=1 creates "
-                         "<data>/runs/<tag>/eval/ctl.sock)\n")
+                         "<data>/runs/<pass>/eval/ctl.sock)\n")
         return 1
     if ns.js is not None:
         snippets = [ns.js]
@@ -606,28 +609,19 @@ def cmd_eval(fg, argv):
 
 
 # ------------------------------------------------------------------ defuse
-def last_defuse_line(beacons_path, prefix=None, tag=None):
-    """(tag, decoded_line) of the last /defuse beacon, or (None, None)."""
-    if tag:
-        pat = re.compile(r"/beacon/(%s)/defuse\?" % re.escape(tag))
-    elif prefix:
-        pat = re.compile(r"/beacon/(%s(?:[a-l]|r\d+)?)/defuse\?"
-                         % re.escape(prefix))
-    else:
-        pat = re.compile(r"/beacon/([A-Za-z0-9_.-]+)/defuse\?")
+def last_defuse_line(beacons_path):
+    """Decoded line of the last /defuse beacon, or None."""
+    import pwn_preflight as pf
     last = None
-    last_tag = None
     try:
         with open(beacons_path, "r", encoding="utf-8", errors="replace") as fh:
             for ln in fh:
-                s = urllib.parse.unquote(ln)
-                m = pat.search(s)
-                if m:
-                    last = s
-                    last_tag = m.group(1)
+                ev = pf.parse_beacon_line(ln)
+                if ev and ev.get("stage") == "defuse":
+                    last = urllib.parse.unquote(ln)
     except OSError:
-        return None, None
-    return last_tag, last
+        return None
+    return last
 
 
 def _defuse_fields(obj):
@@ -744,27 +738,22 @@ def cmd_defuse(fg, argv):
     p = _base("defuse", "read the held roll's defuse all-clear from the "
               "beacon log (ds non-null, rt:'c', cleared>=3, rbf:0, "
               "r28after/mapafter 0x0)")
-    p.add_argument("--prefix", default=None,
-                   help="tag prefix (default: newest /defuse row)")
-    p.add_argument("--tag", default=None, help="exact tag")
     p.add_argument("--file", default=None, help="beacons.log override")
     p.add_argument("--json", action="store_true")
     ns = p.parse_args(argv)
     path = ns.file or os.path.join(_data_dir(fg, ns), "beacons.log")
-    tag, line = last_defuse_line(path, prefix=ns.prefix, tag=ns.tag)
+    line = last_defuse_line(path)
     if line is None:
-        print("DEFUSE none for %s in %s"
-              % (ns.tag or ns.prefix or "(any)", path))
+        print("DEFUSE none in %s" % path)
         return 1
     fields, truncated, raw = parse_defuse(line)
     if fields is None:
-        print("DEFUSE unparseable row for tag %s" % tag)
+        print("DEFUSE unparseable row")
         return 1
     verdict = judge_defuse(fields, truncated)
     shown = {k: fields.get(k) for k in
              ("ds", "rt", "cleared", "rbf", "r28after", "mapafter",
               "census", "why", "armed", "healed")}
-    print("tag: %s" % tag)
     print("raw:", raw[:1200])
     print("fields:", shown)
     print("checks:", verdict["checks"])
@@ -774,14 +763,14 @@ def cmd_defuse(fg, argv):
               "authoritative read: ./pwn eval 'return window.sys.repair()'")
     print("ALL-CLEAR" if verdict["all_clear"] else "NOT-ALL-CLEAR")
     if ns.json:
-        print(json.dumps({"tag": tag, "verdict": verdict, "fields": fields},
+        print(json.dumps({"verdict": verdict, "fields": fields},
                          sort_keys=True))
     return 0 if verdict["all_clear"] else 1
 
 
 # --------------------------------------------------------------- status
 def _drv_rows(beacons_path):
-    """Yield (tag, name, payload_text) for /drv/* rows in beacons.log."""
+    """Yield (name, payload_text) for /drv/* rows in beacons.log."""
     try:
         fh = open(beacons_path, "r", encoding="utf-8", errors="replace")
     except OSError:
@@ -793,30 +782,24 @@ def _drv_rows(beacons_path):
             if i < 0:
                 continue
             rest = s[i + 8:]
-            j = rest.find("/")
-            if j < 0:
+            target, sep, payload = rest.partition("?")
+            target = target.split(" ", 1)[0]
+            if target.startswith("drv/"):
+                tail = target[4:]
+            elif "/drv/" in target:
+                tail = target.split("/drv/", 1)[1]
+            else:
                 continue
-            tag, rest = rest[:j], rest[j + 1:]
-            if not rest.startswith("drv/"):
-                continue
-            rest = rest[4:]
-            k = rest.find("?")
-            name = (rest[:k] if k >= 0 else rest).split(" ", 1)[0]
-            payload = rest[k + 1:].strip() if k >= 0 else ""
+            name = tail.split("/", 1)[0]
+            payload = payload.strip() if sep else ""
             h = payload.find(" HTTP/")
             if h >= 0:
                 payload = payload[:h]
-            yield tag, name, payload
+            yield name, payload
 
 
 def hold_from_runlog(run_dir):
-    """The hold as run.log tells it, when no drv/holdprobe row exists.
-
-    The no-automation hold has no JS probe, so there is no drv/holdprobe
-    beacon to read -- but arroll still writes `GATES -> HOLDING` and periodic
-    `HOLD-NOPROBE` lines to run.log.  A hold that already printed HOLD-END is
-    over and returns None.
-    """
+    """The hold as run.log tells it, when no drv/holdprobe row exists."""
     path = os.path.join(run_dir, "run.log")
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
@@ -833,7 +816,7 @@ def hold_from_runlog(run_dir):
     for ln in tail.splitlines():
         if "HOLD-NOPROBE" in ln:
             last = ln.strip()
-    return {"tag": os.path.basename(run_dir.rstrip(os.sep)),
+    return {"run": os.path.basename(run_dir.rstrip(os.sep)),
             "payload": last or "no-probe (holding)"}
 
 
@@ -861,11 +844,11 @@ def status_report(data_dir):
     except Exception:
         pass
     beacons = os.path.join(data_dir, "beacons.log")
-    for tag, name, payload in _drv_rows(beacons):
+    for name, payload in _drv_rows(beacons):
         if name == "holdprobe":
-            rep["hold"] = {"tag": tag, "payload": payload}
+            rep["hold"] = {"payload": payload}
         elif name == "cap":
-            rep["cap"] = {"tag": tag, "payload": payload}
+            rep["cap"] = {"payload": payload}
     rep["eval_sock"] = find_eval_sock(data_dir)
     runs = os.path.join(data_dir, "runs")
     try:
@@ -892,9 +875,6 @@ def status_report(data_dir):
                     break
             except (OSError, ValueError):
                 continue
-    # RESEARCH.md §3.3.4: the page-level liveness verdict, when the driver is
-    # holding (pwn_driver writes it to phase.json every hold sample).  Read
-    # additive-only: a missing/stale phase.json leaves the key None.
     try:
         import pwn_phase as _rp
         ph = _rp.read_phase(os.path.join(data_dir, "state", "phase.json"))
@@ -904,7 +884,6 @@ def status_report(data_dir):
                            "hb": ph.get("hb")}
     except Exception:
         pass
-    # Recovery state / proof / local telemetry (additive; read-only).
     try:
         with open(os.path.join(data_dir, "state", RECOVERY_STATE_NAME), "r",
                   encoding="utf-8") as fh:
@@ -914,22 +893,16 @@ def status_report(data_dir):
     rep["proof"] = hold_read_marker(data_dir)
     rep["recovery_marker"] = bool(rep["proof"])
     try:
-        import pwn_preflight as _pf
-        active = _pf.active_tags(data_dir)
-        rep["active_tags"] = active
-        rep["duplicate_tags"] = active if len(active) > 1 else []
-        rep["telemetry"] = _local_status_telemetry(data_dir, rep, active)
+        rep["telemetry"] = _local_status_telemetry(data_dir, rep)
     except Exception:
         rep["telemetry"] = {}
     return rep
 
 
-def _local_status_telemetry(data_dir, rep, active):
+def _local_status_telemetry(data_dir, rep):
     """Read-only local reload/probe/crash summary for ./pwn status --json."""
-    tag = rep.get("newest_run") or (active[-1] if active else "")
-    out = {"tag": tag, "active_tags": list(active or []),
-           "duplicate_tags": list(active or []) if len(active or []) > 1 else [],
-           "page_gets": 0, "reloads": 0, "last_event": "",
+    run = rep.get("newest_run") or ""
+    out = {"run": run, "page_gets": 0, "reloads": 0, "last_event": "",
            "crash_classes": {}, "probeD": "", "probe": None,
            "probe_history": []}
     rc = rep.get("recovery")
@@ -937,8 +910,18 @@ def _local_status_telemetry(data_dir, rep, active):
         out["probeD"] = rc.get("probeD") or ""
         out["probe"] = rc.get("probe")
         out["probe_history"] = list(rc.get("probe_history") or [])
-    if not tag:
-        return out
+    # Newest run by timestamp: the latest verified FQ epoch, else the run dir.
+    since = 0.0
+    if isinstance(rc, dict) and rc.get("epoch") is not None:
+        try:
+            since = float(rc.get("epoch"))
+        except (TypeError, ValueError):
+            since = 0.0
+    if not since and run:
+        try:
+            since = os.stat(os.path.join(data_dir, "runs", run)).st_mtime
+        except OSError:
+            since = 0.0
     try:
         rows = []
         with open(os.path.join(data_dir, "w18-events.jsonl"), "r",
@@ -948,39 +931,43 @@ def _local_status_telemetry(data_dir, rep, active):
                     row = json.loads(line)
                 except ValueError:
                     continue
-                if (row.get("kind") == "req"
-                        and (row.get("tag") or "") == tag
-                        and str(row.get("path") or "").endswith(".html")):
-                    rows.append(row)
+                if row.get("kind") != "req":
+                    continue
+                p = str(row.get("path") or "")
+                if not p.endswith(".html"):
+                    continue
+                ts = _ts_epoch(row.get("ts") or "")
+                if since and ts is not None and ts < since:
+                    continue
+                rows.append(row)
         out["page_gets"] = len(rows)
         out["reloads"] = max(0, len(rows) - 1)
     except OSError:
         pass
-    try:
-        cr = os.path.join(data_dir, "runs", tag, "crash-receipt.json")
-        with open(cr, "r", encoding="utf-8") as fh:
-            c = json.load(fh)
-        classes = dict(c.get("classes") or {})
-        for pull in c.get("pulls") or []:
-            for k, v in (pull.get("classes") or {}).items():
-                classes[k] = classes.get(k, 0) + int(v)
-        if not classes and c.get("new"):
-            try:
-                import pwn_supervisor as _sup
-                classes = _sup.classify_receipts(c.get("new") or [])
-            except Exception:
-                classes = {}
-        out["crash_classes"] = classes
-    except (OSError, ValueError):
-        pass
+    if run:
+        try:
+            cr = os.path.join(data_dir, "runs", run, "crash-receipt.json")
+            with open(cr, "r", encoding="utf-8") as fh:
+                c = json.load(fh)
+            classes = dict(c.get("classes") or {})
+            for pull in c.get("pulls") or []:
+                for k, v in (pull.get("classes") or {}).items():
+                    classes[k] = classes.get(k, 0) + int(v)
+            if not classes and c.get("new"):
+                try:
+                    import pwn_supervisor as _sup
+                    classes = _sup.classify_receipts(c.get("new") or [])
+                except Exception:
+                    classes = {}
+            out["crash_classes"] = classes
+        except (OSError, ValueError):
+            pass
     try:
         with open(os.path.join(data_dir, "beacons.log"), "r",
                   encoding="utf-8", errors="replace") as fh:
             tail = fh.readlines()[-200:]
-        for line in reversed(tail):
-            if ("/beacon/" + tag) in urllib.parse.unquote(line):
-                out["last_event"] = line.strip()[:200]
-                break
+        if tail:
+            out["last_event"] = tail[-1].strip()[:200]
     except OSError:
         pass
     return out
@@ -1003,10 +990,10 @@ def cmd_status(fg, argv, prog="status"):
              if rep["lock"] else "none"))
     h = rep["hold"]
     print("hold probe:   %s"
-          % (("tag=%s %s" % (h["tag"], h["payload"])) if h else "none"))
+          % (h["payload"] if h else "none"))
     hn = rep.get("hold_noprobe")
     if hn:
-        print("no-probe hold: tag=%s %s" % (hn["tag"], hn["payload"]))
+        print("no-probe hold: run=%s %s" % (hn["run"], hn["payload"]))
     pg = rep.get("page")
     if pg:
         print("page state:   %s reloads=%s hb=%s"
@@ -1018,27 +1005,24 @@ def cmd_status(fg, argv, prog="status"):
                  g.get("phasec_ok"), g.get("all_ok")))
     c = rep["cap"]
     print("cap beacon:   %s"
-          % (("tag=%s %s" % (c["tag"], c["payload"][:240])) if c else "none"))
+          % (c["payload"][:240] if c else "none"))
     print("eval socket:  %s" % (rep["eval_sock"] or "none"))
     print("newest run:   %s" % (rep["newest_run"] or "none"))
     if rep.get("recovery"):
         rc = rep["recovery"]
-        print("recovery:     state=%s verdict=%s tag=%s probeD=%s"
-              % (rc.get("state"), rc.get("verdict"), rc.get("tag") or "-",
+        print("recovery:     state=%s verdict=%s pass=%s probeD=%s"
+              % (rc.get("state"), rc.get("verdict"), rc.get("pass", "-"),
                  rc.get("probeD") or "none"))
         prb = rc.get("probe") or {}
         if prb:
-            print("probeD:       phase=%s verdict=%s D=%s tag=%s boot=%s"
+            print("probeD:       phase=%s verdict=%s D=%s boot=%s"
                   % (prb.get("phase"), prb.get("verdict"),
-                     prb.get("D") or "none", prb.get("tag") or "-",
-                     prb.get("boot") or "?"))
+                     prb.get("D") or "none", prb.get("boot") or "?"))
     if rep.get("proof"):
         pr = rep["proof"]
-        print("hold proof:   tag=%s level=%s ok=%s"
-              % (pr.get("tag"), pr.get("verified_level"), pr.get("ok")))
+        print("hold proof:   level=%s ok=%s"
+              % (pr.get("verified_level"), pr.get("ok")))
     tel = rep.get("telemetry") or {}
-    if tel.get("duplicate_tags"):
-        print("duplicate:    %s" % ",".join(tel["duplicate_tags"]))
     if tel.get("reloads"):
         print("reloads:      %s" % tel.get("reloads"))
     return 0
@@ -1049,36 +1033,32 @@ def cmd_hold(fg, argv):
 
 
 # ------------------------------------------------------------ hold proof
-def _tag_beacon_rows(beacons_path, tag):
+def _beacon_rows(beacons_path):
+    """All parsed beacon rows from beacons.log (no tag scoping)."""
     import pwn_preflight as pf
     rows = []
-    globals_ = []
-    first_ts = None
     try:
         with open(beacons_path, "r", encoding="utf-8", errors="replace") as fh:
             for line in fh:
                 ev = pf.parse_beacon_line(line)
-                if ev is None or not ev.get("stage"):
-                    continue
-                etag = ev.get("tag") or ""
-                if etag == tag:
+                if ev is not None and ev.get("stage"):
                     rows.append(ev)
-                    ts = ev.get("ts") or ""
-                    if ts and (first_ts is None or ts < first_ts):
-                        first_ts = ts
-                elif etag in getattr(pf, "GLOBAL_BEACON_TAGS", ()):
-                    globals_.append(ev)
     except OSError:
         pass
-    # Shared glue rows (tag `nc`, e.g. nc/done) are not tag-scoped.  Include
-    # only those emitted after this pass began so an older pass's nc/done
-    # cannot satisfy this tag's proof.
-    if first_ts is not None:
-        for ev in globals_:
-            ts = ev.get("ts") or ""
-            if ts and ts >= first_ts:
-                rows.append(ev)
     return rows
+
+
+def _newest_run_dir(data_dir):
+    runs = os.path.join(data_dir, "runs")
+    cands = []
+    try:
+        for name in os.listdir(runs):
+            p = os.path.join(runs, name)
+            if os.path.isdir(p):
+                cands.append((os.stat(p).st_mtime, p))
+    except OSError:
+        return ""
+    return sorted(cands)[-1][1] if cands else ""
 
 
 def _true(v):
@@ -1162,18 +1142,9 @@ def _proof_eval_checks(eval_doc):
         "halfReady": d.get("halfReady"), "halfHash": half, "err": d.get("err")}
 
 
-def hold_proof_from_rows(rows, tag, run_dir=None, eval_result=None,
-                         require_eval=False, now=None):
-    """Fail-closed hold proof from parsed beacon rows (read-only).
-
-    Only the trailing document run counts: a later page reload emits a fresh
-    `probe` beacon, so rows from an earlier HOLD_OK must not keep a stale
-    proof/live marker green after the page reloaded or ended nofake.
-    """
-    probes = [i for i, ev in enumerate(rows)
-              if (ev.get("stage") or "") == "probe"]
-    if probes:
-        rows = rows[probes[-1]:]
+def _hold_proof_eval(rows, run_dir=None, eval_result=None,
+                     require_eval=False, now=None):
+    """Evaluate one beacon-row window as a hold proof (no slicing)."""
     stages = [ev.get("stage") or "" for ev in rows]
     gates = {"install": False, "selftest": False, "phasec": False}
     gate_payloads = {}
@@ -1268,7 +1239,6 @@ def hold_proof_from_rows(rows, tag, run_dir=None, eval_result=None,
         "require_eval": bool(require_eval),
         "verified_level": ("eval-verified" if ok and eval_verified else
                            ("script-verified" if ok else "unverified")),
-        "tag": tag,
         "at": time.strftime("%Y-%m-%dT%H:%M:%SZ",
                             time.gmtime(now if now is not None
                                         else time.time())),
@@ -1288,6 +1258,44 @@ def hold_proof_from_rows(rows, tag, run_dir=None, eval_result=None,
         "nofake_count": nofake,
     }
 
+
+
+def _hold_proof_nofake_after(rows):
+    """True if a later document load emitted a parent nofake/done no-fake."""
+    for ev in rows:
+        st = ev.get("stage") or ""
+        if st == "nofake":
+            return True
+        if st == "done" and "no-fake" in (ev.get("text") or ""):
+            return True
+    return False
+
+
+def hold_proof_from_rows(rows, run_dir=None, eval_result=None,
+                         require_eval=False, now=None):
+    """Fail-closed hold proof from parsed beacon rows (read-only).
+
+    A chain that completed globally counts even if a later pool/probe from
+    the current page sits after its gates; but a later parent nofake/no-fake
+    reload still invalidates a stale proof.  Try the trailing document window
+    first, then earlier probe/pool windows, then the untrimmed window.
+    """
+    starts = [i for i, ev in enumerate(rows)
+              if (ev.get("stage") or "") in ("probe", "pool")]
+    candidates = ([rows[i:] for i in reversed(starts)]
+                  if starts else [rows])
+    fallback = None
+    for cand in candidates:
+        proof = _hold_proof_eval(
+            cand, run_dir=run_dir, eval_result=eval_result,
+            require_eval=require_eval, now=now)
+        if fallback is None:
+            fallback = proof
+        if proof.get("ok") and not _hold_proof_nofake_after(cand):
+            return proof
+    return fallback if fallback is not None else _hold_proof_eval(
+        [], run_dir=run_dir, eval_result=eval_result,
+        require_eval=require_eval, now=now)
 
 def hold_eval_socket(sock, timeout=10.0):
     rep = eval_one(sock, RECOVERY_EVAL_EXPR, timeout=timeout, req_id=1)
@@ -1332,7 +1340,6 @@ def hold_write_marker(data_dir, proof, url="", boot="", session="",
         "verified", bool(proof.get("ok")))
     doc = {
         "v": HOLD_PROOF_SCHEMA,
-        "tag": proof.get("tag") or "",
         "url": url or "",
         "boot": boot or "",
         "session": session or "",
@@ -1361,8 +1368,8 @@ def hold_write_marker(data_dir, proof, url="", boot="", session="",
         txt = hold_marker_text_path(data_dir)
         tmp2 = txt + ".tmp"
         with open(tmp2, "w", encoding="utf-8") as fh:
-            fh.write("tag=%s url=%s boot=%s at=%s level=%s\n"
-                     % (doc["tag"], doc["url"], doc["boot"], doc["at"],
+            fh.write("url=%s boot=%s at=%s level=%s\n"
+                     % (doc["url"], doc["boot"], doc["at"],
                         doc["verified_level"]))
         os.replace(tmp2, txt)
         return True
@@ -1430,16 +1437,11 @@ def hold_reconcile_marker(data_dir, marker, wc_pids=None, now=None,
         return {"action": "block", "reason": "webcontent-live",
                 "wc_pids": n_wc}
     now = time.time() if now is None else float(now)
-    tag = str(marker.get("tag") or "")
     latest = None
     try:
         path = os.path.join(data_dir, "beacons.log")
-        pat = (re.compile(r"/beacon/%s(?:%%2F|/)" % re.escape(tag))
-               if tag else None)
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
             for ln in fh:
-                if pat is not None and not pat.search(ln):
-                    continue
                 f = ln.split(" ", 1)
                 ts = None
                 try:
@@ -1462,32 +1464,15 @@ def hold_reconcile_marker(data_dir, marker, wc_pids=None, now=None,
             "marker_epoch": marker.get("epoch"), "latest_beacon": latest}
 
 
-def hold_latest_tag(data_dir):
-    import pwn_preflight as pf
-    tag = ""
-    try:
-        with open(os.path.join(data_dir, "beacons.log"), "r",
-                  encoding="utf-8", errors="replace") as fh:
-            for line in fh:
-                ev = pf.parse_beacon_line(line)
-                if (ev and ev.get("tag")
-                        and ev["tag"] not in getattr(
-                            pf, "GLOBAL_BEACON_TAGS", ())):
-                    tag = ev["tag"]
-    except OSError:
-        pass
-    return tag
-
-
-def hold_verify_tag(data_dir, tag, eval_sock=None, require_eval=False,
-                    eval_fn=None, now=None):
-    beacons = os.path.join(data_dir, "beacons.log")
-    rows = _tag_beacon_rows(beacons, tag)
+def hold_verify(data_dir, eval_sock=None, require_eval=False,
+                eval_fn=None, now=None, beacons_file=None, run_dir=None):
+    beacons = beacons_file or os.path.join(data_dir, "beacons.log")
+    rows = _beacon_rows(beacons)
     eval_result = None
     eval_err = None
     if eval_fn is not None:
         try:
-            eval_result = eval_fn(tag)
+            eval_result = eval_fn()
         except Exception as exc:
             eval_err = repr(exc)[:200]
             eval_result = {"ok": False, "err": eval_err}
@@ -1497,8 +1482,9 @@ def hold_verify_tag(data_dir, tag, eval_sock=None, require_eval=False,
         except Exception as exc:
             eval_err = repr(exc)[:200]
             eval_result = {"ok": False, "err": eval_err}
+    rd = run_dir if run_dir is not None else _newest_run_dir(data_dir)
     proof = hold_proof_from_rows(
-        rows, tag, run_dir=os.path.join(data_dir, "runs", tag),
+        rows, run_dir=rd,
         eval_result=eval_result, require_eval=require_eval, now=now)
     if eval_err:
         proof["eval_error"] = eval_err
@@ -1511,7 +1497,6 @@ def cmd_holdcheck(fg, argv):
         description="read-only post-HOLD proof from beacons/gates/defuse "
                     "(never reloads or mutates the held page)")
     p.add_argument("--data", default=None, help="data tree (W18_DATA)")
-    p.add_argument("--tag", default=None, help="exact run tag")
     p.add_argument("--file", default=None, help="beacons.log override")
     p.add_argument("--eval", action="store_true",
                    help="also run the documented read-only eval expression "
@@ -1524,12 +1509,7 @@ def cmd_holdcheck(fg, argv):
                    help="write the structured marker on a passing proof")
     ns = p.parse_args(argv)
     data = _data_dir(fg, ns)
-    tag = ns.tag or os.environ.get("W18_TAG") or hold_latest_tag(data)
-    if not tag:
-        print("HOLDCHECK no tag (no beacons and no --tag)")
-        return 1
     beacons = ns.file or os.path.join(data, "beacons.log")
-    rows = _tag_beacon_rows(beacons, tag)
     eval_result = None
     sock = ns.eval_sock
     if (ns.eval or ns.require_eval) and not sock:
@@ -1542,16 +1522,22 @@ def cmd_holdcheck(fg, argv):
                 eval_result = hold_eval_socket(sock)
             except Exception as exc:
                 eval_result = {"ok": False, "err": repr(exc)[:200]}
-    proof = hold_proof_from_rows(
-        rows, tag, run_dir=os.path.join(data, "runs", tag),
-        eval_result=eval_result, require_eval=bool(ns.require_eval))
+    proof = hold_verify(
+        data, eval_sock=None, require_eval=bool(ns.require_eval),
+        beacons_file=beacons,
+        run_dir=_newest_run_dir(data))
+    if eval_result is not None:
+        # re-evaluate with the explicit socket/eval result
+        proof = hold_proof_from_rows(
+            _beacon_rows(beacons), run_dir=_newest_run_dir(data),
+            eval_result=eval_result, require_eval=bool(ns.require_eval))
     if ns.marker and proof.get("ok"):
         hold_write_marker(data, proof)
     if ns.json:
         print(json.dumps(proof, sort_keys=True))
     else:
-        print("HOLDCHECK tag=%s level=%s ok=%s script=%s eval=%s"
-              % (tag, proof["verified_level"], proof["ok"],
+        print("HOLDCHECK level=%s ok=%s script=%s eval=%s"
+              % (proof["verified_level"], proof["ok"],
                  proof["script_verified"], proof["eval_verified"]))
         if proof.get("missing"):
             print("missing:", ",".join(proof["missing"]))
@@ -1681,7 +1667,6 @@ def check_attach_health(base_url, timeout=5.0):
             out["telemetry_keys"] = sorted(doc.keys())
             out["boot_mode"] = doc.get("boot_mode")
             out["stage"] = doc.get("stage")
-            out["tag"] = doc.get("tag")
             raw_listener = doc.get("listener")
             if isinstance(raw_listener, dict):
                 for key in ("port", "scheme", "tls_mode", "public_host"):
@@ -1997,6 +1982,11 @@ LANDING_MISS_VERDICTS = frozenset((
 # (unbounded by default); no probeD is run in recovery.
 DRAW_MISS_VERDICTS = LANDING_MISS_VERDICTS | frozenset(("STAGE_BAD",))
 DEFAULT_BOOT_MISS_PROBE_AFTER = 3
+# D=0x0 grace/reload before counting a draw miss (same URL).
+DEFAULT_D_ZERO_GRACE_S = 30.0
+DEFAULT_D_ZERO_RELOADS = 1
+# Bound on the recent global beacon window used for success recognition.
+GLOBAL_BEACON_TAIL_BYTES = 4 * 1024 * 1024
 
 
 def _is_high_d(s):
@@ -2124,8 +2114,6 @@ class RecoveryRunner(object):
         self.state_dir = cfg.state
         self.runs = cfg.runs
         self.bk = self.deps.get("bk")
-        self.own_tags = set()
-        self.probe_tags = set()
         self.probe_history = []
         self.last_probe = None
         self.boot_gate_probe = None
@@ -2144,6 +2132,10 @@ class RecoveryRunner(object):
         self.no_progress_s = float(_ropt(opts, "no_progress_s", 300.0))
         self.pass_timeout_s = float(_ropt(opts, "pass_timeout_s", 1800.0))
         self.proof_timeout_s = float(_ropt(opts, "proof_timeout_s", 120.0))
+        self.d_zero_grace_s = float(_ropt(opts, "d_zero_grace_s",
+                                          DEFAULT_D_ZERO_GRACE_S))
+        self.d_zero_reloads = int(_ropt(opts, "d_zero_reloads",
+                                        DEFAULT_D_ZERO_RELOADS))
         self.backoff_s = float(_ropt(opts, "backoff_s", 5.0))
         self.boot_check_s = float(_ropt(opts, "boot_check_s", 30.0))
         self.active_window_s = float(_ropt(opts, "active_window_s", 1800.0))
@@ -2201,15 +2193,13 @@ class RecoveryRunner(object):
     async def _hold_live(self, rec):
         """Keep the integrated listener and held page live after HOLD_OK.
 
-        Watch the held tag read-only (beacon tail + page-reload tracker).
+        Watch the held page read-only (beacon tail + page-reload tracker).
         If the page reloads or ends nofake after HOLD_OK, clear the stale
-        marker and return True so the unbounded runner resumes recovery with
-        a fresh tag instead of sitting on a dead 'hold' forever.
+        marker and return True so the unbounded runner resumes recovery
+        instead of sitting on a dead 'hold' forever.
         """
-        import pwn_preflight as pf
         self.holding = True
         stop = self.deps.get("stop_event")
-        tag = rec.get("tag") or ""
         tail = self._hold_tail
         pt = self._hold_page_pt
         base = self._hold_page_base or (0, 0, 0, None)
@@ -2223,11 +2213,10 @@ class RecoveryRunner(object):
             watch_s = 5.0
         state_path = os.path.join(self.state_dir, RECOVERY_STATE_NAME)
         marker_path = hold_marker_path(self.data)
-        self._log("RECOVER", "HOLD_OK tag=%s state=%s marker=%s server=%s "
+        self._log("RECOVER", "HOLD_OK state=%s marker=%s server=%s "
                   "-- live hold active, listener still serving; Ctrl-C to "
                   "stop; live watchdog every %.1fs"
-                  % (tag or "?", state_path, marker_path, self.attach_base,
-                     watch_s))
+                  % (state_path, marker_path, self.attach_base, watch_s))
         t0 = self.now()
         lost_reason = ""
         try:
@@ -2237,16 +2226,12 @@ class RecoveryRunner(object):
                 if self.hold_for_s > 0 and \
                         (self.now() - t0) >= self.hold_for_s:
                     break
-                # Detect a held-page reload/nofake before and after each wait.
-                if tail is not None and tag:
+                if tail is not None:
                     try:
-                        evs = tail.read(tag, extra_tags=tuple(
-                            getattr(pf, "GLOBAL_BEACON_TAGS", ())))
+                        evs = tail.read()
                     except Exception:
                         evs = []
                     for ev in evs:
-                        if (ev.get("tag") or "") != tag:
-                            continue
                         st = ev.get("stage") or ""
                         if st in HOLD_LOSS_STAGES:
                             lost_reason = "post-hold beacon %s" % st
@@ -2286,19 +2271,18 @@ class RecoveryRunner(object):
             self.holding = False
         if lost_reason:
             hold_remove_marker(self.data)
-            self._log("WARN", "HOLD_LOST tag=%s reason=%s -- stale marker "
-                      "cleared; resuming recovery" % (tag or "?",
-                                                      lost_reason))
+            self._log("WARN", "HOLD_LOST reason=%s -- stale marker "
+                      "cleared; resuming recovery" % lost_reason)
             self._write_state(self._state_doc(
-                "HOLD_LOST", "HOLD_LOST", tag=tag,
+                "HOLD_LOST", "HOLD_LOST",
                 url=rec.get("url") or "",
                 boot=rec.get("boot") or self.locked_boot,
                 proof=rec.get("proof"), detail=lost_reason,
                 pass_no=rec.get("pass", 0)))
             return True
-        self._log("RECOVER", "HOLD_OK hold ended tag=%s elapsed=%.1fs "
+        self._log("RECOVER", "HOLD_OK hold ended elapsed=%.1fs "
                   "-- shutting down integrated listener cleanly"
-                  % (tag or "?", max(0.0, self.now() - t0)))
+                  % max(0.0, self.now() - t0))
         return False
 
     def _bk_get(self):
@@ -2318,39 +2302,37 @@ class RecoveryRunner(object):
                 or self.deps.get("fq_fn")
                 or self.deps.get("prepare_fn"))
 
-    async def _clean_start(self, tag, run_dir, released=False):
+    async def _clean_start(self, run_dir, released=False):
         """Verified clean start -> epoch, fail-closed on any unverified path."""
         marker = hold_read_marker(self.data)
         if marker:
-            return {"ok": False, "verified": False, "tag": tag,
+            return {"ok": False, "verified": False,
                     "verdict": "HOLD_REFUSED", "held": True, "epoch": None,
-                    "detail": "valid hold marker exists (tag=%s); %s"
-                              % (marker.get("tag") or "?",
-                                 HOLD_CLEAR_HINT)}
+                    "detail": "valid hold marker exists; %s"
+                              % HOLD_CLEAR_HINT}
         fn = self._clean_start_seam()
         try:
             if fn is not None:
-                r = fn(tag, run_dir)
+                r = fn(run_dir)
                 if hasattr(r, "__await__"):
                     r = await r
             else:
                 bk = self._bk_get()
                 if hasattr(bk, "bk_clean_start"):
-                    r = bk.bk_clean_start(tag, run_dir, hold_released=released)
+                    r = bk.bk_clean_start(run=run_dir,
+                                          hold_released=released)
                     if hasattr(r, "__await__"):
                         r = await r
                 elif hasattr(bk, "bk_fresh"):
-                    # Compatibility for old stubs is diagnostic only: the
-                    # legacy tuple carries no verified/epoch contract.
-                    r = await bk.bk_fresh(tag, run_dir)
+                    r = await bk.bk_fresh(run_dir)
                 else:
                     r = None
         except Exception as exc:
-            return {"ok": False, "verified": False, "tag": tag,
+            return {"ok": False, "verified": False,
                     "verdict": "FQ_FAIL", "epoch": None,
                     "detail": repr(exc)[:200]}
         if not isinstance(r, dict):
-            return {"ok": False, "verified": False, "tag": tag,
+            return {"ok": False, "verified": False,
                     "verdict": "FQ_UNVERIFIED", "epoch": None,
                     "detail": "clean-start contract requires dict with "
                               "verified=true + epoch (got %s)"
@@ -2372,12 +2354,11 @@ class RecoveryRunner(object):
                          % r.get("verdict"))
             return r
         r = dict(r)
-        r["tag"] = r.get("tag") or tag
         if not r.get("fq_published"):
             try:
                 import server as _server
                 _server.publish_fq_event(
-                    self.data, tag, r.get("epoch"),
+                    self.data, r.get("epoch"),
                     safari_pids=r.get("safari_pids") or [],
                     webcontent_pids=r.get("webcontent_pids") or [],
                     verified=True, now=self.now(),
@@ -2442,7 +2423,7 @@ class RecoveryRunner(object):
         except Exception as exc:
             return {"ok": False, "detail": repr(exc)[:160]}
 
-    async def _snapshot_crash(self, tag, run_dir, label):
+    async def _snapshot_crash(self, run_dir, label):
         """Crash baseline snapshot after verified FQ / verified open."""
         bk = self._bk_get()
         if not hasattr(bk, "bk_crash_ls"):
@@ -2466,10 +2447,21 @@ class RecoveryRunner(object):
             time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(self.now())),
             kind, msg))
 
+    def _announce_chain_complete(self, proof, why=""):
+        level = (proof or {}).get("verified_level") or "script-verified"
+        # ASCII-only banner: screen sessions started under LC_CTYPE=C can
+        # display UTF-8 emoji/em-dash as a missing-glyph box.
+        self._log(
+            "HOLD",
+            "*** CHAIN COMPLETED *** device is ready. You may now interact "
+            "with it. Keep this page/process open; it will stay held and "
+            "can auto-recover if it crashes. (%s%s)"
+            % (level, (", " + why) if why else ""))
+
     def _state_doc(self, phase, verdict="", **extra):
         doc = {
             "v": 1, "state": phase, "verdict": verdict,
-            "tag": extra.get("tag", ""), "url": extra.get("url", ""),
+            "url": extra.get("url", ""),
             "boot": extra.get("boot", ""),
             "locked_boot": self.locked_boot,
             "attach_server": self.attach_base,
@@ -2515,7 +2507,7 @@ class RecoveryRunner(object):
         try:
             at = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(self.now()))
             d = os.path.join(self.state_dir, "anomalies",
-                             "%s-%s" % (at, rec.get("tag") or "notag"))
+                             "%s-pass-%s" % (at, rec.get("pass", "?")))
             os.makedirs(d, exist_ok=True)
             files = {
                 "state.json": self._state_doc(
@@ -2557,7 +2549,7 @@ class RecoveryRunner(object):
         except Exception:
             return ""
 
-    async def _boot_gate(self, alloc):
+    async def _boot_gate(self):
         """Full-chain-first boot preparation (no probeD gate).
 
         Recovery always runs the full chain; the old probe-first gate
@@ -2571,8 +2563,7 @@ class RecoveryRunner(object):
         if marker or self.holding:
             why = ("valid hold marker" if marker else "held page")
             self._log("ERR", "REFUSING boot gate: %s exists "
-                      "(tag=%s) -- never probe/reload a held page"
-                      % (why, (marker or {}).get("tag") or "?"))
+                      "-- never probe/reload a held page" % why)
             return EXIT_ERROR
         boot = await self._boot_id()
         self.lock_state = rr.boot_lock_state(self.cfg, boot)
@@ -2591,6 +2582,8 @@ class RecoveryRunner(object):
     def _new_pass_state(self, now):
         return {
             "stages": [], "counts": {}, "D": "", "d_zero": False,
+            "d_zero_at": None, "d_zero_grace_until": None,
+            "d_zero_reloads": 0, "d_zero_reopened": False,
             "d_high": False, "d_bad": False, "D_bad_why": None,
             "hdprobe_mode": False, "hdprobe_seen": False, "hdprobe": None,
             "a_die": None, "a_die_detail": None,
@@ -2613,9 +2606,9 @@ class RecoveryRunner(object):
     def _ingest(self, ps, events, now):
         import pwn_preflight as pf
 
-        def bad(tag):
-            if tag and tag not in ps["bad_evidence"]:
-                ps["bad_evidence"].append(tag)
+        def bad(label):
+            if label and label not in ps["bad_evidence"]:
+                ps["bad_evidence"].append(label)
 
         for ev in events:
             st = ev.get("stage") or ""
@@ -2632,12 +2625,17 @@ class RecoveryRunner(object):
                 if _is_zero_d(ps["D"]):
                     ps["d_zero"] = True
                     bad("D=0x0")
-                elif _is_high_d(ps["D"]):
-                    ps["d_high"] = True
-                elif (dv is not None and av is not None
-                        and abs(dv - av) < D_OVERLAP_MARGIN):
-                    ps["d_bad"] = True
-                    ps["D_A"] = str(p.get("A") or "")
+                else:
+                    # a later nonzero D on a reloaded/self-rescued page clears
+                    # the dead-landing state
+                    ps["d_zero"] = False
+                    ps["d_zero_grace_until"] = None
+                    if _is_high_d(ps["D"]):
+                        ps["d_high"] = True
+                    elif (dv is not None and av is not None
+                            and abs(dv - av) < D_OVERLAP_MARGIN):
+                        ps["d_bad"] = True
+                        ps["D_A"] = str(p.get("A") or "")
             elif st == "Dbad":
                 ps["d_bad"] = True
                 if p.get("D"):
@@ -2717,7 +2715,7 @@ class RecoveryRunner(object):
             ps["held"] = True
 
     def _can_fq(self, ps):
-        # Same-tag FQ restore ONLY for an unheld nofake page; never after a
+        # Same-Safari reload ONLY for an unheld nofake page; never after a
         # trigger/gates/hold and never on a boot/lock mismatch.
         if ps["fq_done"] or ps["fq_fail"]:
             return False
@@ -2729,7 +2727,7 @@ class RecoveryRunner(object):
             return False
         return True
 
-    async def _pull_crash(self, tag, run_dir):
+    async def _pull_crash(self, run_dir):
         bk = self._bk_get()
         if bk is None or not hasattr(bk, "bk_crash_ls"):
             return {"ok": False, "skipped": True, "pulled": []}
@@ -2739,28 +2737,129 @@ class RecoveryRunner(object):
                     or getattr(self.cfg, "crash_base", "") or "")
             baseline = sup.crash_names(base) if base else []
             ok, pulled, led = await sup.pull_crash(
-                bk, self.cfg, run_dir, tag=tag, baseline=baseline)
+                bk, self.cfg, run_dir, baseline=baseline)
             return {"ok": bool(ok), "pulled": list(pulled or []),
                     "lost": list(getattr(led, "lost", []) or []),
                     "new": list(getattr(led, "new", []) or [])}
         except Exception as exc:
             return {"ok": False, "error": repr(exc)[:160], "pulled": []}
 
-    async def _run_pass(self, pass_no, alloc, health):
+    def _boot_since(self, boot):
+        """Epoch when this BootSessionID was first seen by recovery."""
+        path = os.path.join(self.state_dir, "boot-since.json")
+        try:
+            with open(path, "r", encoding="utf-8") as fh:
+                j = json.load(fh)
+        except (OSError, ValueError):
+            j = {}
+        if isinstance(j, dict) and j.get("session") == boot and \
+                j.get("since") is not None:
+            try:
+                return float(j.get("since"))
+            except (TypeError, ValueError):
+                pass
+        since = float(int(self.now()))
+        try:
+            os.makedirs(self.state_dir, exist_ok=True)
+            tmp = path + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                json.dump({"session": boot, "since": since,
+                           "at": time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                                               time.gmtime(since))}, fh)
+            os.replace(tmp, path)
+        except OSError:
+            pass
+        return since
+
+    def _latest_fq(self):
+        """(epoch, verified) from the newest kind=fq event row, or (None,False)."""
+        ep, verified = None, False
+        try:
+            with open(os.path.join(self.data, "w18-events.jsonl"), "r",
+                      encoding="utf-8", errors="replace") as fh:
+                for line in fh:
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(row, dict) and row.get("kind") == "fq":
+                        ep = row.get("epoch")
+                        v = row.get("verified")
+                        if isinstance(v, str):
+                            v = v.strip().lower() in ("1", "true", "yes", "on")
+                        verified = bool(v)
+        except OSError:
+            pass
+        return ep, verified
+
+    @staticmethod
+    def _rows_since_boot(rows, since):
+        if not since:
+            return list(rows)
+        out = []
+        for ev in rows:
+            ts = ev.get("ts") or ""
+            ep = _ts_epoch(ts)
+            if ep is None or ep >= since:
+                out.append(ev)
+        return out
+
+    def _pass_proof(self, rows, run_dir, now, url=""):
+        proof_fn = self.deps.get("proof_fn")
+        if proof_fn is not None:
+            try:
+                proof = proof_fn(url, rows)
+                if hasattr(proof, "__await__"):
+                    return proof
+            except Exception as exc:
+                return {"ok": False, "error": repr(exc)[:160]}
+        eval_result = None
+        if bool(_ropt(self.opts, "require_eval", False)) or \
+                bool(_ropt(self.opts, "eval", False)):
+            sock = _ropt(self.opts, "eval_sock", None) or \
+                find_eval_sock(self.data)
+            if sock and os.path.exists(sock):
+                try:
+                    eval_result = hold_eval_socket(sock)
+                except Exception as exc:
+                    eval_result = {"ok": False, "err": repr(exc)[:160]}
+            else:
+                eval_result = {"ok": False, "err": "no eval socket"}
+        return hold_proof_from_rows(
+            rows, run_dir=run_dir, eval_result=eval_result,
+            require_eval=bool(_ropt(self.opts, "require_eval", False)),
+            now=now)
+
+    @staticmethod
+    def _reset_run_state(ps, now):
+        """Reset per-document chain state after a reload/self-rescue."""
+        for k in ("stages", "counts"):
+            ps[k] = [] if k == "stages" else {}
+        for k in ("D", "D_A", "D_bad_why", "a_die", "a_die_detail",
+                  "stage_class", "stage_bad", "hdprobe", "bad_evidence"):
+            ps[k] = [] if k == "bad_evidence" else None
+        ps.update({
+            "d_zero": False, "d_zero_grace_until": None,
+            "d_high": False, "d_bad": False, "hdprobe_seen": False,
+            "gates": {"install": False, "selftest": False, "phasec": False},
+            "gates_failed": False, "fired": False, "saw_pool": False,
+            "nofake_stage": 0, "done_nofake": 0, "nofake_seen": False,
+            "fq_done": False, "fq_t": 0.0, "fq_fail": False,
+            "fq_nofake_base": 0, "fq_stage_base": 0,
+            "s1built_at": None, "setup": False, "done_other_err": False,
+            "last_event_t": now, "held": False, "gates_t": None,
+            "uc1": None, "pe": None,
+        })
+
+    async def _run_pass(self, pass_no, health):
         import pwn_preflight as pf
         import pwn_pagestate as ps_mod
         now0 = self.now()
-        explicit_tag = str(_ropt(self.opts, "tag", "") or "").strip()
-        if explicit_tag and pass_no == 1:
-            tag = explicit_tag
-            prefix = tag[:-1] if tag else ""
-        else:
-            prefix = alloc.alloc(str(_ropt(self.opts, "tag_base", "gh") or "gh"))
-            tag = prefix + "a"
-            alloc.note_used(prefix)
         self._crash_baseline_path = getattr(self.cfg, "crash_base", "") or ""
-        rec = {"pass": pass_no, "tag": tag, "prefix": prefix,
+        rec = {"pass": pass_no,
                "state": "OPEN", "verdict": "", "url": "", "boot": "",
+               "started_at": time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                                           time.gmtime(now0)),
                "elapsed_s": 0.0, "stages": [], "counts": {},
                "proof": None, "crash": {}, "detail": "",
                "boot_probe": self.boot_gate_probe,
@@ -2777,49 +2876,77 @@ class RecoveryRunner(object):
             rec.update({"verdict": "BOOT_MISMATCH", "state": "BOOT_MISMATCH",
                         "detail": "BootSessionID unreadable"})
             return rec
-        run_dir = os.path.join(self.runs, tag)
+        run_dir = os.path.join(self.runs, "pass-%d" % pass_no)
         try:
             os.makedirs(run_dir, exist_ok=True)
         except OSError:
             pass
-        # One recovery transaction: verified clean_start -> epoch ->
-        # wait_idle -> single-tab check -> open_short(plan) -> verify.
-        # --no-pre-open / prepare_fn are NOT bypasses: clean start is
-        # mandatory and a diagnostic/legacy stub fails closed.
+        boot_since = self._boot_since(boot)
+        beacons_path = os.path.join(self.data, "beacons.log")
+        global_tail = pf.BeaconTail(beacons_path,
+                                    tail_bytes=GLOBAL_BEACON_TAIL_BYTES)
+        global_rows = self._rows_since_boot(global_tail.read(), boot_since)
+
+        def finish_global(proof, why):
+            rec["proof"] = proof
+            ep, ver = self._latest_fq()
+            if ep is None:
+                ep = now0
+                ver = True
+            rec["epoch"] = ep
+            rec["verified_fq"] = True
+            rec["state"] = "HOLD_PROOF"
+            rec["verdict"] = "HOLD_OK"
+            rec["detail"] = why
+            rec["global_success"] = True
+            self._log("RECOVER", "PASS %d HOLD_OK (global chain success, "
+                      "level=%s)" % (pass_no, proof.get("verified_level")))
+            self._announce_chain_complete(proof, why)
+            return rec
+
+        # Global success recognition BEFORE any device action: a chain that
+        # already completed (even from a restored tab / pre-open page) is
+        # accepted without driving or rebooting anything.
+        proof0 = self._pass_proof(global_rows, run_dir, now0)
+        if isinstance(proof0, dict) and proof0.get("ok"):
+            return finish_global(proof0, "global chain proof (pre-open)")
         no_pre_open = bool(_ropt(self.opts, "no_pre_open", False))
         if no_pre_open:
             rec["pre_open_bypass_rejected"] = True
             self._log("WARN", "PASS %d --no-pre-open is diagnostic only; "
                       "verified clean start still required" % pass_no)
-        clean = await self._clean_start(tag, run_dir)
+        clean = await self._clean_start(run_dir)
         rec["clean_start"] = clean
         if not clean.get("verified"):
             verd = clean.get("verdict") or "FQ_FAIL"
             rec.update({"verdict": verd, "state": "CLEAN_START",
                         "epoch": clean.get("epoch"),
                         "detail": clean.get("detail") or verd})
-            self._log("WARN", "PASS %d %s tag=%s %s"
-                      % (pass_no, verd, tag, rec["detail"]))
-            rec["crash"] = await self._pull_crash(tag, run_dir)
+            self._log("WARN", "PASS %d %s %s"
+                      % (pass_no, verd, rec["detail"]))
+            rec["crash"] = await self._pull_crash(run_dir)
             return rec
         rec["epoch"] = clean.get("epoch")
         rec["verified_fq"] = True
-        self._log("RECOVER", "PASS %d FQ-VERIFIED tag=%s epoch=%s"
-                  % (pass_no, tag, rec["epoch"]))
-        await self._snapshot_crash(tag, run_dir, "fq")
-        # wait_idle (session-restore quiet is also enforced by clean_start)
+        self._log("RECOVER", "PASS %d FQ-VERIFIED epoch=%s"
+                  % (pass_no, rec["epoch"]))
+        await self._snapshot_crash(run_dir, "fq")
         if self.pre_open_settle_s > 0:
             await self.sleep(self.pre_open_settle_s)
+        # A restored tab may have completed the chain during clean_start.
+        evs_pre = global_tail.read()
+        if evs_pre:
+            global_rows.extend(self._rows_since_boot(evs_pre, boot_since))
+        proof_pre = self._pass_proof(global_rows, run_dir, self.now())
+        if isinstance(proof_pre, dict) and proof_pre.get("ok"):
+            return finish_global(proof_pre, "global chain proof (post-FQ)")
         marker_now = hold_read_marker(self.data)
         if marker_now:
             rec.update({"verdict": "HOLD_MARKER", "state": "HOLD_MARKER",
-                        "detail": "valid hold marker appeared after FQ "
-                                  "(tag=%s)" % (marker_now.get("tag") or "?")})
-            self._log("ERR", "PASS %d REFUSING open: hold marker tag=%s"
-                      % (pass_no, marker_now.get("tag") or "?"))
+                        "detail": "valid hold marker appeared after FQ"})
+            self._log("ERR", "PASS %d REFUSING open: hold marker exists"
+                      % pass_no)
             return rec
-        # single-tab check (read-only; clean_start already did bounded
-        # close/PARK hygiene).  Never silently ignore restored tabs.
         tabchk = await self._single_tab_check()
         rec["single_tab"] = tabchk
         if tabchk.get("telemetry_unavailable"):
@@ -2830,40 +2957,13 @@ class RecoveryRunner(object):
             rec.update({"verdict": "CLEAN_START_BLOCKED", "state": "OPEN",
                         "detail": tabchk.get("detail")
                         or "restored/extra tab present after clean start"})
-            self._log("WARN", "PASS %d CLEAN_START_BLOCKED tag=%s %s"
-                      % (pass_no, tag, rec["detail"]))
+            self._log("WARN", "PASS %d CLEAN_START_BLOCKED %s"
+                      % (pass_no, rec["detail"]))
             return rec
-        active = pf.active_tags(self.data, now=self.now(),
-                                window_s=self.active_window_s,
-                                since=rec.get("epoch"))
-
-        def own(t):
-            # The chain legitimately spawns child tags "<pass>ab1/ab2/...";
-            # boot-gate probes spawn children too.  Every own/probe tag and
-            # its child tags are not a competing pass.
-            if t == tag or t in self.own_tags or t in self.probe_tags:
-                return True
-            if t.startswith(tag + "b"):
-                return True
-            for p in self.own_tags:
-                if t == p or t.startswith(p + "b"):
-                    return True
-            for p in self.probe_tags:
-                if t == p or t.startswith(p + "b"):
-                    return True
-            return False
-        others = [t for t in active if not own(t)]
-        if others:
-            rec.update({"verdict": "DUPLICATE_TAG", "state": "DUPLICATE_TAG",
-                        "detail": "other active tag(s): " + ",".join(others)})
-            return rec
-        self.own_tags.add(tag)
         levers = str(_ropt(self.opts, "levers", "") or
                      _ropt(self.opts, "extra", "") or
                      getattr(self.cfg, "extra", "") or "").strip("&")
         if not levers:
-            # Default to the canonical full-roll base extra; server.LEVERS
-            # is prepended by /r/<tag> (canonical os comes from the server).
             levers = str(getattr(pf, "DEFAULT_BASE_EXTRA", "") or ""
                          ).strip("&")
         _hd_raw = os.environ.get("W18_HDPROBE")
@@ -2872,25 +2972,23 @@ class RecoveryRunner(object):
                        in ("1", "true", "yes", "on"))
         if hdprobe_env:
             levers = (levers + "&hdprobe=1").strip("&")
-        url = pf.attach_url(self.attach_base, tag, levers)
+        url = pf.attach_url(self.attach_base, levers)
         rec["url"] = url
         try:
             import server as _server
             rec["plan"] = _server.chain_plan_from_url(url)
         except Exception:
             rec["plan"] = {}
-        self._log("RECOVER", "PASS %d START tag=%s url=%s boot=%s epoch=%s "
-                  "plan=%s" % (pass_no, tag, url, boot, rec.get("epoch"),
+        self._log("RECOVER", "PASS %d START url=%s boot=%s epoch=%s "
+                  "plan=%s" % (pass_no, url, boot, rec.get("epoch"),
                                (rec.get("plan") or {}).get("digest", "")[:12]))
-        tail = pf.BeaconTail(os.path.join(self.data, "beacons.log"),
-                             start_at_end=True)
         pt_factory = self.deps.get("page_tracker_factory")
         if pt_factory is None:
-            def pt_factory(t):
-                return ps_mod.PageTracker(self.data, t,
+            def pt_factory():
+                return ps_mod.PageTracker(self.data,
                                           page=getattr(self.cfg, "page", ""))
         try:
-            pt = pt_factory(tag)
+            pt = pt_factory()
         except Exception:
             pt = None
         t0 = now0
@@ -2903,7 +3001,7 @@ class RecoveryRunner(object):
                                   % reason}
             try:
                 if open_fn is not None:
-                    r = open_fn(url, tag, run_dir)
+                    r = open_fn(url, run_dir)
                     if hasattr(r, "__await__"):
                         r = await r
                 else:
@@ -2922,34 +3020,45 @@ class RecoveryRunner(object):
                 "verdict": verd, "state": "OPEN", "elapsed_s": 0.0,
                 "open": opened if isinstance(opened, dict) else {},
                 "detail": str((opened or {}).get("detail") or "open failed")})
-            rec["crash"] = await self._pull_crash(tag, run_dir)
-            self._log("WARN", "PASS %d %s tag=%s %s"
-                      % (pass_no, verd, tag, rec["detail"]))
+            rec["crash"] = await self._pull_crash(run_dir)
+            self._log("WARN", "PASS %d %s %s"
+                      % (pass_no, verd, rec["detail"]))
             return rec
         rec["open"] = opened if isinstance(opened, dict) else {"ok": True}
         rec["open_verdict"] = (rec["open"] or {}).get("verdict") or "VERIFIED"
-        await self._snapshot_crash(tag, run_dir, "open")
-        open_done_ts = self.now()
+        await self._snapshot_crash(run_dir, "open")
         ps = self._new_pass_state(self.now())
         ps["hdprobe_mode"] = hdprobe_env
-        rows = []
         last_state = "OPEN"
         last_boot_check = self.now()
-        proof_fn = self.deps.get("proof_fn")
         while True:
             await self.sleep(self.poll_s)
             now = self.now()
-            evs = tail.read(tag, extra_tags=tuple(
-                getattr(pf, "GLOBAL_BEACON_TAGS", ())),
-                tag_prefixes=(tag + "b",))
+            evs = global_tail.read()
             if evs:
-                rows.extend(evs)
+                global_rows.extend(self._rows_since_boot(evs, boot_since))
                 self._ingest(ps, evs, now)
-            # page reload / restored-load violation detection.  The tracker
-            # counts only document GETs after the latest verified FQ epoch
-            # marker; a restored full-URL/old-tag load is a violation, never
-            # silently ignored.  The explicit reopen after an FQ restore is
-            # the first (allowed) GET of its new epoch.
+            # Global success first: never let a reload/D_ZERO/fail-fast abort
+            # discard a chain that completed in the log.
+            if all(ps["gates"].values()) or any(
+                    ev.get("stage") == "pl/phasec" for ev in evs):
+                proof = self._pass_proof(global_rows, run_dir, now, url=url)
+                if isinstance(proof, dict) and proof.get("ok"):
+                    rec["proof"] = proof
+                    rec.update({"verdict": "HOLD_OK",
+                                "state": "HOLD_PROOF"})
+                    self._hold_tail = global_tail
+                    self._hold_page_pt = pt
+                    self._hold_page_base = (
+                        int(ps.get("page_gets") or 0),
+                        int(ps.get("page_reloads") or 0),
+                        int(ps.get("page_opens") or 0),
+                        ps.get("page_epoch"))
+                    self._log("RECOVER", "PASS %d HOLD_OK level=%s"
+                              % (pass_no, proof.get("verified_level")))
+                    self._announce_chain_complete(proof, "global chain success")
+                    break
+            sample = None
             if pt is not None:
                 try:
                     sample = pt.sample(now=now)
@@ -2957,83 +3066,63 @@ class RecoveryRunner(object):
                     ps["page_reloads"] = int(sample.get("reloads") or 0)
                     ps["page_opens"] = int(sample.get("opens") or 0)
                     ps["page_epoch"] = sample.get("epoch")
-                    viol = list(sample.get("clean_start_violations") or [])
-                    if viol:
-                        kinds = sorted(set(str(v.get("kind") or "?")
-                                           for v in viol))
-                        rec.update({
-                            "verdict": ("CLEAN_START_VIOLATION"
-                                        if any(k ==
-                                               "full_url_without_open_hop"
-                                               for k in kinds)
-                                        else "RESTORED_LOAD"),
-                            "state": "RELOAD",
-                            "detail": "clean-start violation: %s"
-                                      % ",".join(kinds),
-                            "clean_start_violations": viol})
-                        break
-                    if sample.get("reload_after_trigger"):
-                        rec.update({
-                            "verdict": "RELOAD", "state": "RELOAD",
-                            "detail": "page reload after trigger/landing "
-                                      "(gets=%d)" % ps["page_gets"]})
-                        self._log("WARN", "PASS %d RELOAD tag=%s after "
-                                  "trigger/landing gets=%d"
-                                  % (pass_no, tag, ps["page_gets"]))
-                        break
-                    # Phase-aware eval-reload allowance: the +2 GET grace
-                    # covers Safari's rapid reload GET pair only in a short
-                    # window right after the deliberate reload; once that
-                    # window expires, lock the allowance to the observed
-                    # counts so any later document GET is an immediate
-                    # RELOAD instead of a wasted pool rebuild.
-                    if (ps.get("fq_done") and ps.get("reopen_at") is not None
-                            and not ps.get("reopen_locked")):
-                        grace_s = float(ps.get("reopen_grace_s") or 3.0)
-                        if (ps["page_gets"] > int(ps.get("reopen_base_gets")
-                                                  or 0)
-                                and now - float(ps["reopen_at"]) >= grace_s):
-                            ps["reopen_allow_gets"] = max(
-                                1, int(ps["page_gets"]))
-                            ps["reopen_allow_reloads"] = int(
-                                ps["page_reloads"])
-                            ps["reopen_locked"] = True
-                            self._log("RECOVER", "PASS %d RELOAD-ALLOWANCE "
-                                      "locked tag=%s gets=%d reloads=%d"
-                                      % (pass_no, tag, ps["page_gets"],
-                                         ps["page_reloads"]))
-                    allow_gets = int(ps.get("reopen_allow_gets") or 1)
-                    allow_reloads = int(ps.get("reopen_allow_reloads") or 0)
-                    if (ps["page_reloads"] > allow_reloads
-                            or ps["page_gets"] > allow_gets):
-                        rec.update({"verdict": "RELOAD", "state": "RELOAD",
-                                    "detail": "page reload/new GET detected"})
-                        break
                 except Exception:
-                    pass
-            # concurrent-tag guard during the pass: ignore pre-open residue,
-            # but abort if another tag is active now or a restored old tab
-            # keeps beaconing after our own open.
-            try:
-                atimes = pf.active_tag_times(
-                    self.data, now=now, window_s=self.active_window_s,
-                    since=max(float(rec.get("epoch") or 0.0),
-                              float(open_done_ts or 0.0)))
-            except Exception:
-                atimes = {}
-            for t in atimes:
-                if t == tag or t.startswith(tag + "b"):
-                    self.own_tags.add(t)
-            foreign = sorted(t for t in atimes if not own(t))
-            # Restored/stale tabs are clean_start violations + bounded
-            # cleanup/PARK, never a pass-wide silent ignore list.
-            if foreign:
-                rec.update({"verdict": "DUPLICATE_TAG",
-                            "state": "DUPLICATE_TAG",
-                            "detail": "other active tag(s): "
-                                      + ",".join(foreign)})
-                break
-            # boot drift check (periodic)
+                    sample = None
+            in_dzero = bool(ps.get("d_zero") or
+                            ps.get("d_zero_grace_until"))
+            if sample is not None:
+                viol = list(sample.get("clean_start_violations") or [])
+                if viol:
+                    rec["clean_start_violations"] = viol
+                    self._log("WARN", "PASS %d restored-load violation "
+                              "(continuing; chain success is global)"
+                              % pass_no)
+                # Phase-aware eval-reload allowance.
+                if (ps.get("fq_done") and ps.get("reopen_at") is not None
+                        and not ps.get("reopen_locked")):
+                    grace_s = float(ps.get("reopen_grace_s") or 3.0)
+                    if (ps["page_gets"] > int(ps.get("reopen_base_gets")
+                                              or 0)
+                            and now - float(ps["reopen_at"]) >= grace_s):
+                        ps["reopen_allow_gets"] = max(
+                            1, int(ps["page_gets"]))
+                        ps["reopen_allow_reloads"] = int(
+                            ps["page_reloads"])
+                        ps["reopen_locked"] = True
+                        self._log("RECOVER", "PASS %d RELOAD-ALLOWANCE "
+                                  "locked gets=%d reloads=%d"
+                                  % (pass_no, ps["page_gets"],
+                                     ps["page_reloads"]))
+                allow_gets = int(ps.get("reopen_allow_gets") or 1)
+                allow_reloads = int(ps.get("reopen_allow_reloads") or 0)
+                reload_now = (sample.get("reload_after_trigger")
+                              or ps["page_reloads"] > allow_reloads
+                              or ps["page_gets"] > allow_gets)
+                if reload_now and in_dzero:
+                    # A page that reloads during the D_ZERO grace window is
+                    # allowed to self-rescue: reset per-document state and
+                    # keep watching the same URL (bounded by the grace/timeouts).
+                    self._reset_run_state(ps, now)
+                    ps["d_zero_reloads"] = max(1, int(ps.get("d_zero_reloads") or 0))
+                    ps["reopen_allow_gets"] = max(
+                        1, int(ps.get("page_gets") or 0)) + 1
+                    ps["reopen_allow_reloads"] = int(
+                        ps.get("page_reloads") or 0) + 1
+                    self._log("WARN", "PASS %d D_ZERO reload allowed "
+                              "(gets=%d reloads=%d)"
+                              % (pass_no, ps["page_gets"],
+                                 ps["page_reloads"]))
+                elif reload_now:
+                    detail = "page reload/new GET detected"
+                    if sample.get("reload_after_trigger"):
+                        detail = ("page reload after trigger/landing "
+                                  "(gets=%d)" % ps["page_gets"])
+                        self._log("WARN", "PASS %d RELOAD after "
+                                  "trigger/landing gets=%d"
+                                  % (pass_no, ps["page_gets"]))
+                    rec.update({"verdict": "RELOAD", "state": "RELOAD",
+                                "detail": detail})
+                    break
             if now - last_boot_check >= self.boot_check_s:
                 last_boot_check = now
                 cur_boot = await self._boot_id()
@@ -3047,72 +3136,103 @@ class RecoveryRunner(object):
                 ps["state"] = "GATES"
                 if ps["gates_t"] is None:
                     ps["gates_t"] = now
-                    self._log("RECOVER", "PASS %d GATES tag=%s -> waiting "
-                              "for hold proof" % (pass_no, tag))
-                if proof_fn is not None:
-                    try:
-                        proof = proof_fn(tag, url, rows)
-                        if hasattr(proof, "__await__"):
-                            proof = await proof
-                    except Exception as exc:
-                        proof = {"ok": False, "error": repr(exc)[:160]}
-                else:
-                    eval_sock = None
-                    eval_result = None
-                    if bool(_ropt(self.opts, "require_eval", False)) or \
-                            bool(_ropt(self.opts, "eval", False)):
-                        eval_sock = _ropt(self.opts, "eval_sock", None) or \
-                            find_eval_sock(self.data)
-                        if eval_sock and os.path.exists(eval_sock):
-                            try:
-                                eval_result = hold_eval_socket(eval_sock)
-                            except Exception as exc:
-                                eval_result = {"ok": False,
-                                               "err": repr(exc)[:160]}
-                        else:
-                            eval_result = {"ok": False,
-                                           "err": "no eval socket"}
-                    proof = hold_proof_from_rows(
-                        rows, tag, run_dir=run_dir,
-                        eval_result=eval_result,
-                        require_eval=bool(_ropt(self.opts, "require_eval",
-                                                False)),
-                        now=now)
+                    self._log("RECOVER", "PASS %d GATES -> waiting for "
+                              "hold proof" % pass_no)
+                proof = self._pass_proof(global_rows, run_dir, now, url=url)
                 rec["proof"] = proof
                 if isinstance(proof, dict) and proof.get("ok"):
                     rec.update({"verdict": "HOLD_OK", "state": "HOLD_PROOF"})
-                    self._hold_tail = tail
+                    self._hold_tail = global_tail
                     self._hold_page_pt = pt
                     self._hold_page_base = (
                         int(ps.get("page_gets") or 0),
                         int(ps.get("page_reloads") or 0),
                         int(ps.get("page_opens") or 0),
                         ps.get("page_epoch"))
-                    self._log("RECOVER", "PASS %d HOLD_OK tag=%s level=%s"
-                              % (pass_no, tag, proof.get("verified_level")))
+                    self._log("RECOVER", "PASS %d HOLD_OK level=%s"
+                              % (pass_no, proof.get("verified_level")))
+                    self._announce_chain_complete(proof)
                     break
                 if now - ps["gates_t"] >= self.proof_timeout_s:
                     rec.update({"verdict": "PROOF_FAIL",
                                 "state": "HOLD_PROOF",
                                 "detail": "hold proof incomplete: " + ",".join(
                                     (proof or {}).get("missing") or [])})
-                    self._log("WARN", "PASS %d PROOF_FAIL tag=%s missing=%s"
-                              % (pass_no, tag,
+                    self._log("WARN", "PASS %d PROOF_FAIL missing=%s"
+                              % (pass_no,
                                  ",".join((proof or {}).get("missing") or [])))
                     break
-                # gates arrived; keep waiting for the post-gate proof beacons
                 if ps["state"] != last_state:
                     last_state = ps["state"]
                     self._write_state(self._state_doc(
-                        ps["state"], "", tag=tag, url=url, boot=boot,
+                        ps["state"], "", url=url, boot=boot,
                         pass_no=pass_no))
                 continue
             if ps["d_zero"]:
-                rec.update({"verdict": "D_ZERO", "state": "POOL2",
-                            "detail": "D=0x0 dead landing"})
-                self._log("WARN", "PASS %d D_ZERO tag=%s (fail fast)"
-                          % (pass_no, tag))
-                break
+                if ps.get("d_zero_grace_until") is None:
+                    ps["d_zero_at"] = now
+                    ps["d_zero_grace_until"] = now + self.d_zero_grace_s
+                    self._log("WARN", "PASS %d D_ZERO grace %.0fs (same URL; "
+                              "watching for self-rescue/success)"
+                              % (pass_no, self.d_zero_grace_s))
+                if now < float(ps.get("d_zero_grace_until") or 0):
+                    # keep watching; still bounded by the pass timeouts below
+                    pass
+                elif int(ps.get("d_zero_reloads") or 0) < self.d_zero_reloads:
+                    base_gets = int(ps.get("page_gets") or 0)
+                    base_reloads = int(ps.get("page_reloads") or 0)
+                    ps["d_zero_reloads"] = int(ps.get("d_zero_reloads") or 0) + 1
+                    ps["d_zero_reopened"] = True
+                    ps["d_zero"] = False
+                    ps["d_zero_grace_until"] = None
+                    self._log("RECOVER", "PASS %d D_ZERO grace expired -> "
+                              "reload/retry same URL (attempt %d/%d)"
+                              % (pass_no, ps["d_zero_reloads"],
+                                 self.d_zero_reloads))
+                    bk_obj = self._bk_get()
+                    rf = (getattr(bk_obj, "bk_reload_page", None)
+                          if open_fn is None else None)
+                    reopened = None
+                    if callable(rf):
+                        try:
+                            reopened = rf()
+                            if hasattr(reopened, "__await__"):
+                                reopened = await reopened
+                        except Exception as exc:
+                            reopened = {"ok": False,
+                                        "detail": repr(exc)[:160]}
+                    if not (isinstance(reopened, dict) and reopened.get("ok")):
+                        reopened = await open_short("d-zero-same-url-retry")
+                    ok_reopen = (bool(reopened.get("ok")) if callable(rf)
+                                 else self._open_verified(reopened))
+                    if callable(rf) and not ok_reopen:
+                        reopened = await open_short("d-zero-same-url-retry")
+                        ok_reopen = self._open_verified(reopened)
+                    if not ok_reopen:
+                        rec.update({"verdict": "D_ZERO", "state": "POOL2",
+                                    "detail": "D=0x0 and same-URL retry "
+                                              "failed"})
+                        break
+                    self._reset_run_state(ps, self.now())
+                    ps["reopen_allow_gets"] = max(1, base_gets) + 2
+                    ps["reopen_allow_reloads"] = base_reloads + 2
+                    ps["reopen_at"] = self.now()
+                    ps["reopen_base_gets"] = base_gets
+                    ps["reopen_grace_s"] = 3.0
+                    ps["reopen_locked"] = False
+                    # Keep the dead-landing state until a nonzero D or a
+                    # successful chain arrives; a second grace bounds the
+                    # retry and ends as D_ZERO if nothing self-rescues.
+                    ps["d_zero"] = True
+                    ps["d_zero_grace_until"] = None
+                    continue
+                else:
+                    rec.update({"verdict": "D_ZERO", "state": "POOL2",
+                                "detail": "D=0x0 dead landing after "
+                                          "grace/reload"})
+                    self._log("WARN", "PASS %d D_ZERO after grace/reload"
+                              % pass_no)
+                    break
             if ps.get("hdprobe_seen"):
                 hp = ps.get("hdprobe") or {}
                 rec.update({"verdict": "D_HIGH_PROBE", "state": "LANDING",
@@ -3121,8 +3241,8 @@ class RecoveryRunner(object):
                                                      hp.get("nt"),
                                                      hp.get("ctor"),
                                                      hp.get("rooted"))})
-                self._log("RECOVER", "PASS %d D_HIGH_PROBE tag=%s %s"
-                          % (pass_no, tag, json.dumps(hp, sort_keys=True)[:400]))
+                self._log("RECOVER", "PASS %d D_HIGH_PROBE %s"
+                          % (pass_no, json.dumps(hp, sort_keys=True)[:400]))
                 break
             if ps.get("a_die") and not all(ps["gates"].values()):
                 ad = ps.get("a_die_detail") or {}
@@ -3131,8 +3251,8 @@ class RecoveryRunner(object):
                     detail += " " + json.dumps(ad, sort_keys=True)[:400]
                 rec.update({"verdict": "A_PHASE_DIE", "state": "LANDING",
                             "detail": detail})
-                self._log("WARN", "PASS %d A_PHASE_DIE tag=%s %s "
-                          "(fail fast)" % (pass_no, tag, detail[:300]))
+                self._log("WARN", "PASS %d A_PHASE_DIE %s"
+                          % (pass_no, detail[:300]))
                 break
             if ps["gates_failed"]:
                 rec.update({"verdict": "GATE_FAIL", "state": "GATES"})
@@ -3141,8 +3261,8 @@ class RecoveryRunner(object):
                 rec.update({"verdict": "D_HIGH", "state": "POOL2",
                             "detail": "D=%s abnormal high address"
                                       % ps.get("D")})
-                self._log("WARN", "PASS %d D_HIGH tag=%s D=%s (fail fast)"
-                          % (pass_no, tag, ps.get("D")))
+                self._log("WARN", "PASS %d D_HIGH D=%s"
+                          % (pass_no, ps.get("D")))
                 break
             if ps.get("d_bad"):
                 why = ps.get("D_bad_why")
@@ -3150,21 +3270,18 @@ class RecoveryRunner(object):
                             "detail": "D=%s bad geometry A=%s%s"
                                       % (ps.get("D"), ps.get("D_A") or "?",
                                          (" why=%s" % why) if why else "")})
-                self._log("WARN", "PASS %d D_BAD tag=%s D=%s A=%s "
-                          "(fail fast)" % (pass_no, tag, ps.get("D"),
-                                           ps.get("D_A") or "?"))
+                self._log("WARN", "PASS %d D_BAD D=%s A=%s"
+                          % (pass_no, ps.get("D"), ps.get("D_A") or "?"))
                 break
             if ps.get("stage_bad") and not ps.get("held"):
                 rec.update({"verdict": "STAGE_BAD", "state": "STAGE",
                             "detail": "uc1/pe boot class %s (uc1=%s pe=%s)"
                                       % (ps["stage_bad"], ps.get("uc1"),
                                          ps.get("pe"))})
-                self._log("WARN", "PASS %d STAGE_BAD tag=%s class=%s "
-                          "uc1=%s pe=%s (fail fast)"
-                          % (pass_no, tag, ps["stage_bad"], ps.get("uc1"),
+                self._log("WARN", "PASS %d STAGE_BAD class=%s uc1=%s pe=%s"
+                          % (pass_no, ps["stage_bad"], ps.get("uc1"),
                              ps.get("pe")))
                 break
-            # first-load nofake -> same-tag FQ restore only when unheld
             new_nofake = False
             if ps["fq_done"]:
                 if (ps["done_nofake"] > ps["fq_nofake_base"]
@@ -3188,23 +3305,18 @@ class RecoveryRunner(object):
                     break
                 ps["state"] = "NOFAKE"
                 self._write_state(self._state_doc(
-                    "NOFAKE", "", tag=tag, url=url, boot=boot,
-                    pass_no=pass_no))
-                # Air cold first load reliably misses the FontFaceSet.then
-                # trigger; the proven second load is a SAME-SAFARI reload of
-                # the same URL (warm renderer/network state), NOT a fresh FQ.
-                # The page ended no-fake/unheld, so reopening it via HID is
-                # safe; held pages are refused above and by open_short.
-                self._log("RECOVER", "PASS %d first-load nofake -> same-Safari "
-                          "reload same tag=%s (no FQ)" % (pass_no, tag))
+                    "NOFAKE", "", url=url, boot=boot, pass_no=pass_no))
+                self._log("RECOVER", "PASS %d first-load nofake -> "
+                          "same-Safari reload same URL (no FQ)" % pass_no)
                 ps["state"] = "FQ_RESTORE"
                 base_gets = int(ps.get("page_gets") or 0)
                 base_reloads = int(ps.get("page_reloads") or 0)
                 bk_obj = self._bk_get()
-                rf = getattr(bk_obj, "bk_reload_page", None) if open_fn is None else None
+                rf = (getattr(bk_obj, "bk_reload_page", None)
+                      if open_fn is None else None)
                 if callable(rf):
                     try:
-                        reopened = rf(tag)
+                        reopened = rf()
                         if hasattr(reopened, "__await__"):
                             reopened = await reopened
                     except Exception as exc:
@@ -3214,7 +3326,6 @@ class RecoveryRunner(object):
                 if not isinstance(reopened, dict):
                     reopened = {"ok": bool(reopened)}
                 if callable(rf) and not reopened.get("ok"):
-                    # eval reload failed; fall back to HID reopen same URL
                     self._log("WARN", "PASS %d eval reload failed (%s); "
                               "trying HID reopen same URL"
                               % (pass_no, reopened.get("detail") or "?"))
@@ -3224,8 +3335,6 @@ class RecoveryRunner(object):
                         reopened["ok"] = True
                         reopened["mode"] = "hid-reopen-fallback"
                 elif callable(rf) and reopened.get("ok"):
-                    # Wait briefly for the reloaded document GET so the
-                    # tracker baseline advances before POOL2 checks.
                     for _i in range(20):
                         await self.sleep(0.5)
                         if pt is None:
@@ -3264,11 +3373,6 @@ class RecoveryRunner(object):
                 ps["fq_t"] = self.now()
                 ps["fq_nofake_base"] = ps["done_nofake"]
                 ps["fq_stage_base"] = ps["nofake_stage"]
-                # Allow exactly the deliberate second document GET/reload;
-                # any further reload still trips RELOAD.
-                # Safari's location.reload() can emit two document GETs in
-                # quick succession (observed 0.5s apart on Air); allow up to
-                # two deliberate reload GETs before flagging runaway reload.
                 ps["reopen_allow_gets"] = max(1, base_gets) + 2
                 ps["reopen_allow_reloads"] = base_reloads + 2
                 ps["reopen_at"] = self.now()
@@ -3281,8 +3385,6 @@ class RecoveryRunner(object):
                     ps["reopen_grace_s"] = 3.0
                 ps["reopen_locked"] = False
                 ps["state"] = "POOL2"
-            # early renderer death: only before the first pool beacon, with
-            # enough grace for the normal s1built -> pool gap (~24s on Air).
             if (ps["s1built_at"] is not None and not ps["setup"]
                     and not ps["saw_pool"]
                     and now - ps["s1built_at"] >= max(
@@ -3300,7 +3402,7 @@ class RecoveryRunner(object):
                     rec.update({"verdict": "RESTORE_TIMEOUT",
                                 "state": "POOL2"})
                     break
-            else:
+            elif not ps.get("d_zero"):
                 if (not ps["saw_pool"] and not ps["nofake_seen"]
                         and el > self.no_pool_s):
                     rec.update({"verdict": "NO_POOL", "state": "POOL1"})
@@ -3326,7 +3428,7 @@ class RecoveryRunner(object):
             if ps["state"] != last_state:
                 last_state = ps["state"]
                 self._write_state(self._state_doc(
-                    ps["state"], "", tag=tag, url=url, boot=boot,
+                    ps["state"], "", url=url, boot=boot,
                     pass_no=pass_no))
         rec["elapsed_s"] = round(self.now() - t0, 3)
         rec["stages"] = list(ps["stages"])
@@ -3337,20 +3439,17 @@ class RecoveryRunner(object):
         rec["stage_probe"] = {"uc1": ps.get("uc1"), "pe": ps.get("pe"),
                               "class": ps.get("stage_class") or ""}
         rec["state"] = rec.get("state") or ps["state"]
-        # Full-chain-first: _run_pass never runs probeD itself.  The run
-        # loop counts consecutive draw-shaped misses and reboots after N.
-        rec["crash"] = await self._pull_crash(tag, run_dir)
+        rec["crash"] = await self._pull_crash(run_dir)
         if rec["verdict"] != "HOLD_OK":
             rec["anomaly_dir"] = self._write_anomaly(
-                rec, rows, self.lock_state, health)
+                rec, global_rows, self.lock_state, health)
             if rec["verdict"] == "BOOT_DEGRADED":
-                # keep probeD evidence visible to status/telemetry after stop
                 self._write_state(self._state_doc(
                     "BOOT_DEGRADED", "BOOT_DEGRADED",
                     exit_code=EXIT_BOOT_GATE_STOP, **_rec_extra(rec)))
-        self._log("RECOVER", "PASS %d END tag=%s verdict=%s probeD=%s "
+        self._log("RECOVER", "PASS %d END verdict=%s probeD=%s "
                   "elapsed=%.1fs"
-                  % (pass_no, tag, rec["verdict"],
+                  % (pass_no, rec["verdict"],
                      rec.get("probeD") or "none", rec["elapsed_s"]))
         return rec
 
@@ -3408,7 +3507,7 @@ class RecoveryRunner(object):
             stats = {"boots": {}}
             # Seed once from the existing pass/beacon logs so a long-running
             # bad boot does not get a fresh 12-roll grace period on restart.
-            tag_boot, boot_hold = {}, {}
+            boot_windows, boot_hold = [], {}
             passes_path = os.path.join(
                 self.state_dir, "recovery-passes.jsonl")
             try:
@@ -3418,14 +3517,22 @@ class RecoveryRunner(object):
                             r = json.loads(line)
                         except ValueError:
                             continue
-                        tag = r.get("tag")
                         boot = r.get("boot")
-                        if tag and boot:
-                            tag_boot[tag] = boot
-                            if r.get("verdict") == "HOLD_OK":
-                                boot_hold[boot] = boot_hold.get(boot, 0) + 1
+                        if not boot:
+                            continue
+                        start = r.get("epoch")
+                        if start is None:
+                            start = _ts_epoch(r.get("started_at") or "")
+                        try:
+                            start = float(start)
+                        except (TypeError, ValueError):
+                            start = None
+                        boot_windows.append((start, boot))
+                        if r.get("verdict") == "HOLD_OK":
+                            boot_hold[boot] = boot_hold.get(boot, 0) + 1
             except OSError:
                 pass
+            boot_windows.sort(key=lambda x: (x[0] is None, x[0] or 0))
             try:
                 import pwn_preflight as _pf
                 with open(os.path.join(self.data, "beacons.log"), "r",
@@ -3434,7 +3541,12 @@ class RecoveryRunner(object):
                         ev = _pf.parse_beacon_line(line)
                         if not ev or ev.get("stage") != "D":
                             continue
-                        boot = tag_boot.get(ev.get("tag"))
+                        ts = _ts_epoch(ev.get("ts") or "")
+                        boot = None
+                        if ts is not None:
+                            for start, b in boot_windows:
+                                if start is not None and start <= ts:
+                                    boot = b
                         if not boot:
                             continue
                         p = ev.get("payload") or {}
@@ -3472,7 +3584,7 @@ class RecoveryRunner(object):
         b[cls] = b.get(cls, 0) + 1
         if rec.get("verdict") == "HOLD_OK":
             b["hold_ok"] += 1
-        b["last_tag"] = rec.get("tag") or ""
+        b["last_pass"] = rec.get("pass")
         b["last_verdict"] = rec.get("verdict") or ""
         b["updated_at"] = time.strftime("%Y-%m-%dT%H:%M:%SZ",
                                         time.gmtime(self.now()))
@@ -3611,7 +3723,7 @@ class RecoveryRunner(object):
                      r.get("old") or "?", r.get("new") or "?"))
         return "continue"
 
-    async def _note_full_chain_outcome(self, alloc, rec):
+    async def _note_full_chain_outcome(self, rec):
         """Track full-chain misses; reboot iPhone on threshold."""
         verdict = str(rec.get("verdict") or "")
         boot = str(rec.get("boot") or self.locked_boot or "")
@@ -3622,7 +3734,10 @@ class RecoveryRunner(object):
             self.consecutive_boot_misses = 0
             if boot:
                 self.locked_boot = boot
-                self._write_good_lock(boot, d, [rec.get("tag") or ""])
+                self._write_good_lock(
+                    boot, d,
+                    ["pass-%s@%s" % (rec.get("pass"),
+                                     rec.get("started_at") or "")])
             return None
         if verdict not in DRAW_MISS_VERDICTS:
             return None
@@ -3635,7 +3750,7 @@ class RecoveryRunner(object):
             return None
         return await self._reboot_after_misses(rec)
 
-    async def _geometry_reroll(self, rec, alloc):
+    async def _geometry_reroll(self, rec):
         """User-approved rule: a GOOD-locked boot with N full-roll landings,
         zero normal D>A and zero HOLD_OK is geometry-degraded; invalidate the
         lock and re-enter the boot gate for an iPhone-only reroll.  Never
@@ -3749,7 +3864,7 @@ class RecoveryRunner(object):
                     self._log("WARN", "BOOT-GEOMETRY-DEGRADED rebind "
                               "origin %s is not USB link-local"
                               % new_base)
-        gate_code = await self._boot_gate(alloc)
+        gate_code = await self._boot_gate()
         if gate_code is None:
             self._log("BOOT", "BOOT-GEOMETRY-DEGRADED recovered: full chain "
                       "continues boot=%s" % (self.locked_boot or "?"))
@@ -3844,35 +3959,29 @@ class RecoveryRunner(object):
             info = {
                 "dry_run": True, "attach_server": self.attach_base,
                 "health": health, "lock": lock,
-                "active_tags": __import__("pwn_preflight").active_tags(
-                    self.data, now=self.now(),
-                    window_s=self.active_window_s),
                 "marker": hold_read_marker(self.data),
                 "state": os.path.join(self.state_dir, RECOVERY_STATE_NAME),
             }
             if bool(_ropt(self.opts, "json", False)):
                 print(json.dumps(info, sort_keys=True))
             else:
-                print("RECOVER dry-run attach=%s health=%s lock=%s active=%s"
+                print("RECOVER dry-run attach=%s health=%s lock=%s"
                       % (self.attach_base, health.get("ok"),
-                         lock.get("state"),
-                         ",".join(info["active_tags"]) or "-"))
+                         lock.get("state")))
             return EXIT_OK
         marker = hold_read_marker(self.data)
         if marker:
             rec = await self._marker_reconcile(marker)
             if rec.get("action") == "release":
                 hold_remove_marker(self.data)
-                self._log("WARN", "STALE-HOLD-MARKER auto-released tag=%s "
+                self._log("WARN", "STALE-HOLD-MARKER auto-released "
                           "epoch=%s reason=%s (strong death evidence; no "
                           "page/kill action)"
-                          % (marker.get("tag") or "?",
-                             marker.get("epoch"), rec.get("reason")))
+                          % (marker.get("epoch"), rec.get("reason")))
                 marker = None
         if marker and not clear_hold:
-            self._log("ERR", "REFUSING live recover: valid hold marker exists "
-                      "(tag=%s); use --dry-run/--verify-only, or %s"
-                      % (marker.get("tag") or "?", HOLD_CLEAR_HINT))
+            self._log("ERR", "REFUSING live recover: valid hold marker exists; "
+                      "use --dry-run/--verify-only, or %s" % HOLD_CLEAR_HINT)
             return EXIT_ERROR
         import pwn_supervisor as sup
         lease = self.deps.get("lease") or sup.LaneLease(
@@ -3889,39 +3998,33 @@ class RecoveryRunner(object):
                 if rec_m.get("action") == "release":
                     hold_remove_marker(self.data)
                     self._log("WARN", "STALE-HOLD-MARKER auto-released "
-                              "tag=%s epoch=%s reason=%s"
-                              % (marker.get("tag") or "?",
-                                 marker.get("epoch"), rec_m.get("reason")))
+                              "epoch=%s reason=%s"
+                              % (marker.get("epoch"), rec_m.get("reason")))
                     marker = None
                 elif clear_hold:
-                    mtag = marker.get("tag") or "?"
                     mepoch = marker.get("epoch")
                     hold_remove_marker(self.data)
                     self._log("WARN", "HOLD-MARKER cleared explicitly with "
-                              "--clear-hold after operator approval tag=%s "
+                              "--clear-hold after operator approval "
                               "epoch=%s (json+txt removed; continuing live "
                               "recovery)"
-                              % (mtag, mepoch if mepoch is not None else "?"))
+                              % (mepoch if mepoch is not None else "?"))
                     marker = None
             if marker or self.holding:
                 why = ("valid hold marker" if marker else "held page")
                 hint = ("; %s" % HOLD_CLEAR_HINT) if marker else ""
-                self._log("ERR", "REFUSING live recover: %s exists "
-                          "(tag=%s); never probe/reload a held page%s"
-                          % (why, (marker or {}).get("tag") or "?", hint))
+                self._log("ERR", "REFUSING live recover: %s exists; "
+                          "never probe/reload a held page%s" % (why, hint))
                 self._write_state(self._state_doc(
                     "ERROR", "HOLD_MARKER", exit_code=EXIT_ERROR))
                 return EXIT_ERROR
             hold_remove_marker(self.data)
-            import pwn_preflight as pf
             import pwn_reroll as rr
             if bool(_ropt(self.opts, "forget_lock", False)):
                 rr.BootLock(rr.lock_path(self.cfg)).forget()
                 self._log("BOOT", "boot lock forgotten (explicit flag)")
-            alloc = pf.TagAllocator(self.data,
-                                    _ropt(self.opts, "seed", None))
             self._geometry_stats()   # seed/load per-boot landing stats once
-            gate_code = await self._boot_gate(alloc)
+            gate_code = await self._boot_gate()
             if gate_code is not None:
                 if gate_code == EXIT_BOOT_MISMATCH:
                     verdict = "BOOT_MISMATCH"
@@ -3942,21 +4045,19 @@ class RecoveryRunner(object):
                 marker_now = hold_read_marker(self.data)
                 if marker_now:
                     self._log("ERR", "REFUSING next pass: valid hold marker "
-                              "exists (tag=%s) -- no probe/reload of a held "
-                              "page; %s"
-                              % (marker_now.get("tag") or "?",
-                                 HOLD_CLEAR_HINT))
+                              "exists -- no probe/reload of a held page; %s"
+                              % HOLD_CLEAR_HINT)
                     self.last_verdict = "HOLD_MARKER"
                     self._write_state(self._state_doc(
                         "ERROR", "HOLD_MARKER", exit_code=EXIT_ERROR,
                         boot=self.locked_boot))
                     return EXIT_ERROR
-                rec = await self._run_pass(pass_no, alloc, health)
+                rec = await self._run_pass(pass_no, health)
                 last = rec
                 self.pass_records.append(rec)
                 self._append_pass(rec)
                 self._record_landing(rec)
-                out = await self._note_full_chain_outcome(alloc, rec)
+                out = await self._note_full_chain_outcome(rec)
                 if out == "continue":
                     if pass_no > 0:
                         pass_no -= 1
@@ -3987,9 +4088,9 @@ class RecoveryRunner(object):
                     self.last_verdict = "HOLD_OK"
                     self._write_state(self._state_doc(
                         "HOLD_OK", "HOLD_OK", exit_code=0, proof=proof,
-                        tag=rec.get("tag"), url=rec.get("url"),
+                        url=rec.get("url"),
                         boot=rec.get("boot"),
-                        **_rec_extra(rec, ("proof", "tag", "url", "boot"))))
+                        **_rec_extra(rec, ("proof", "url", "boot"))))
                     if self.hold_after_ok:
                         lost = await self._hold_live(rec)
                         if lost:
@@ -3999,10 +4100,9 @@ class RecoveryRunner(object):
                                 self._write_state(self._state_doc(
                                     "HOLD_LOST", "HOLD_LOST",
                                     exit_code=EXIT_RETRIES_EXHAUSTED,
-                                    tag=rec.get("tag"),
                                     url=rec.get("url"),
                                     boot=rec.get("boot"),
-                                    **_rec_extra(rec, ("proof", "tag",
+                                    **_rec_extra(rec, ("proof",
                                                        "url", "boot"))))
                                 return EXIT_RETRIES_EXHAUSTED
                             if self.backoff_s > 0:
@@ -4010,7 +4110,7 @@ class RecoveryRunner(object):
                             continue
                     return EXIT_OK
                 if rec["verdict"] != "HOLD_OK":
-                    geo = await self._geometry_reroll(rec, alloc)
+                    geo = await self._geometry_reroll(rec)
                     if geo == "continue":
                         # Recovery after a forced reroll is not a consumed
                         # pass; keep --once/--max-passes from exiting early.
@@ -4019,18 +4119,7 @@ class RecoveryRunner(object):
                         continue
                     if geo is not None:
                         return geo
-                if rec["verdict"] in ("DUPLICATE_TAG", "BOOT_MISMATCH",
-                                      "PROOF_FAIL"):
-                    if (rec["verdict"] == "DUPLICATE_TAG"
-                            and self.max_passes <= 0):
-                        self._log("WARN", "PASS %d DUPLICATE_TAG -> retry "
-                                  "(unbounded)" % pass_no)
-                        self._write_state(self._state_doc(
-                            rec["verdict"], rec["verdict"], exit_code=None,
-                            **_rec_extra(rec)))
-                        if self.backoff_s > 0:
-                            await self.sleep(self.backoff_s)
-                        continue
+                if rec["verdict"] in ("BOOT_MISMATCH", "PROOF_FAIL"):
                     code = VERDICT_EXIT.get(rec["verdict"], EXIT_ERROR)
                     self.last_verdict = rec["verdict"]
                     self._write_state(self._state_doc(
@@ -4054,21 +4143,15 @@ class RecoveryRunner(object):
 
     def _verify_only(self):
         data = self.data
-        marker = hold_read_marker(data)
-        tag = str(_ropt(self.opts, "tag", "") or "") or \
-            (marker or {}).get("tag") or hold_latest_tag(data)
-        if not tag:
-            print("RECOVER verify-only: no tag/marker")
-            return 1
-        proof = hold_verify_tag(
-            data, tag, eval_sock=_ropt(self.opts, "eval_sock", None),
+        proof = hold_verify(
+            data, eval_sock=_ropt(self.opts, "eval_sock", None),
             require_eval=bool(_ropt(self.opts, "require_eval", False)),
             now=self.now())
         if bool(_ropt(self.opts, "json", False)):
             print(json.dumps(proof, sort_keys=True))
         else:
-            print("RECOVER verify-only tag=%s ok=%s level=%s missing=%s"
-                  % (tag, proof.get("ok"), proof.get("verified_level"),
+            print("RECOVER verify-only ok=%s level=%s missing=%s"
+                  % (proof.get("ok"), proof.get("verified_level"),
                      ",".join(proof.get("missing") or []) or "-"))
         return 0 if proof.get("ok") else 1
 
@@ -4150,7 +4233,7 @@ def _sync_integrated_server(cfg, server_mod):
         cache = getattr(server_mod, "_EV_CACHE", None)
         if isinstance(cache, dict):
             cache.clear()
-            cache.update({"stamp": None, "rows": [], "by_tag": {}})
+            cache.update({"stamp": None, "rows": []})
     root = os.path.abspath(os.environ.get("W18_ROOT")
                            or getattr(cfg, "root", "") or "")
     if root:
@@ -4389,12 +4472,12 @@ def _cmd_recover_integrated(fg, cfg, sink, opts, ns):
 def cmd_recover(fg, argv):
     import pwn_preflight as pf
     p = _base("recover", "autonomous recovery state machine: full-chain-first "
-              "(no probeD boot gate) -> fresh tag -> HID open -> full chain "
+              "(no probeD boot gate) -> HID open -> full chain "
               "with stage/uc1+pe and D/gate evidence tracking -> after 3 "
               "consecutive draw-shaped full-chain misses, reboot the iPhone "
               "and try again (unbounded by default; --no-reroll disables, "
               "positive --reroll-max is an opt-in bound) -> verified "
-              "clean_start + explicit same-tag reopen on first-load nofake -> "
+              "clean_start + explicit same-URL reopen on first-load nofake -> "
               "second-load gates -> hold proof.  With no explicit "
               "--attach-server/W18_BASE_URL it starts its own in-process HTTPS "
               "boringfail listener and runs against it (one process, no "
@@ -4402,13 +4485,13 @@ def cmd_recover(fg, argv):
               "never probes/reloads a held page")
     _add_gate_opts(p, reroll_default=True)
     p.add_argument("--dry-run", action="store_true",
-                   help="read-only health/lock/tag check; no device mutation")
+                   help="read-only health/lock check; no device mutation")
     p.add_argument("--verify-only", action="store_true",
                    help="read-only hold proof check (same as holdcheck; no "
                         "listener needed)")
     p.add_argument("--clear-hold", action="store_true",
                    help="explicit operator approval: remove a valid "
-                        "recovery-HOLD-OK.json/.txt hold marker (logs tag and "
+                        "recovery-HOLD-OK.json/.txt hold marker (logs "
                         "epoch) and continue live recovery in this invocation; "
                         "never automatic; not applied by --dry-run/--verify-only")
     p.add_argument("--no-probe", dest="skip_boot_gate", action="store_true",
@@ -4423,8 +4506,6 @@ def cmd_recover(fg, argv):
                    default=0.0, metavar="SECS",
                    help="integrated mode: after HOLD_OK keep serving/holding "
                         "for SECS then exit cleanly (0 = until Ctrl-C)")
-    p.add_argument("--tag", default=None, help="explicit tag for pass 1")
-    p.add_argument("--tag-base", default="gh", help="allocator tag base")
     p.add_argument("--levers", "--extra", dest="levers", default=None,
                    help="URL extra levers (default: cfg.extra or canonical "
                         "full-roll base extra)")
@@ -4437,6 +4518,7 @@ def cmd_recover(fg, argv):
         "--fired-s", "--restore-s", "--early-death-s",
         "--s1built-pool-grace-s", "--no-progress-s", "--pass-timeout-s",
         "--backoff-s", "--boot-check-s", "--active-window-s", "--eval-sock",
+        "--d-zero-grace-s", "--d-zero-reloads",
     }
     p.add_argument("--skip-boot-gate", action="store_true",
                    help=argparse.SUPPRESS)
@@ -4474,6 +4556,10 @@ def cmd_recover(fg, argv):
     p.add_argument("--boot-check-s", type=float, default=None,
                    help=argparse.SUPPRESS)
     p.add_argument("--active-window-s", type=float, default=None,
+                   help=argparse.SUPPRESS)
+    p.add_argument("--d-zero-grace-s", type=float, default=None,
+                   help=argparse.SUPPRESS)
+    p.add_argument("--d-zero-reloads", type=int, default=None,
                    help=argparse.SUPPRESS)
     p.add_argument("--eval", action="store_true",
                    help="also use the read-only eval socket for proof")

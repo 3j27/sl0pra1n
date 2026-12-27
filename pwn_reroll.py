@@ -16,11 +16,12 @@ preflight gate:
     data/state/bootgate/crash-before-<old-boot>/ BEFORE the reboot: the
     store survives a reboot but not a later clear, and the record is keyed
     by the boot it came from.
-  * `BootLock` records a GOOD draw (session + D + evidence tags).  While the
-    lock matches the current boot, nothing may reboot it: the good draw is
-    the asset, and a reboot is the one way to lose it.
+  * `BootLock` records a GOOD draw (session + D + timestamp/pass evidence).
+    While the lock matches the current boot, nothing may reboot it: the good
+    draw is the asset, and a reboot is the one way to lose it.
   * `BootLedger` appends the probe/reboot tally (data/state/bootgate/*.tsv)
-    and renders the RESEARCH.md §3.3.1-style markdown table.
+    keyed by timestamp + BootSessionID, and renders the RESEARCH.md
+    §3.3.1-style markdown table.
 
 Nothing here decides GOOD/BAD -- that is pwn_preflight.py's probe.  This
 module only moves the boot and guards it.
@@ -182,10 +183,9 @@ class BootLedger(object):
         except OSError:
             return False
 
-    def append_probe(self, tag, boot, draw, verdict):
+    def append_probe(self, boot, draw, verdict):
         return self._append(self.probes_path,
-                            (stamp(), tag, boot or "?", draw or "none",
-                             verdict))
+                            (stamp(), boot or "?", draw or "none", verdict))
 
     def append_boot(self, old, new):
         return self._append(self.boots_path, (stamp(), old or "?", new or "?"))
@@ -211,11 +211,11 @@ class BootLedger(object):
 
     def render(self):
         """The RESEARCH.md §3.3.1 tally tables, as markdown (empty tables included)."""
-        out = ["| at (Z) | tag | boot | probeD | verdict |",
-               "|---|---|---|---|---|"]
+        out = ["| at (Z) | boot | probeD | verdict |",
+               "|---|---|---|---|"]
         for r in self.probes():
-            r = (r + ["?"] * 5)[:5]
-            out.append("| %s | %s | %s | %s | %s |" % tuple(r))
+            r = (r + ["?"] * 4)[:4]
+            out.append("| %s | %s | %s | %s |" % tuple(r))
         out += ["", "| at (Z) | old boot | new boot |", "|---|---|---|"]
         for r in self.boots():
             r = (r + ["?"] * 3)[:3]

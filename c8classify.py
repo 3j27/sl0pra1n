@@ -22,12 +22,11 @@ process ledgers written by the roll driver and attaches:
 cls values (same as c7): landed / gated / wedge:<pt> / noland / errfonts /
 nofake / other
 
-Inputs: ONE argument -- normally a run directory `data/runs/<tag>/`
+Inputs: ONE argument -- normally a run directory `data/runs/<run>/`
 written by the roll driver (files: run.log, wc-pre.txt, wc-live.txt, saf-pre.txt,
-saf-new.txt, boot.txt).  A bare tag (`c8a`) still works and is read from the
-OLD flat layout (`c8a-run.log`, `c8-wc-pre-c8a.txt`, ...) in the current
-directory, so a stale data/ from before the runs/ layout stays readable.
-The tag itself is taken from the directory name, because a tag is not a run.
+saf-new.txt, boot.txt).  A bare legacy label (`c8a`) still works and is read
+from the OLD flat layout (`c8a-run.log`, `c8-wc-pre-c8a.txt`, ...) in the
+current directory, so a stale data/ from before the runs/ layout stays readable.
 """
 import json
 import os
@@ -35,28 +34,24 @@ import re
 import sys
 
 POST_CHURN = (
-    "/stage/pe", "/stage/ae", "/stage/btn", "/stage/trans", "/stage/fill",
-    "/batch3", "/final", "/D", "/t0", "/t1", "/t2", "/t3", "/t4", "/t5",
-    "/t6", "/a0", "/a1", "/a2", "/a3", "/a4", "/a5", "/scar", "/anchor",
-    "/e2", "/e5", "/e7", "/ev", "/write", "/wdone", "/budget",
-    "/bigfill", "/pl/", "/p2spray",
+    "stage/pe", "stage/ae", "stage/btn", "stage/trans", "stage/fill",
+    "batch3", "final", "D", "t0", "t1", "t2", "t3", "t4", "t5",
+    "t6", "a0", "a1", "a2", "a3", "a4", "a5", "scar", "anchor",
+    "e2", "e5", "e7", "ev", "write", "wdone", "budget",
+    "bigfill", "pl/", "p2spray",
 )
 
-WEDGE_PTS = ("spawn3", "/stage/dbfree", "/stage/uc1", "/stage/uc2")
+WEDGE_PTS = ("spawn3", "stage/dbfree", "stage/uc1", "stage/uc2")
 
 # campaign7 ran every one of its 12 rolls on this one renderer.
 C7_WC_PID = "405"
 
-# <tag>-<YYYYmmddTHHMMSSZ>, the run dir naming the driver writes.
+# Legacy flat-layout run label.
 STAMP_RE = re.compile(r"^(.*)-(\d{8}T\d{6}Z)$")
 
 
 def locate(arg):
-    """Map the single CLI argument to (rundir, tag).
-
-    A directory is a run dir (new layout); anything else is a bare tag and is
-    read from the legacy flat layout in the current directory.
-    """
+    """Map the single CLI argument to (rundir, legacy_label)."""
     path = os.path.abspath(arg)
     if os.path.isdir(path):
         base = os.path.basename(path.rstrip(os.sep)) or path
@@ -65,12 +60,12 @@ def locate(arg):
     return os.path.abspath("."), os.path.basename(path)
 
 
-def run_file(rundir, tag, name, legacy=None):
+def run_file(rundir, label, name, legacy=None):
     """Run-dir file, falling back to the pre-runs/ flat name in rundir."""
     new = os.path.join(rundir, name)
     if os.path.exists(new) or legacy is None:
         return new
-    old = os.path.join(rundir, legacy % tag if "%s" in legacy else legacy)
+    old = os.path.join(rundir, legacy % label if "%s" in legacy else legacy)
     return old if os.path.exists(old) else new
 
 
@@ -91,11 +86,11 @@ def pids_from(path):
 
 
 def main(arg):
-    rundir, tag = locate(arg)
-    out = {"tag": tag, "run": rundir, "cv_on": None, "cv_el": None,
+    rundir, label = locate(arg)
+    out = {"run": rundir, "cv_on": None, "cv_el": None,
            "cv_n": None, "cv_ba": None, "cv_fr": None, "cv_ct": None,
            "err_fonts": False, "nofake": False}
-    run_log = run_file(rundir, tag, "run.log", "%s-run.log")
+    run_log = run_file(rundir, label, "run.log", "%s-run.log")
     try:
         lines = open(run_log, encoding="utf-8",
                      errors="replace").read().splitlines()
@@ -120,7 +115,7 @@ def main(arg):
         n_beacons += 1
         dec = toks[2]
         last_beacon = dec
-        if dec.endswith("/cv"):
+        if dec == "cv" or dec.endswith("/cv"):
             m = re.search(r'"on"\s*:\s*(true|false)', ln)
             if m:
                 out["cv_on"] = m.group(1)
@@ -131,9 +126,9 @@ def main(arg):
             m = re.search(r'"ct"\s*:\s*"([^"]*)"', ln)
             if m:
                 out["cv_ct"] = m.group(1)
-        if dec.endswith("/nofake"):
+        if dec == "nofake" or dec.endswith("/nofake"):
             out["nofake"] = True
-        if dec.endswith("/done") and "fonts" in ln:
+        if (dec == "done" or dec.endswith("/done")) and "fonts" in ln:
             out["err_fonts"] = True
 
     d = {}
@@ -161,12 +156,7 @@ def main(arg):
 
     death = ""
     if last_beacon:
-        if last_beacon == tag:
-            death = "(none)"
-        elif last_beacon.startswith(tag):
-            death = last_beacon[len(tag):]
-        else:
-            death = last_beacon
+        death = "(none)" if last_beacon == "" else last_beacon
     out["death"] = death
 
     # ---- fresh-Safari roll additions -----------------------------------------
@@ -182,8 +172,8 @@ def main(arg):
         if "session release failed" in ln and "TimeoutError" in ln:
             out["sessfail_to"] += 1
 
-    pre = pids_from(run_file(rundir, tag, "wc-pre.txt", "c8-wc-pre-%s.txt"))
-    live = pids_from(run_file(rundir, tag, "wc-live.txt", "c8-wc-live-%s.txt"))
+    pre = pids_from(run_file(rundir, label, "wc-pre.txt", "c8-wc-pre-%s.txt"))
+    live = pids_from(run_file(rundir, label, "wc-live.txt", "c8-wc-live-%s.txt"))
     seen = sorted(set(live), key=int)
     out["wc_pre"] = pre
     out["wc_pids"] = seen
@@ -196,17 +186,17 @@ def main(arg):
     # `developer dvt process-id-for-bundle-id` prints a bare PID (or 0),
     # not JSON, so read the first integer instead of pids_from().
     try:
-        raw = open(run_file(rundir, tag, "saf-pre.txt", "c8-saf-pre-%s.txt")).read()
+        raw = open(run_file(rundir, label, "saf-pre.txt", "c8-saf-pre-%s.txt")).read()
         m = re.search(r"\d+", raw)
         out["safari_pre"] = m.group(0) if m else None
     except OSError:
         out["safari_pre"] = None
     try:
         out["safari_new"] = open(run_file(
-            rundir, tag, "saf-new.txt", "c8-saf-new-%s.txt")).read().strip() or None
+            rundir, label, "saf-new.txt", "c8-saf-new-%s.txt")).read().strip() or None
     except OSError:
         out["safari_new"] = None
-    out["boot"] = _boot(run_file(rundir, tag, "boot.txt", "c8-boot-before.txt"))
+    out["boot"] = _boot(run_file(rundir, label, "boot.txt", "c8-boot-before.txt"))
 
     if gates:
         cls = "gated"

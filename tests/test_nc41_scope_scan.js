@@ -190,7 +190,7 @@ function runCase(opt) {
   if (typeof queued === 'function') queued();
 
   const rep1d = (() => {
-    const b = beacons.find(([t]) => /\/rep1d$/.test(t));
+    const b = beacons.find(([t]) => /(?:^|\/)rep1d$/.test(t));
     if (!b) return null;
     try { return JSON.parse(b[1]); } catch (e) { return null; }
   })();

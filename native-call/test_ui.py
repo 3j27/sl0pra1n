@@ -707,9 +707,10 @@ def main(argv=None) -> int:
     check('bc("done", ROWS.length);' in js, "nc/done still sent last")
 
     # nc41: the hook tag, the heal, and the slide sources the tests model
-    check('tag.slice(-7) === "/pl/arr"' in js,
-          "the hook fires on /pl/arr (before the page's restore)")
-    check('tag.slice(-12) === "/pl/restored"' in js,
+    check('st.slice(-7) === "/pl/arr"' in js and 'st === "pl/arr"' in js,
+          "the hook fires on tagless/legacy /pl/arr (before the restore)")
+    check('st.slice(-12) === "/pl/restored"' in js and
+          'st === "pl/restored"' in js,
           "the late /pl/restored fallback is still matched")
     check("addr: 0x1ea09d820n" in js,
           "the table carries the DERIVED 24A437 static pFuncs (0x1ea09d820)")

@@ -6,11 +6,9 @@
 What is enforced, statically or in node against stubs:
 
   1. syntax: every inline <script> of the page still parses (check-page-js.py when present);
-  2. when git history is present, the pre-landing page is the pre-ee94595 page: the whole document up to the
-     install block is byte-identical to `ee94595^`, the two trailing script
-     blocks are byte-identical (the load-time holdcheck IIFE is gone), and the
-     line diff against that page contains no replacement or deletion -- only
-     marked repair insertions;
+  2. the page is tagless: no RUNID/PLTAG/per-run tag URL state, and the
+     old page-level retry/sessionStorage/self-reload block is gone (nofake
+     emits tagless nofake + done err:no-fake directly);
   3. the repair runs at the end of the SUCCESS path (after the rows and the
      post-rows defuse, before the terminal /budget and the `return`), and the
      E3 repair stays on the fallback path; without ?repair=1 the only thing the
@@ -60,7 +58,7 @@ if os.path.exists(checker):
 else:
     print("SKIP  syntax check (check-page-js.py not shipped)")
 
-# ---- 2. the pre-landing page is the pre-ee94595 page ----------------------
+# ---- 2. tagless page + retry removal --------------------------------------
 BLOCK = re.compile(r"<script(?P<attrs>[^>]*)>(?P<body>.*?)</script>", re.S)
 
 
@@ -69,68 +67,35 @@ def scripts(text):
             if "src=" not in m.group("attrs") and m.group("body").strip()]
 
 
+NEW_NOFAKE_BLOCK = (
+    "    log('FAIL no fake touch mism='+mism+' diag='+JSON.stringify(diag)); "
+    "beacon('nofake', JSON.stringify({mism,diag}));\n"
+    "    beacon('done',JSON.stringify({err:'no-fake'})); "
+    "window.__done=true; return; }")
+ok(html.count(NEW_NOFAKE_BLOCK) == 1 and "c43try-" not in html and
+   "q.get('retry')" not in html and "location.reload" not in html,
+   "retry-removal: page-level retry/sessionStorage/self-reload is gone; "
+   "nofake emits nofake + done err:no-fake directly")
+ok("RUNID" not in html and "PLTAG" not in html and "S.tag" not in html and
+   "beacon(RUNID" not in html and "beacon(PLTAG" not in html,
+   "tagless: page has no per-run tag/run-id URL state")
 nb = scripts(html)
-p = subprocess.run(["git", "-C", ROOT, "show",
-                    "ee94595^:w18-gcquiet4-gck-quiet2-pq.html"],
-                   capture_output=True, text=True)
-if p.returncode != 0 or not p.stdout:
-    print("SKIP  pre-ee94595 git-history checks (commit not present)")
-else:
-    old = p.stdout
-    OLD_RETRY_BLOCK = (
-        "    let at=0; try{ at=parseInt(sessionStorage.getItem('c43try-'+RUNID)"
-        "||'0',10)||0; }catch(e){}\n"
-        "    const RT=parseInt(q.get('retry')||'0',10);\n"
-        "    log('FAIL no fake touch (try '+at+'/'+RT+') mism='+mism+' diag='+"
-        "JSON.stringify(diag)); beacon(RUNID+'/nofake', JSON.stringify({at,RT,"
-        "mism,diag}));\n"
-        "    if(at<RT){ try{ sessionStorage.setItem('c43try-'+RUNID,String(at+1)); "
-        "}catch(e){} setTimeout(()=>location.reload(),300); return; }\n"
-        "    beacon(RUNID+'/done',JSON.stringify({err:'no-fake'})); "
-        "window.__done=true; return; }")
-    NEW_NOFAKE_BLOCK = (
-        "    log('FAIL no fake touch mism='+mism+' diag='+JSON.stringify(diag)); "
-        "beacon(RUNID+'/nofake', JSON.stringify({mism,diag}));\n"
-        "    beacon(RUNID+'/done',JSON.stringify({err:'no-fake'})); "
-        "window.__done=true; return; }")
-    ok(old.count(OLD_RETRY_BLOCK) == 1,
-       "retry-removal: the pre-ee94595 page carries the old retry block once")
-    ok(html.count(NEW_NOFAKE_BLOCK) == 1 and "c43try-" not in html and
-       "q.get('retry')" not in html and "location.reload" not in html,
-       "retry-removal: page-level retry/sessionStorage/self-reload is gone; "
-       "nofake emits nofake + done err:no-fake directly")
-    old = old.replace(OLD_RETRY_BLOCK, NEW_NOFAKE_BLOCK)
-    i, j = html.find(LANDING), old.find(LANDING)
-    ok(i > 0 and j > 0 and html[:i] == old[:j],
-       "pre-landing: every byte before the install block is the pre-ee94595 "
-       "page with only the retry-removal change (%d bytes)" % i)
-    ob = scripts(old)
-    ok(len(nb) == len(ob) == 3, "pre-landing: the page still has 3 inline scripts")
-    ok(nb[1] == ob[1] and nb[2] == ob[2],
-       "pre-landing: the trailing script blocks are byte-identical (no load-time "
-       "holdcheck IIFE)")
-    import difflib
-    sm = difflib.SequenceMatcher(None, old.splitlines(True), html.splitlines(True),
-                                autojunk=False)
-    tags = set(t for t, a, b, c, d in sm.get_opcodes())
-    ok(tags <= {"equal", "insert"},
-       "pre-landing: the page is the pre-ee94595 page (minus page retry) plus "
-       "insertions only (no other statement replaced or deleted)")
+ok(len(nb) == 3, "page still has 3 inline scripts")
 
 # ---- 3. the repair gate and its placement --------------------------------
 ok(html.count("q.get('repair')==='1'") == 2,
    "gate: ?repair=1 is read at exactly two post-landing points (success + E3)")
 i_gate = html.index("if(q.get('repair')==='1'){")
-i_rest = html.index("beacon(PLTAG+'/pl/restored'")
-i_rep = html.index("beacon(PLTAG+'/repair'")
-i_bud = html.index("beacon(PLTAG+'/budget'", i_gate)
+i_rest = html.index("beacon('pl/restored'")
+i_rep = html.index("beacon('repair'")
+i_bud = html.index("beacon('budget'", i_gate)
 i_ret = html.index("return;", i_bud)
 ok(i_rest < i_gate,
    "order: the success-path repair sits after the rows' butterfly restore")
 ok(i_gate < i_rep < i_bud < i_ret,
    "order: it runs before the terminal /budget and before the success return")
 i_e3gate = html.index("q.get('repair')==='1'", i_ret)
-ok(i_e3gate > i_ret and html.index("beacon(RUNID+'/repair'", i_ret) > i_ret,
+ok(i_e3gate > i_ret and html.index("beacon('repair'", i_ret) > i_ret,
    "fallback: the E3 repair is still there, after the success return")
 ok("window.__EV=null" not in html and "window.__fake=null" not in html,
    "M2: no root drop of __EV/__fake is performed (refused, see the report)")
@@ -150,7 +115,7 @@ ok(html[:i_gate].count("window.holdcheck") == 0,
    "holdcheck: no window.holdcheck exists before the repair point")
 
 # ---- 5a. the repair branch, verbatim, in node -----------------------------
-k = html.index("}catch(e){ try{ beacon(PLTAG+'/repairerr'", i_gate)
+k = html.index("}catch(e){ try{ beacon('repairerr'", i_gate)
 branch = html[i_gate:k]
 ok(branch.rstrip().endswith("})();\n                        }"),
    "repair: the success branch is extracted verbatim from the page")
@@ -219,8 +184,8 @@ try:
     ok(r["off"]["hc"] == "undefined" and r["off"]["hcj"] == "undefined" and
        r["off"]["hr"] == "undefined",
        "repair=0: no holdcheck/holdcheckJSON/__holdrepair global is created")
-    ok(len(r["on"]["beacons"]) == 1 and r["on"]["beacons"][0][0] == "runid/repair",
-       "repair=1: exactly one /repair beacon")
+    ok(len(r["on"]["beacons"]) == 1 and r["on"]["beacons"][0][0] == "repair",
+       "repair=1: exactly one tagless /repair beacon")
     rp = r["on"]["beacons"][0][1]
     ok(rp["arrOk"] == 1 and rp["evOk"] == 1 and rp["dfz"] == 1,
        "repair=1: arrOk:1 evOk:1 dfz:1 (butterfly, m_wrapped, defuse)")

@@ -68,7 +68,7 @@ def test_phase_clock(tmp):
     os.makedirs(rd)
     bcn = os.path.join(tmp, "beacons.log")
     open(bcn, "w").close()
-    clk = S.PhaseClock(rd, bcn, "nct1a",
+    clk = S.PhaseClock(rd, bcn,
                        deadlines={"LANDING": 30, "INSTALL": 30,
                                   "ROWS": 30, "RESTORED": 30})
     ph, verdict, _ = clk.poll()
@@ -103,7 +103,7 @@ def test_phase_clock(tmp):
     os.makedirs(rd2)
     bcn2 = os.path.join(tmp, "beacons2.log")
     open(bcn2, "w").close()
-    clk2 = S.PhaseClock(rd2, bcn2, "nct2a")
+    clk2 = S.PhaseClock(rd2, bcn2)
     with open(os.path.join(rd2, "run.log"), "w") as fh:
         fh.write("2026-01-01T00:00:00Z nav ok 1.0s https://x\n")
     with open(bcn2, "a") as fh:
@@ -117,13 +117,27 @@ def test_phase_clock(tmp):
     os.makedirs(rd3)
     bcn3 = os.path.join(tmp, "beacons3.log")
     open(bcn3, "w").close()
-    clk3 = S.PhaseClock(rd3, bcn3, "nct3a")
+    clk3 = S.PhaseClock(rd3, bcn3)
     with open(bcn3, "a") as fh:
         fh.write("2026-01-01T00:00:01Z 1.2.3.4 /beacon/nct3a%2Fdone?"
                  "%7B%22err%22%3A%22no-fake%22%7D 204 -\n")
     ph, verdict, info = clk3.poll()
     ok(verdict == "failed" and info.get("fail_fast") == "done",
        "clock: done beacon is a fast terminal failure")
+    # tagless child-frame /done is normal frame completion, never terminal
+    rd4 = os.path.join(tmp, "run4")
+    os.makedirs(rd4)
+    bcn4 = os.path.join(tmp, "beacons4.log")
+    open(bcn4, "w").close()
+    clk4 = S.PhaseClock(rd4, bcn4)
+    with open(os.path.join(rd4, "run.log"), "w") as fh:
+        fh.write("2026-01-01T00:00:00Z nav ok 1.0s https://x\n")
+    with open(bcn4, "a") as fh:
+        fh.write("2026-01-01T00:00:01Z 1.2.3.4 /beacon/f1/done?"
+                 "%7B%22hits%22%3A5%7D 204 -\n")
+    ph, verdict, info = clk4.poll()
+    ok(verdict != "failed" and "fail_fast" not in info,
+       "clock: child frame f1/done is not a parent terminal failure")
 
 
 def test_policy_and_classify(tmp):
@@ -404,7 +418,7 @@ def test_pull_crash_immediate(tmp):
         os.makedirs(rd)
         # one new receipt arrives and evicts the oldest
         bk.names = base[1:] + ["WebContent-25.ips"]
-        okc, pulled, led = asyncio.run(S.pull_crash(bk, cfg, rd, tag="t1"))
+        okc, pulled, led = asyncio.run(S.pull_crash(bk, cfg, rd))
         ok(okc is True and pulled == ["WebContent-25.ips"],
            "pull: the new .ips is pulled immediately (name diff, not md5)")
         ok(os.path.isfile(os.path.join(rd, "ips", "WebContent-25.ips")),
@@ -413,7 +427,7 @@ def test_pull_crash_immediate(tmp):
            "pull: the receipt is persisted before the next rotation")
         # a second rollover: another new name, another eviction
         bk.names = base[2:] + ["WebContent-25.ips", "WebContent-26.ips"]
-        okc, pulled, led = asyncio.run(S.pull_crash(bk, cfg, rd, tag="t1"))
+        okc, pulled, led = asyncio.run(S.pull_crash(bk, cfg, rd))
         ok(pulled == ["WebContent-26.ips"] and led.pulled ==
            ["WebContent-25.ips", "WebContent-26.ips"],
            "pull: the next rollover yields exactly the next name")
@@ -425,12 +439,12 @@ def test_pull_crash_immediate(tmp):
         # booked pending; once evicted it becomes LOST
         bk.pull_fail.add("WebContent-27.ips")
         bk.names = bk.names[1:] + ["WebContent-27.ips"]
-        okc, pulled, led = asyncio.run(S.pull_crash(bk, cfg, rd, tag="t1"))
+        okc, pulled, led = asyncio.run(S.pull_crash(bk, cfg, rd))
         ok(okc is False and "WebContent-27.ips" in led.pending,
            "pull: a failed pull leaves the name PENDING (retried next sample)")
         bk.names = bk.names[1:-1] + ["WebContent-28.ips"]
         bk.pull_fail.clear()
-        okc, pulled, led = asyncio.run(S.pull_crash(bk, cfg, rd, tag="t1"))
+        okc, pulled, led = asyncio.run(S.pull_crash(bk, cfg, rd))
         ok("WebContent-27.ips" in led.lost and pulled == ["WebContent-28.ips"],
            "pull: a pending name evicted before the retry is booked LOST")
     finally:
@@ -488,7 +502,7 @@ def test_driver_gate_receipt(tmp):
            "gate: the receipt names what was pulled")
         # an abort with no run dir still archives the store (boot mismatch)
         bk.names = base
-        asyncio.run(drv._crash_abort("boot", "mismatch"))
+        asyncio.run(drv._crash_abort("mismatch"))
         dirs = [d for d in os.listdir(cfg.state) if d.startswith("crash-abort-")]
         ok(len(dirs) == 1 and os.path.isfile(
             os.path.join(cfg.state, dirs[0], "crash-ls.txt")),
@@ -498,7 +512,7 @@ def test_driver_gate_receipt(tmp):
 
 
 def test_supervisor_fresh_retry(tmp):
-    """A nofake attempt retries with a fresh tag; the next run_one is what
+    """A nofake attempt retries with a fresh run dir; the next run_one is what
     calls bk_fresh (force-quit/relaunch Safari), and no reboot is invoked."""
     base = os.path.join(tmp, "freshcase")
     os.makedirs(base, exist_ok=True)
@@ -525,33 +539,26 @@ def test_supervisor_fresh_retry(tmp):
         def mile(self, text):
             pass
 
-        async def run_one(self, tag, url_for, alloc):
-            self.calls.append(tag)
-            self.run_dir = os.path.join(cfg.runs, tag)
+        async def run_one(self, url_for):
+            n = len(self.calls) + 1
+            run_id = "run-%04d" % n
+            self.calls.append(run_id)
+            self.run_dir = os.path.join(cfg.runs, run_id)
             os.makedirs(self.run_dir, exist_ok=True)
-            if len(self.calls) == 1:
+            if n == 1:
                 self.last_info = {
                     "dir": self.run_dir, "rc": 0, "cls": "nofake",
                     "d": "none", "death": "nofake", "crash_pre_md5": "",
                     "start": "t0", "fail_fast": True,
                     "fail_phase": "LANDING"}
-                return tag, 0
+                return run_id, 0
             self.last_info = {
                 "dir": self.run_dir, "gated": True, "hold_s": 601,
                 "hold_alive": True, "cls": "gated", "d": "none",
                 "death": "none", "crash_pre_md5": "", "start": "t1"}
-            return tag, 10
-
-    class Alloc(object):
-        def __init__(self):
-            self.spent = []
-
-        def fresh_retry(self, spent=None):
-            self.spent.append(spent)
-            return "g1r1"
+            return run_id, 10
 
     drv = Drv()
-    alloc = Alloc()
     old_policy = S.OUTCOMES[S.PRE_INSTALL]
     S.OUTCOMES[S.PRE_INSTALL] = (True, 0.0, 20)
     try:
@@ -560,18 +567,19 @@ def test_supervisor_fresh_retry(tmp):
 
         async def collect():
             return [x async for x in sup.attempts(
-                "g1a", lambda t: "https://x/r/" + t, alloc)]
+                lambda: "https://x/r")]
         got = asyncio.run(collect())
     finally:
         S.OUTCOMES[S.PRE_INSTALL] = old_policy
-    ok(drv.calls == ["g1a", "g1r1"] and alloc.spent == ["g1a"],
-       "fresh-retry: nofake attempt is retried with a fresh tag")
+    ok(drv.calls == ["run-0001", "run-0002"],
+       "fresh-retry: nofake attempt is retried with a fresh run dir")
     ok(sup.retry_index == 1 and sup.terminal_state == S.T_HOLD_SUSTAINED,
        "fresh-retry: retry counter/terminal hold state recorded")
     recs = [json.loads(x) for x in open(sup.attempts_path)]
     ok(recs[0]["outcome"] == S.PRE_INSTALL and
-       recs[0]["tag"] == "g1a" and recs[1]["tag"] == "g1r1",
-       "fresh-retry: attempts ledger names both tags/outcomes")
+       recs[0]["run"] == "run-0001" and recs[1]["run"] == "run-0002" and
+       "tag" not in recs[0],
+       "fresh-retry: attempts ledger names both runs/outcomes (no tag)")
     ok(all("reboot" not in x.lower() for x in drv.lines),
        "fresh-retry: supervisor never reboots (GOOD boot preserved)")
 

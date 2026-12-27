@@ -3,19 +3,19 @@
 
 Reads the raw beacon stream (server beacons.log, a pwn run.log carrying BEACON
 lines, a vphone raw /beacon/... log, decoded/flattened logs, or a live stream),
-groups frame beacons (gqb1b3, nc23ab3, ...) under their parent roll tag, and
+groups legacy frame beacons under their parent run label, and
 replays the timestamps with a heap-centric dashboard:
 
   * chain pipeline: boot -> leak -> b1/b2/b3 -> spray stages -> D/final
   * 416-byte TZone geometry around the leaked R target
   * known pointer fields from every dump (leak, stage/*, bigfill, final)
   * pool prewarm + per-stage allocation/free counts
-  * live event stream with pause/step/seek/scroll/speed/tag/loop controls
+  * live event stream with pause/step/seek/scroll/speed/run/loop controls
 
 Standalone:  ./visualizer.py [options] <beacon-log>
 Live follow: ./visualizer.py --follow <beacon-log>
-As a module: import visualizer; visualizer.replay(path, tag=..., ...)
-             import visualizer; visualizer.replay_live(path, tag=...)
+As a module: import visualizer; visualizer.replay(path, run=..., ...)
+             import visualizer; visualizer.replay_live(path, run=...)
 
 It is read-only and depends only on the Python standard library (curses).
 """
@@ -36,6 +36,8 @@ import sys
 import textwrap
 import time
 import urllib.parse
+
+import pwn_beacon as _pwn_beacon
 from dataclasses import dataclass, field
 
 # ---------------------------------------------------------------------------
@@ -294,10 +296,11 @@ def parse_line(line):
         path = s[s.index("/beacon/") + len("/beacon/"):].strip()
         seg, _, body = path.partition("?")
         seg_dec = urllib.parse.unquote_plus(seg)
-        tag, _, event = seg_dec.partition("/")
+        frame, event, legacy = _pwn_beacon.classify_target(seg_dec)
+        run = legacy or "run"
         payload = parse_payload(urllib.parse.unquote_plus(body))
-        return {"tkind": tkind, "tval": tval, "tag": tag, "event": event,
-                "payload": payload, "line": s}
+        return {"tkind": tkind, "tval": tval, "run": run, "frame": frame,
+                "event": event, "payload": payload, "line": s}
 
     if " BEACON " in s:
         rest = s.split(" BEACON ", 1)[1].strip()
@@ -305,47 +308,53 @@ def parse_line(line):
         if len(parts) >= 1:
             full = parts[0]
             payload_txt = parts[1] if len(parts) > 1 else ""
-            tag, _, event = full.partition("/")
-            return {"tkind": tkind, "tval": tval, "tag": tag, "event": event,
-                    "payload": parse_payload(payload_txt), "line": s}
+            frame, event, legacy = _pwn_beacon.classify_target(full)
+            run = legacy or "run"
+            return {"tkind": tkind, "tval": tval, "run": run, "frame": frame,
+                    "event": event, "payload": parse_payload(payload_txt),
+                    "line": s}
 
     m = re.search(r"(?:^|\s)BCN\b", s)
     if m:
         after = s[m.end():].strip()
         parts = after.split(None, 2)
         if len(parts) >= 2:
-            tag, event = parts[0], parts[1]
+            run, event = parts[0], parts[1]
             payload = parse_payload(parts[2] if len(parts) > 2 else "")
-            return {"tkind": tkind, "tval": tval, "tag": tag, "event": event,
+            return {"tkind": tkind, "tval": tval, "run": run,
+                    "frame": "", "event": event,
                     "payload": payload, "line": s}
 
     if tkind == "iso":
-        # server beacons-decoded.log: <ts> <ip> <tag> <event> <flat payload>
+        # server beacons-decoded.log: <ts> <ip> <frame> <event> <flat payload>
         parts = s.split(None, 4)
         if len(parts) >= 4 and re.match(r"^[0-9a-fA-F:.]+$", parts[1]) and (
                 "." in parts[1] or ":" in parts[1]):
-            tag, event = parts[2], parts[3]
+            src, event = parts[2], parts[3]
+            frame = src if re.match(r"^f\d+$", src) else ""
+            run = "run" if (src in ("-", "") or frame) else src
             rest = parts[4] if len(parts) > 4 else ""
             payload = parse_payload(rest)
-            return {"tkind": "iso", "tval": tval, "tag": tag, "event": event,
+            return {"tkind": "iso", "tval": tval, "run": run,
+                    "frame": frame, "event": event,
                     "payload": payload, "line": s}
     return None
 
 
-def frame_parent_map(all_tags):
-    """gqb1b3 / ncb3 / nc23ab3 are frame tags of an existing parent roll tag."""
+def frame_parent_map(all_runs):
+    """Legacy frame labels (gqb1b3) map to their parent run label (gqb1)."""
     out = {}
-    for tag in all_tags:
-        m = re.match(r"^(.+)b(\d+)$", tag)
-        if m and m.group(1) in all_tags:
-            out[tag] = m.group(1)
+    for run in all_runs:
+        m = re.match(r"^(.+)b(\d+)$", run)
+        if m and m.group(1) in all_runs:
+            out[run] = m.group(1)
     return out
 
 
 @dataclass
 class Event:
     idx: int = 0
-    tag: str = ""
+    run: str = ""
     root: str = ""
     attempt: int = 0
     event: str = ""
@@ -394,31 +403,31 @@ def groups_from_records(raw, min_gap=0.20, synth_gap=0.5):
     if not raw:
         return []
 
-    all_tags = {r["tag"] for r in raw if r["tag"]}
-    fmap = frame_parent_map(all_tags)
+    all_runs = {r["run"] for r in raw if r.get("run")}
+    fmap = frame_parent_map(all_runs)
 
-    tag_attempt = {}
-    tag_active = collections.defaultdict(bool)
+    run_attempt = {}
+    run_active = collections.defaultdict(bool)
     records = []
     for rec in raw:
-        tag = rec["tag"]
-        if not tag:
+        run = rec.get("run") or ""
+        if not run:
             continue
-        parent = fmap.get(tag)
+        parent = fmap.get(run)
         if parent:
             root = parent
-            att = tag_attempt.get(parent, 0)
+            att = run_attempt.get(parent, 0)
         else:
-            root = tag
-            if tag not in tag_attempt:
-                tag_attempt[tag] = 0
-            if rec["event"] == "probe" and tag_active[tag]:
-                tag_attempt[tag] += 1
-                tag_active[tag] = False
-            att = tag_attempt[tag]
+            root = run
+            if run not in run_attempt:
+                run_attempt[run] = 0
+            if rec["event"] == "probe" and run_active[run]:
+                run_attempt[run] += 1
+                run_active[run] = False
+            att = run_attempt[run]
             if not rec["event"].startswith("drv/") and rec["event"] not in (
                     "probe", "build", "s1built"):
-                tag_active[tag] = True
+                run_active[run] = True
         rec["root"] = root
         rec["attempt"] = att
         records.append(rec)
@@ -449,7 +458,7 @@ def groups_from_records(raw, min_gap=0.20, synth_gap=0.5):
             groups[key] = RunGroup(root=rec["root"], attempt=rec["attempt"],
                                    label=label,
                                    first_file_line=rec["line_no"])
-        ev = Event(tag=rec["tag"], root=rec["root"], attempt=rec["attempt"],
+        ev = Event(run=rec["run"], root=rec["root"], attempt=rec["attempt"],
                    event=rec["event"], payload=rec["payload"], line=rec["line"],
                    raw_t=rec["raw_t"], line_no=rec["line_no"],
                    time_kind=rec["tkind"])
@@ -672,15 +681,14 @@ class LiveTail:
 class LiveFeed(object):
     """A `LiveTail` plus the grouping that the visualiser consumes.
 
-    `tag` pins one roll (exact root or display label); without it the viewer
-    auto-follows whichever roll owns the newest line, so a new tag appearing
-    mid-run is picked up by the App.
+    `run` pins one run label (exact root or display label); without it the
+    viewer auto-follows whichever run owns the newest line.
     """
 
-    def __init__(self, path, tag=None, min_gap=0.20, synth_gap=0.5,
+    def __init__(self, path, run=None, min_gap=0.20, synth_gap=0.5,
                  poll_interval=0.35, prefix=None):
         self.path = path
-        self.tag = (str(tag).strip() if tag else "") or None
+        self.run = (str(run).strip() if run else "") or None
         self.prefix = (str(prefix).strip() if prefix else "") or None
         self.min_gap = max(0.0, float(min_gap))
         self.synth_gap = max(0.01, float(synth_gap))
@@ -690,8 +698,8 @@ class LiveFeed(object):
         self.refresh(force=True)
 
     def _filter(self, groups):
-        if self.tag:
-            groups = choose_groups(groups, self.tag)
+        if self.run:
+            groups = choose_groups(groups, self.run)
         elif self.prefix:
             groups = [g for g in groups
                       if g.root.startswith(self.prefix)
@@ -855,8 +863,8 @@ class RunState:
         elif e == "then":
             self.then = p
         elif e == "done":
-            self.done_events.append((ev.tag, p))
-            if ev.tag == ev.root:
+            self.done_events.append((ev.run, p))
+            if ev.run == ev.root:
                 self.parent_done_err = p.get("err") or p.get("api") or p.get("_raw")
         elif e == "pw":
             self.pw = p
@@ -1360,7 +1368,7 @@ def draw_bar(scr, y, x, width, frac, th, color="green", partial_color="yellow"):
 
 class App:
     def __init__(self, path, groups, sel=0, speed=1.0, loop=False,
-                 use_color=True, paused=False, live=None, auto_tag=True,
+                 use_color=True, paused=False, live=None, auto_follow=True,
                  live_at_edge=True):
         self.path = path
         self.groups = groups
@@ -1377,7 +1385,7 @@ class App:
         self.status_msg = ""
         self.status_until = 0.0
         self.live = live                  # LiveFeed when following, else None
-        self.auto_tag = bool(live is not None and auto_tag)
+        self.auto_follow = bool(live is not None and auto_follow)
         self.live_at_edge = bool(live_at_edge)
         self.live_updates = 0
         self._load_group()
@@ -1391,8 +1399,8 @@ class App:
         if not self.groups:
             # live view before the first beacon: keep a drawable empty state
             label = "(waiting)"
-            if self.live is not None and getattr(self.live, "tag", None):
-                label = "(waiting for %s)" % self.live.tag
+            if self.live is not None and getattr(self.live, "run", None):
+                label = "(waiting for %s)" % self.live.run
             self.grp = RunGroup(root="", attempt=0, label=label)
             self.events = []
             self.times = []
@@ -1427,7 +1435,7 @@ class App:
 
         The current play position is kept.  If the viewer was at the live edge
         (all known events revealed) it stays there and plays new events as
-        they arrive.  When auto-following and a newer roll tag appears, switch
+        they arrive.  When auto-following and a newer run appears, switch
         to it and open at its edge.  A paused/scrolled-back viewer is left
         where it is.
         """
@@ -1446,7 +1454,7 @@ class App:
         old_count = len(self.events)
         at_edge = (not self.events) or (self.revealed >= old_count)
         target = None
-        if self.auto_tag:
+        if self.auto_follow:
             target = self.live.active()
         else:
             for g in groups:
@@ -1472,7 +1480,7 @@ class App:
             self.pos = self.duration
             self.scroll_back = 0
             self._sync(force=True)
-            if self.auto_tag:
+            if self.auto_follow:
                 self.playing = True
             return True
         if at_edge and self.playing:
@@ -2239,8 +2247,8 @@ def draw_now(scr, app, th, y, x, h, w):
     dt = 0.0
     if cur.idx > 0:
         dt = cur.play_t - app.events[cur.idx - 1].play_t
-    # header line with raw tag + delta
-    meta = "%s · +%.2fs since prev" % (cur.tag, dt)
+    # header line with run label + delta
+    meta = "%s · +%.2fs since prev" % (cur.run, dt)
     put(scr, row, ix, fit_text(meta, iw), th["gray"] | curses.A_DIM)
     row += 1
     max_lines = max(0, iy + ih - row)
@@ -2304,7 +2312,7 @@ def draw_events(scr, app, th, y, x, h, w):
     idx_w = 4
     time_w = 8
     dt_w = 6
-    tag_w = min(11, max(6, iw // 8))
+    run_w = min(11, max(6, iw // 8))
     ev_w = min(17, max(10, iw // 5))
     for r, ev in enumerate(evs[start:end]):
         row = iy + r
@@ -2315,8 +2323,8 @@ def draw_events(scr, app, th, y, x, h, w):
         dt_txt = "%+5.1fs" % dt
         pv = preview_payload(ev, 180)
         line = "%3d %s %s %-*s %-*s %s" % (
-            ev.idx + 1, fmt_dur(ev.play_t), dt_txt, tag_w,
-            fit_text(ev.tag, tag_w), ev_w, fit_text(ev.event, ev_w), pv)
+            ev.idx + 1, fmt_dur(ev.play_t), dt_txt, run_w,
+            fit_text(ev.run, run_w), ev_w, fit_text(ev.event, ev_w), pv)
         if is_cur:
             put(scr, row, ix, fit_text(line, iw),
                 curses.A_REVERSE | curses.A_BOLD)
@@ -2326,7 +2334,7 @@ def draw_events(scr, app, th, y, x, h, w):
             prefix = "%3d %s %s " % (ev.idx + 1, fmt_dur(ev.play_t), dt_txt)
             put(scr, row, ix, prefix, th["gray"], iw)
             rest = "%-*s %-*s %s" % (
-                tag_w, fit_text(ev.tag, tag_w), ev_w,
+                run_w, fit_text(ev.run, run_w), ev_w,
                 fit_text(ev.event, ev_w), pv)
             put(scr, row, ix + len(prefix), fit_text(rest, max(0, iw - len(prefix))),
                 attr)
@@ -2341,7 +2349,7 @@ def draw_footer(scr, app, th, H, W):
         return
     keys = [
         ("Space", "play/pause"), ("←/→", "step"), ("↑/↓", "log"),
-        ("+/-", "speed"), ("g", "next"), ("t", "tag"), ("r", "restart"),
+        ("+/-", "speed"), ("g", "next"), ("t", "run"), ("r", "restart"),
     ]
     right = "? help · q quit"
     limit = W - len(right) - 2
@@ -2358,7 +2366,7 @@ def draw_footer(scr, app, th, H, W):
         x += 3
     put(scr, y, W - len(right) - 1, right, th["gray"])
     if len(app.groups) > 1 and x + 12 < limit:
-        extra = "tag %d/%d" % (app.sel + 1, len(app.groups))
+        extra = "run %d/%d" % (app.sel + 1, len(app.groups))
         put(scr, y, limit - len(extra), extra, th["teal"])
 
 
@@ -2373,14 +2381,14 @@ def draw_help(scr, app, th, H, W):
         ("Home / End  seek start / end", th["white"]),
         ("g           jump to next unrevealed event", th["white"]),
         ("+ / -       speed up / slow down (×2)", th["white"]),
-        ("t           cycle roll tags in the log", th["white"]),
+        ("t           cycle runs in the log", th["white"]),
         ("l           toggle loop playback", th["white"]),
         ("r           restart current roll", th["white"]),
         ("q / Esc     quit", th["white"]),
         ("", 0),
         ("LIVE (--follow): the log is polled; new beacons append without a",
          th["gray"]),
-        ("restart.  The newest roll tag is followed until you press t; the",
+        ("restart.  The newest run is followed until you press t; the",
          th["gray"]),
         ("view opens on the live edge (Home/r replays the roll from the top).",
          th["gray"]),
@@ -2557,9 +2565,9 @@ def run_ui(stdscr, app, use_color):
             app.restart()
         elif ch in (ord("t"), ord("T")):
             if len(app.groups) > 1:
-                app.auto_tag = False
+                app.auto_follow = False
                 app.switch_group(1)
-                app.flash("tag %s (%d/%d) · manual" % (
+                app.flash("run %s (%d/%d) · manual" % (
                     app.grp.label, app.sel + 1, len(app.groups)))
         elif ch == ord("l"):
             app.loop = not app.loop
@@ -2583,17 +2591,17 @@ __all__ = [
 ]
 
 
-def choose_groups(groups, tag=None):
-    """Filter loaded groups by roll tag/display label (None -> all)."""
-    if not tag:
+def choose_groups(groups, run=None):
+    """Filter loaded groups by run label (None -> all)."""
+    if not run:
         return list(groups)
-    wanted = str(tag).strip()
+    wanted = str(run).strip()
     return [g for g in groups
             if g.root == wanted or g.label == wanted]
 
 
 def run_replay(groups, path="<memory>", sel=0, speed=2.0, loop=False,
-               paused=False, use_color=True, live=None, auto_tag=True):
+               paused=False, use_color=True, live=None, auto_follow=True):
     """Run the interactive curses visualiser over already-loaded groups.
 
     `live` is a LiveFeed: the UI then polls it every frame and grafts new
@@ -2610,7 +2618,7 @@ def run_replay(groups, path="<memory>", sel=0, speed=2.0, loop=False,
         pass
     app = App(path, groups, sel=sel, speed=speed, loop=loop,
               use_color=use_color, paused=paused, live=live,
-              auto_tag=auto_tag)
+              auto_follow=auto_follow)
     try:
         curses.wrapper(run_ui, app, use_color)
     except KeyboardInterrupt:
@@ -2618,16 +2626,16 @@ def run_replay(groups, path="<memory>", sel=0, speed=2.0, loop=False,
     return app
 
 
-def replay(path, tag=None, speed=2.0, loop=False, paused=False,
+def replay(path, run=None, speed=2.0, loop=False, paused=False,
            use_color=True, min_gap=0.20, synth_gap=0.5):
-    """Load PATH, pick TAG (or the richest roll), and run the visualiser."""
+    """Load PATH, pick RUN (or the richest run), and run the visualiser."""
     groups = load_groups(path, min_gap=max(0.0, float(min_gap)),
                          synth_gap=max(0.01, float(synth_gap)))
     if not groups:
         raise ValueError("no beacon lines found in %s" % path)
-    groups = choose_groups(groups, tag)
+    groups = choose_groups(groups, run)
     if not groups:
-        raise KeyError("tag %r not found" % tag)
+        raise KeyError("run %r not found" % run)
     return run_replay(groups, path=path, speed=speed, loop=loop,
                       paused=paused, use_color=use_color)
 
@@ -2640,12 +2648,12 @@ def tty_ok():
         return False
 
 
-def replay_live(path, tag=None, speed=1.0, loop=False, paused=False,
+def replay_live(path, run=None, speed=1.0, loop=False, paused=False,
                 use_color=True, min_gap=0.20, synth_gap=0.5,
                 poll_interval=0.35, prefix=None):
     """Follow PATH while it is being appended to, and run the visualiser.
 
-    Opens on the newest (active) roll at its live edge unless TAG pins one.
+    Opens on the newest (active) run at its live edge unless RUN pins one.
     Returns the App after the user quits; raises RuntimeError with a readable
     message when there is no interactive terminal.
     """
@@ -2653,11 +2661,11 @@ def replay_live(path, tag=None, speed=1.0, loop=False, paused=False,
         raise RuntimeError(
             "the visualiser needs an interactive terminal (curses); "
             "run it from a terminal")
-    feed = LiveFeed(path, tag=tag, min_gap=min_gap, synth_gap=synth_gap,
+    feed = LiveFeed(path, run=run, min_gap=min_gap, synth_gap=synth_gap,
                     poll_interval=poll_interval, prefix=prefix)
     sel = 0
     groups = feed.groups
-    act = feed.active() if not tag else None
+    act = feed.active() if not run else None
     if act is not None:
         for i, g in enumerate(groups):
             if g is act:
@@ -2665,7 +2673,7 @@ def replay_live(path, tag=None, speed=1.0, loop=False, paused=False,
                 break
     return run_replay(groups, path=path, sel=sel, speed=speed, loop=loop,
                       paused=paused, use_color=use_color, live=feed,
-                      auto_tag=not tag)
+                      auto_follow=not run)
 
 
 def main(argv=None):
@@ -2673,9 +2681,9 @@ def main(argv=None):
         prog="visualizer.py",
         description="Replay and visualise beacon logs in a TUI.")
     ap.add_argument("file", help="beacon log (beacons.log, run.log, raw vphone log, ...)")
-    ap.add_argument("-t", "--tag", default=None,
-                    help="roll tag to show (default: richest run in the file; "
-                         "with --follow: the newest/active roll)")
+    ap.add_argument("-r", "--run", default=None,
+                    help="run label to show (default: richest run in the file; "
+                         "with --follow: the newest/active run)")
     ap.add_argument("-s", "--speed", type=float, default=None,
                     help="initial playback speed multiplier (default 2.0 ×; "
                          "--follow defaults to 1.0 ×)")
@@ -2686,13 +2694,13 @@ def main(argv=None):
                     action="store_true",
                     help="follow a log that is still being written: poll for "
                          "new beacons, keep the view live, auto-follow the "
-                         "newest roll tag (created if missing)")
+                         "newest run (created if missing)")
     ap.add_argument("--poll", type=float, default=0.35,
                     metavar="SECS",
                     help="follow poll interval in seconds (default 0.35)")
     ap.add_argument("--prefix", default=None,
-                    help="with --follow: only follow rolls whose tag starts "
-                         "with PREFIX (e.g. vz1)")
+                    help="with --follow: only follow runs whose label starts "
+                         "with PREFIX")
     ap.add_argument("--min-gap", type=float, default=0.20,
                     help="minimum seconds between events on timestamped logs "
                          "(keeps same-second bursts watchable; default 0.20)")
@@ -2700,8 +2708,8 @@ def main(argv=None):
                     help="seconds between events when a log has no timestamps "
                          "(default 0.5)")
     ap.add_argument("--no-color", action="store_true", help="disable color")
-    ap.add_argument("--list-tags", action="store_true",
-                    help="list detected roll tags and exit")
+    ap.add_argument("--list-runs", action="store_true",
+                    help="list detected runs and exit")
     args = ap.parse_args(argv)
 
     if args.speed is None:
@@ -2712,12 +2720,12 @@ def main(argv=None):
         ap.error("--poll must be > 0")
 
     if args.follow:
-        if args.list_tags:
+        if args.list_runs:
             if not os.path.exists(args.file):
                 ap.error("no such file: %s" % args.file)
             groups = load_groups(args.file, min_gap=max(0.0, args.min_gap),
                                  synth_gap=max(0.01, args.synth_gap))
-            groups = choose_groups(groups, args.tag)
+            groups = choose_groups(groups, args.run)
             for g in groups:
                 print("%-14s %4d events  %-22s %s" % (
                     g.label, len(g.events), g.outcome,
@@ -2732,7 +2740,7 @@ def main(argv=None):
                   file=sys.stderr)
             return 3
         try:
-            replay_live(args.file, tag=args.tag,
+            replay_live(args.file, run=args.run,
                         speed=args.speed,
                         loop=args.loop, paused=args.paused,
                         use_color=not args.no_color,
@@ -2757,15 +2765,15 @@ def main(argv=None):
         print("visualizer: no beacon lines found in %s" % args.file,
               file=sys.stderr)
         return 1
-    if args.tag:
-        filtered = choose_groups(groups, args.tag)
+    if args.run:
+        filtered = choose_groups(groups, args.run)
         if not filtered:
-            print("visualizer: tag %r not found (available: %s)" % (
-                args.tag.strip(), ", ".join(g.label for g in groups)),
+            print("visualizer: run %r not found (available: %s)" % (
+                args.run.strip(), ", ".join(g.label for g in groups)),
                 file=sys.stderr)
             return 2
         groups = filtered
-    if args.list_tags:
+    if args.list_runs:
         for g in groups:
             print("%-14s %4d events  %-22s %s" % (
                 g.label, len(g.events), g.outcome,

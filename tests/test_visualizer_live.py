@@ -111,8 +111,8 @@ class TailTests(Base):
         self.assertEqual(feed.active().label, "vz1b")
         self.assertEqual({g.label for g in feed.groups}, {"vz1a", "vz1b"})
 
-    def test_pinned_tag_ignores_other_rolls(self):
-        feed = viz.LiveFeed(self.path, tag="vz1a", poll_interval=0.01)
+    def test_pinned_run_ignores_other_rolls(self):
+        feed = viz.LiveFeed(self.path, run="vz1a", poll_interval=0.01)
         self.append(beacon("vz1a", "probe", ts(0)))
         self.append(beacon("vz9z", "probe", ts(1)))
         time.sleep(0.02)

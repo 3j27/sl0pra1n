@@ -40,11 +40,11 @@ ok(pageSrc.indexOf("var DSHOPT=false;") > pageSrc.indexOf("var UNLINKOPT=false")
    'A DSHOPT sits with the other landing opt-ins (UNLINKOPT/BLANKOPT/ALIVEOPT)');
 
 /* ---- placement: inside the restored task, after /pl/restored, before /budget ---- */
-const restIdx = pageSrc.indexOf("beacon(PLTAG+'/pl/restored'");
+const restIdx = pageSrc.indexOf("beacon('pl/restored'");
 ok(restIdx > 0, 'B /pl/restored beacon found');
 const dshIdx = pageSrc.indexOf('if(DSHOPT){', restIdx);
 ok(dshIdx > restIdx, 'B the DSHOPT block follows /pl/restored');
-const budIdx = pageSrc.indexOf("beacon(PLTAG+'/budget'", dshIdx);
+const budIdx = pageSrc.indexOf("beacon('budget'", dshIdx);
 ok(budIdx > dshIdx, 'B the DSHOPT block precedes /pl/budget (before the post-restored timers)');
 const blankIdx = pageSrc.indexOf('if(BLANKOPT){', restIdx);
 ok(blankIdx > 0 && blankIdx < dshIdx, 'B the DSHOPT block sits with BLANKOPT (same task pattern)');
@@ -57,7 +57,7 @@ ok(/shadowRoot\)\{ r46dh\.remove\(\); r46dn\+\+; \}/.test(dshBody.replace(/\s+/g
 ok(/Array\.prototype\.slice\.call\(GCB\.children\)/.test(dshBody),
    'C iterates a snapshot of GCB.children (safe while removing)');
 ok(/window\.__dsh=r46dn;/.test(dshBody), 'C the count is recorded once (window.__dsh)');
-ok(/beacon\(PLTAG\+'\/dsh',JSON\.stringify\(\{n:r46dn,/.test(dshBody),
+ok(/beacon\('dsh',JSON\.stringify\(\{n:r46dn,/.test(dshBody),
    'C the detach is beaconed as /dsh {n,shn}');
 ok(/dsherr/.test(dshBody), 'C a throwing detach books /dsherr, never kills the task');
 ok(/cMK\('dsh'\)/.test(dshBody), 'C the marker chain records the detach');

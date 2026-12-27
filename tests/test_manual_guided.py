@@ -6,9 +6,9 @@ under ./tmp.  Covers:
   * server.PROBE_LEVERS == pwn_preflight probe levers (one source)
   * guide.html classifier states via Node (bad draw, good draw, landed,
     landed-fail, died/no rows, nofake, defuse, budget/done)
-  * fresh tag generation / no reload reuse helpers
+  * fresh attempt generation / no reload reuse helpers
   * isolated server routes /g, /guide.html, /params probe_levers,
-    /params/levers, /r/<tag>?m=probe|full, legacy /r/<tag>?extra=1
+    /params/levers, /r?m=probe|full, /r?extra=1, /r/<anything> -> 404
   * ./pwn serve CLI forwarding (--rolls 0, no device action)
   * guide inline JS syntax via check-page-js.py when present (development-only)
 
@@ -142,16 +142,16 @@ function row(event, obj, opts) {
   };
 }
 // newest-first rows, like /live/log?n=200
-check(G.classify([], {mode: 'probe', tag: 'ma'}).state === 'NO-ROWS',
+check(G.classify([], {mode: 'probe', attempt: 'ma'}).state === 'NO-ROWS',
   'classify: no rows -> NO-ROWS');
-let r = G.classify([row('probeD', {D: '0x0'})], {mode: 'probe', tag: 'ma'});
+let r = G.classify([row('probeD', {D: '0x0'})], {mode: 'probe', attempt: 'ma'});
 check(r.state === 'BAD-DRAW' && r.bad && r.d === '0x0' && !r.good,
   'classify: probeD 0x0 -> BAD-DRAW');
-r = G.classify([row('probeD', {D: '0x111db44f0'})], {mode: 'probe', tag: 'ma'});
+r = G.classify([row('probeD', {D: '0x111db44f0'})], {mode: 'probe', attempt: 'ma'});
 check(r.state === 'GOOD-DRAW' && r.good && r.d === '0x111db44f0' && !r.bad,
   'classify: probeD nonzero -> GOOD-DRAW');
 r = G.classify([row('probeD', null, {noJson: true, flat: 'D=0x0', body: 'D=0x0'})],
-  {mode: 'probe', tag: 'ma'});
+  {mode: 'probe', attempt: 'ma'});
 check(r.state === 'BAD-DRAW', 'classify: flat-only probeD fallback works');
 r = G.classify([
   row('pl/phasec', {ok: true}),
@@ -159,7 +159,7 @@ r = G.classify([
   row('pl/install', {ret: true}),
   row('D', {D: '0x111db44f0', pageY: '0x111db44f0'}),
   row('budget', {pops: 1}),
-], {mode: 'full', tag: 'ma'});
+], {mode: 'full', attempt: 'ma'});
 check(r.state === 'LANDED' && r.landed && r.good && r.failed.length === 0,
   'classify: D + install/selftest/phasec true -> LANDED');
 r = G.classify([
@@ -167,7 +167,7 @@ r = G.classify([
   row('pl/selftest', {ok: true}),
   row('pl/install', {ret: false}),
   row('D', {D: '0x111'}),
-], {mode: 'full', tag: 'ma'});
+], {mode: 'full', attempt: 'ma'});
 check(r.state === 'LANDED-FAILED' && r.landed && !r.good &&
   r.failed.join(',').indexOf('pl/install') >= 0,
   'classify: install ret:false -> LANDED-FAILED');
@@ -175,7 +175,7 @@ r = G.classify([
   row('D', {D: '0x111'}),
   row('pl/install', {ret: true}),
   row('pl/selftest', {ok: true}),
-], {mode: 'full', tag: 'ma'});
+], {mode: 'full', attempt: 'ma'});
 check(r.state === 'LANDED-FAILED' &&
   r.failed.join(',').indexOf('pl/phasec') >= 0,
   'classify: missing phasec -> LANDED-FAILED');
@@ -184,80 +184,83 @@ r = G.classify([
   row('pl/install', {ret: true}),
   row('pl/selftest', {ok: false}),
   row('pl/phasec', {ok: true}),
-], {mode: 'full', tag: 'ma'});
+], {mode: 'full', attempt: 'ma'});
 check(r.state === 'LANDED-FAILED' &&
   r.failed.join(',').indexOf('pl/selftest') >= 0,
   'classify: selftest ok:false -> LANDED-FAILED');
-r = G.classify([row('setup', {ok: true})], {mode: 'probe', tag: 'ma'});
+r = G.classify([row('setup', {ok: true})], {mode: 'probe', attempt: 'ma'});
 check(r.state === 'DIED', 'classify: probe rows without probeD -> DIED');
-r = G.classify([row('setup', {ok: true})], {mode: 'full', tag: 'ma'});
+r = G.classify([row('setup', {ok: true})], {mode: 'full', attempt: 'ma'});
 check(r.state === 'DIED', 'classify: full rows without D -> DIED');
-r = G.classify([row('done', {err: 'fonts'})], {mode: 'full', tag: 'ma'});
+r = G.classify([row('done', {err: 'fonts'})], {mode: 'full', attempt: 'ma'});
 check(r.state === 'DIED' && r.done && r.doneErr === 'fonts',
   'classify: done err:fonts -> DIED with doneErr');
 r = G.classify([
   row('done', {err: 'no-fake'}),
   row('nofake', {at: 1}),
-], {mode: 'probe', tag: 'ma'});
+], {mode: 'probe', attempt: 'ma'});
 check(r.state === 'NOFAKE' && r.nofake, 'classify: nofake -> NOFAKE');
 r = G.classify([
   row('defuse', {ds: '0x10f234680', rt: 'c', cleared: 12, rbf: 0,
                  r28after: '0x0', mapafter: '0x0', census: null}),
-], {mode: 'full', tag: 'ma'});
+], {mode: 'full', attempt: 'ma'});
 check(r.state === 'DEFUSE' && r.defuse && r.defuse.allClear,
   'classify: defuse all-clear -> DEFUSE/allClear');
 r = G.classify([
   row('defuse', {ds: '0x10', rt: 'f', cleared: 2, rbf: 1,
                  r28after: '0x1', mapafter: '0x0'}),
-], {mode: 'full', tag: 'ma'});
+], {mode: 'full', attempt: 'ma'});
 check(r.state === 'DEFUSE' && r.defuse && !r.defuse.allClear,
   'classify: bad defuse -> DEFUSE/not allClear');
 r = G.classify([
   row('defuse', {ph: 'restored', d: {ds: '0x10', rt: 'c', cleared: 4, rbf: 0,
                                       r28after: '0x0', mapafter: '0x0'}}),
   row('D', {D: '0x111'}),
-], {mode: 'full', tag: 'ma'});
+], {mode: 'full', attempt: 'ma'});
 check(r.state === 'LANDED-FAILED' && r.defuse && r.defuse.allClear,
   'classify: nested defuse + D keeps defuse info');
 r = G.classify([
   row('budget', {pops: 1}),
   row('done', {ok: true}),
-], {mode: 'full', tag: 'ma'});
+], {mode: 'full', attempt: 'ma'});
 check(r.state === 'DIED' && r.budget && r.done,
   'classify: budget/done without D -> DIED');
-r = G.classify([row('nc/sum', {euid: 501})], {mode: 'probe', tag: 'ma'});
+r = G.classify([row('nc/sum', {euid: 501})], {mode: 'probe', attempt: 'ma'});
 check(r.hasNc, 'classify: nc/* rows flagged honestly');
 
-// fresh tag generation: same-ms counter differs, never equals last tag
-let t1 = G.nextTagValue('', 0, 1700000000000);
-let t2 = G.nextTagValue(t1.tag, t1.ctr, 1700000000000);
-check(/^m[0-9a-z]+\.[0-9a-z]+$/.test(t1.tag), 'tag: shape m<epoch36>.<counter>');
-check(t1.tag !== t2.tag && t2.ctr === t1.ctr + 1,
-  'tag: same millisecond still gives a fresh tag');
-let t3 = G.nextTagValue('mfixed.1', 0, 1700000000000);
-check(t3.tag !== 'mfixed.1', 'tag: never reuses the last tag');
-check(G.newTag(1700000000000, 1) === t1.tag, 'tag: pure newTag matches');
+// fresh attempt generation: same-ms counter differs, never equals last
+let t1 = G.nextAttemptValue('', 0, 1700000000000);
+let t2 = G.nextAttemptValue(t1.attempt, t1.ctr, 1700000000000);
+check(/^a[0-9a-z]+\.[0-9a-z]+$/.test(t1.attempt),
+  'attempt: shape a<epoch36>.<counter>');
+check(t1.attempt !== t2.attempt && t2.ctr === t1.ctr + 1,
+  'attempt: same millisecond still gives a fresh attempt');
+let t3 = G.nextAttemptValue('afixed.1', 0, 1700000000000);
+check(t3.attempt !== 'afixed.1', 'attempt: never reuses the last attempt');
+check(G.newAttempt(1700000000000, 1) === t1.attempt,
+  'attempt: pure newAttempt matches');
 
 // URL builder: params source (probe_levers / levers) and /r fallback
 const PP = {page: 'w18-gcquiet4-gck-quiet2-pq.html', os: '27.0',
   levers: 'pre=1&cv=1', probe_levers: 'iso=1&probe=1&skippool=1'};
-let u = G.buildChainUrl(PP, 'mabc.1', 'probe');
-check(u.indexOf('u=mabc.1&os=27.0&iso=1&probe=1&skippool=1') >= 0,
-  'url: probe uses probe_levers from /params');
-u = G.buildChainUrl(PP, 'mabc.2', 'full');
-check(u.indexOf('u=mabc.2&os=27.0&pre=1&cv=1') >= 0,
-  'url: full uses levers from /params');
-u = G.buildChainUrl({page: PP.page, os: '', levers: 'x=1'}, 'mabc.3', 'probe');
-check(u === '/r/mabc.3?m=probe', 'url: incomplete params falls back to /r?m=probe');
-u = G.buildChainUrl({page: PP.page, os: '27.0', levers: 'x=1'}, 'mabc.4', 'full');
-check(u.indexOf('/r/') !== 0 && u.indexOf('u=mabc.4') >= 0,
-  'url: full with levers works without probe_levers');
+let u = G.buildChainUrl(PP, 'probe');
+check(u === 'w18-gcquiet4-gck-quiet2-pq.html?os=27.0&iso=1&probe=1&skippool=1',
+  'url: probe uses probe_levers from /params, tagless');
+u = G.buildChainUrl(PP, 'full');
+check(u === 'w18-gcquiet4-gck-quiet2-pq.html?os=27.0&pre=1&cv=1&iso=1',
+  'url: full uses levers from /params, tagless');
+u = G.buildChainUrl({page: PP.page, os: '', levers: 'x=1'}, 'probe');
+check(u === '/r?m=probe', 'url: incomplete params falls back to /r?m=probe');
+u = G.buildChainUrl({page: PP.page, os: '27.0', levers: 'x=1'}, 'full');
+check(u.indexOf('/r/') !== 0 && u.indexOf('u=') < 0 &&
+  u.indexOf('os=27.0&x=1') >= 0,
+  'url: full with levers works without probe_levers and is tagless');
 '''
 
 NODE_HARNESS_2 = r'''
-// Probe without probe_levers falls back to /r?m=probe (old server compatibility)
-const u2 = G.buildChainUrl({page: 'p.html', os: '27.0', levers: 'x=1'}, 'mt.1', 'probe');
-check(u2 === '/r/mt.1?m=probe', 'url: probe without probe_levers falls back to /r');
+// Probe without probe_levers falls back to /r?m=probe
+const u2 = G.buildChainUrl({page: 'p.html', os: '27.0', levers: 'x=1'}, 'probe');
+check(u2 === '/r?m=probe', 'url: probe without probe_levers falls back to /r');
 '''
 
 
@@ -368,30 +371,61 @@ def test_server_routes(tmp):
         j = json.loads(body.decode())
         ok(j.get("params", {}).get("probe_levers") == S.PROBE_LEVERS,
            "route /status params carries probe_levers")
-        st, h, body = fetch(port, "/r/ra?m=probe")
+        st, h, body = fetch(port, "/status?tag=legacy&json=1")
+        j2 = json.loads(body.decode())
+        ok(st == 200 and j2.get("boot_session") == j.get("boot_session") and
+           j2.get("telemetry") == j.get("telemetry") and "tag" not in j2,
+           "route /status?tag=legacy is accepted and ignored (tagless)")
+        with open(os.path.join(data, "beacons.log"), "a") as fh:
+            fh.write("2026-12-27T00:00:01Z 127.0.0.1 /beacon/pool?"
+                     "{\"b\":1} 204 -\n")
+            fh.write("2026-12-27T00:00:02Z 127.0.0.1 /beacon/D?"
+                     "{\"D\":\"0x1\"} 204 -\n")
+            fh.write("2026-12-27T00:00:03Z 127.0.0.1 /beacon/f1/stage/uc1?"
+                     "{\"st\":\"uc1\"} 204 -\n")
+        st, h, body = fetch(port, "/live/log?n=10")
+        lj = json.loads(body.decode())
+        rows = lj.get("rows") or []
+        ok(st == 200 and [r.get("event") for r in rows[:3]] ==
+           ["stage/uc1", "D", "pool"] and
+           all("tag" not in r for r in rows),
+           "route /live/log is tagless newest-first and decodes fixed frames")
+        st, h, body = fetch(port, "/live/summary")
+        sj = json.loads(body.decode())
+        ok(st == 200 and sj.get("counts", {}).get("beacons") == 3 and
+           sj.get("last", {}).get("event") == "stage/uc1",
+           "route /live/summary derives the newest tagless run by timestamp")
+        st, h, body = fetch(port, "/r?u=oldtag&m=probe")
         loc = h.get("location", "")
-        ok(st == 302 and re.search(r"/%s\?u=ra&os=27\.0&%s$"
+        ok(st == 302 and "u=oldtag" not in loc and
+           loc.endswith("&%s" % S.PROBE_LEVERS),
+           "route /r ignores legacy client u=<tag> and redirects tagless")
+        st, h, body = fetch(port, "/r?m=probe")
+        loc = h.get("location", "")
+        ok(st == 302 and re.search(r"/%s\?os=27\.0&%s$"
                                    % (re.escape(S.PAGE), re.escape(S.PROBE_LEVERS)),
                                    loc),
-           "route /r/ra?m=probe -> 302 canonical PROBE_LEVERS URL")
-        st, h, body = fetch(port, "/r/ra?m=full")
+           "route /r?m=probe -> 302 canonical tagless PROBE_LEVERS URL")
+        st, h, body = fetch(port, "/r?m=full")
         loc = h.get("location", "")
-        ok(st == 302 and re.search(r"/%s\?u=ra&os=27\.0&%s$"
+        ok(st == 302 and re.search(r"/%s\?os=27\.0&%s$"
                                    % (re.escape(S.PAGE), re.escape(S.LEVERS)),
                                    loc),
-           "route /r/ra?m=full -> 302 canonical LEVERS URL")
-        st, h, body = fetch(port, "/r/ra?m=probe&foo=bar")
+           "route /r?m=full -> 302 canonical tagless LEVERS URL")
+        st, h, body = fetch(port, "/r?m=probe&foo=bar")
         loc = h.get("location", "")
         ok(st == 302 and loc.endswith("&%s&foo=bar" % S.PROBE_LEVERS),
-           "route /r/ra?m=probe&foo=bar appends extra query after levers")
-        st, h, body = fetch(port, "/r/ra?m=bogus")
-        ok(st == 404, "route /r/ra?m=bogus -> 404")
-        st, h, body = fetch(port, "/r/ra?extra=1")
+           "route /r?m=probe&foo=bar appends extra query after levers")
+        st, h, body = fetch(port, "/r?m=bogus")
+        ok(st == 404, "route /r?m=bogus -> 404")
+        st, h, body = fetch(port, "/r?extra=1")
         loc = h.get("location", "")
         ok(st == 302 and loc.endswith("&%s&extra=1" % S.LEVERS),
-           "route /r/ra?extra=1 keeps legacy compatibility")
+           "route /r?extra=1 appends extra query after levers")
         st, h, body = fetch(port, "/r/")
         ok(st == 404, "route /r/ -> 404")
+        st, h, body = fetch(port, "/r/ra?m=probe")
+        ok(st == 404, "route /r/<tag>?m=probe -> 404 (tagless only)")
     finally:
         proc.terminate()
         try:
