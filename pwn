@@ -55,6 +55,9 @@
 #                                            # --attach-server URL keeps external
 #                                            # attach mode (no local listener)
 #   ./pwn holdcheck --data DIR [--tag TAG]   # read-only post-HOLD proof
+#   ./pwn kaslr [--plan] [--overnight]       # KASLR slide recovery: current
+#                                            # boot -> hold -> slide -> hold
+#                                            # (--overnight = reboot loop)
 #   ./pwn deploy-check                       # Air read-only hash check
 #                                            # (source deploy is git-only;
 #                                            # --deploy legacy copy deprecated)

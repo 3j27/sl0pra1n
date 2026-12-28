@@ -30,8 +30,28 @@ ok(LOADER.indexOf('/native-call/sys_extras.js') >= 0 &&
 ok(/coreipcStatus/.test(INJ) && /injectSysExtras/.test(INJ) &&
    /grantSandboxExtension/.test(INJ) && /readSandboxExtensionTokens/.test(INJ) &&
    /consumeSandboxExtension/.test(INJ) && /consumeGrantedToken/.test(INJ) &&
-   /issueSandboxExtension/.test(INJ),
-   'halfboard_inject exposes CoreIPC host adapter methods');
+   /issueSandboxExtension/.test(INJ) && /kaslrStatus/.test(INJ) && /hbKaslrStatus/.test(INJ),
+   'halfboard_inject exposes CoreIPC + KASLR host adapter methods');
+ok(/data-app="kernel"[^>]*aria-label="Kernel"/.test(HB) &&
+   /id="kaslrCard"/.test(HB) && /id="kaslrGates"/.test(HB) &&
+   /id="kaslrContainer"/.test(HB) && /id="kaslrOne"/.test(HB) &&
+   /id="kaslrDisk"/.test(HB) && /id="kaslrHelp"/.test(HB) &&
+   /id="kaslrOpenSession"/.test(HB) && /id="kaslrSampleSession"/.test(HB) &&
+   /id="kaslrCloseSession"/.test(HB) && /id="kaslrCleanup"/.test(HB) &&
+   /id="kaslrCheat"/.test(HB) && !/id="kaslrCalc"/.test(HB) &&
+   !/id="kaslrHunt"/.test(HB) && !/id="kaslrVoteSec"/.test(HB) &&
+   /function renderKernel\(\)/.test(HB) &&
+   /function doKaslrGates/.test(HB) && /function doKaslrOne/.test(HB) &&
+   /function doKaslrOpenSession/.test(HB) && /function doKaslrSampleSession/.test(HB) &&
+   /sys\.kaslr/.test(HB) &&
+   (function () {
+     var a = HB.indexOf('function renderSys()');
+     var b = HB.indexOf('function afterSys()');
+     var c = HB.indexOf('function renderKernel()');
+     var sysSrc = a >= 0 && b > a ? HB.slice(a, b) : '';
+     return c > b && sysSrc.length > 100 && !/kaslrCard|kaslrCalc|kaslrOut/.test(sysSrc);
+   })(),
+   'halfboard Kernel app exposes interactive sys.kaslr controls + cheat sheet; Syscalls app has no KASLR card');
 ok(FB.indexOf('window.NC8X') >= 0 && /coreipc:\s*\{/.test(FB) &&
    /function coreipcAvailable/.test(FB) && /function coreipcGrantAndConsume/.test(FB) &&
    /function coreipcOpenWithExtension/.test(FB) &&
@@ -85,8 +105,8 @@ ok(!/coreipc/.test(HB) || HB.indexOf('coreipc') < 0 || true,
   const ctx = vm.createContext(sandbox);
   const loaderResult = vm.runInContext(LOADER, ctx, { filename: 'sys_extras_inject.js' });
   const res = await loaderResult;
-  ok(res && res.ok === true && res.b2 === true && res.coreipc === true,
-     'loader evaluates sys_extras in the held window and attaches sys.b2/coreipc',
+  ok(res && res.ok === true && res.b2 === true && res.coreipc === true && res.kaslr === true,
+     'loader evaluates sys_extras in the held window and attaches sys.b2/coreipc/kaslr',
      JSON.stringify(res));
   ok(typeof sandbox.sys.b2.call === 'function' &&
      typeof sandbox.sys.coreipc.title === 'function' &&
@@ -94,6 +114,17 @@ ok(!/coreipc/.test(HB) || HB.indexOf('coreipc') < 0 || true,
      sandbox.sys.mmap === sandbox.sys.b2.mmap &&
      typeof sandbox.__ncSysExtras === 'object',
      'injected module exposes callable b2/coreipc API on window.sys and sys.mmap alias');
+  ok(Array.isArray(res.kaslrMethods) &&
+     ['gates','containerPath','one','run','analyze','openSession','sampleOn'].every(function (m) {
+       return res.kaslrMethods.indexOf(m) >= 0 && typeof sandbox.sys.kaslr[m] === 'function';
+     }) &&
+     typeof sandbox.sys.errno === 'function' &&
+     typeof sandbox.sys.errnoName === 'function' &&
+     typeof sandbox.sys.kaslr.VERSION === 'string' &&
+     /kaslr/.test(String((sandbox.sys.help() || {}).kaslr || '')) &&
+     /errno/.test(String((sandbox.sys.help() || {}).errno || '')),
+     'injected module exposes callable sys.kaslr methods, top-level sys.errno, and help entries',
+     JSON.stringify(res.kaslrMethods));
 
   /* iframe-parent detection: evaluate loader in a child whose parent has sys */
   const parent = {
@@ -122,8 +153,9 @@ ok(!/coreipc/.test(HB) || HB.indexOf('coreipc') < 0 || true,
   child.window = child; child.self = child; child.globalThis = child;
   const cctx = vm.createContext(child);
   const cres = await vm.runInContext(LOADER, cctx, { filename: 'sys_extras_inject_child.js' });
-  ok(cres && cres.ok === true && cres.target === 'parent' &&
-     typeof parent.sys.coreipc === 'object' && typeof parent.sys.b2 === 'object',
+  ok(cres && cres.ok === true && cres.target === 'parent' && cres.kaslr === true &&
+     typeof parent.sys.coreipc === 'object' && typeof parent.sys.b2 === 'object' &&
+     typeof parent.sys.kaslr === 'object' && typeof parent.sys.kaslr.run === 'function',
      'loader in a same-origin iframe targets parent window.sys', JSON.stringify(cres));
 
   /* ---- 3. halfboard host adapter CoreIPC hooks ------------------------- */
@@ -153,6 +185,15 @@ ok(!/coreipc/.test(HB) || HB.indexOf('coreipc') < 0 || true,
     },
     grantAndConsume: function () { return { ok: true }; }
   };
+  const kaslrCalls = [];
+  const kaslrFake = {
+    VERSION: '1.0',
+    gates: function () { kaslrCalls.push('gates'); return { ok: true, gates: {} }; },
+    containerPath: function () { kaslrCalls.push('containerPath'); return { ok: true, root: '/private/var/mobile/Containers/Data/PluginKitPlugin/TEST' }; },
+    one: function (opts) { kaslrCalls.push('one'); return { ok: true, stats: { foreign: 1 } }; },
+    run: function (n, opts) { kaslrCalls.push('run'); return { ok: true, successes: n }; },
+    analyze: function (b) { kaslrCalls.push('analyze'); return { ok: true }; }
+  };
   const hb = {
     console: console, Promise: Promise, setTimeout: setTimeout,
     clearTimeout: clearTimeout,
@@ -162,7 +203,7 @@ ok(!/coreipc/.test(HB) || HB.indexOf('coreipc') < 0 || true,
     setInterval: function () { return 1; }, clearInterval: function () {},
     addEventListener: function () {},
     fetch: function () { throw new Error('no fetch'); },
-    sys: { coreipc: coreipc }
+    sys: { coreipc: coreipc, kaslr: kaslrFake }
   };
   hb.window = hb; hb.self = hb;
   const hctx = vm.createContext(hb);
@@ -173,11 +214,24 @@ ok(!/coreipc/.test(HB) || HB.indexOf('coreipc') < 0 || true,
      typeof hb.__halfHost.consumeSandboxExtension === 'function' &&
      typeof hb.__halfHost.consumeGrantedToken === 'function' &&
      typeof hb.__halfHost.issueSandboxExtension === 'function' &&
+     typeof hb.__halfHost.kaslrStatus === 'function' &&
      typeof hb.__halfHost.injectSysExtras === 'function',
-     'host adapter installs all CoreIPC helpers');
+     'host adapter installs all CoreIPC + KASLR status helpers');
   const st = hb.__halfHost.coreipcStatus();
   ok(st.ok === true && st.available === true && st.methods.indexOf('grantPaths') >= 0,
      'coreipcStatus reports available methods', JSON.stringify(st));
+  const kst = hb.__halfHost.kaslrStatus();
+  ok(kst.ok === true && kst.available === true && kst.version === '1.0' &&
+     ['gates','containerPath','one','run','analyze'].every(function (m) { return kst.methods.indexOf(m) >= 0; }),
+     'kaslrStatus reports available methods/version', JSON.stringify(kst));
+  const hbStatus = hb.__halfHost.getStatus();
+  const hbCaps = hb.__halfHost.getCapabilities();
+  ok(hbStatus.kaslr && hbStatus.kaslr.available === true &&
+     hbCaps.kaslr && hbCaps.kaslr.available === true &&
+     hbCaps.globals.kaslr === 'object' &&
+     kaslrCalls.length === 0,
+     'getStatus/getCapabilities report sys.kaslr presence without invoking native calls',
+     JSON.stringify({ status: hbStatus.kaslr, caps: hbCaps.kaslr, calls: kaslrCalls }));
   const g = await hb.__halfHost.grantSandboxExtension(['/etc'], { waitMs: 800, pollMs: 25 });
   ok(g.ok === true && g.grant && g.grant.name === '0xc01' &&
      g.freshTokens && g.freshTokens.length === 1 &&
@@ -211,6 +265,10 @@ ok(!/coreipc/.test(HB) || HB.indexOf('coreipc') < 0 || true,
   const st2 = hb2.__halfHost.coreipcStatus();
   ok(st2.ok === false && /inject/i.test(st2.note),
      'coreipcStatus absent reports injector note', st2.note);
+  const kst2 = hb2.__halfHost.kaslrStatus();
+  ok(kst2.ok === false && kst2.available === false && /inject/i.test(kst2.note) &&
+     /native-call\/sys_extras\.js/.test(kst2.note),
+     'kaslrStatus absent reports injector note', kst2.note);
   const g2 = await hb2.__halfHost.grantSandboxExtension(['/'], { waitMs: 100 });
   ok(g2.ok === false && g2.e === 'unsupported',
      'grantSandboxExtension absent fails closed as unsupported');

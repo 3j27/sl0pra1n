@@ -38,6 +38,20 @@ Optionally:
   Credit: **Mohit Negi (RootXLabs.ai), Stan S, Luke Francis, Jackson Kuja**
   (Apple advisory credit; fixed by Sihui Liu in WebKit commit
   `612064aca387`).
+- **CVE-2026-132470** — Compression (`libcompression` LZFSE/LZVN via
+  `com.apple.decmpfs` / `AppleFSCompressionTypeZlib.kext`, fixed in iOS 27.3;
+  iOS 27.0/24A437 is in range): the freed-page kernel KASLR disclosure
+  reachable from WebContent (`./pwn kaslr`, `sys.kaslr`, Halfboard Kernel lab).
+  This release is a proof of concept for that KASLR leak only; it does not
+  include a kernel read/write primitive. A truncated LZFSE `bvxn` stream is
+  reported as fully decoded, so a compressed-file read returns pages the
+  decompressor never initialized, exposing freed kernel stacks for frame-chain
+  voting.
+  Apple advisory impact: **“An app may be able to disclose kernel memory”**;
+  description: **“A memory initialization issue was addressed with improved
+  memory handling.”**
+  Credit: Apple's iOS 27.3 advisory credits **Apple, an anonymous researcher**.
+  **@ecc521** published the PoC for this bug.
 
 <img src="sl0pra1n.gif" width="320" alt="Chain log completing, CHAIN COMPLETED flash, and launcher home appearing (short demo)">
 
@@ -302,6 +316,7 @@ in-process HTTPS listener and drives the following loop.
 | `./pwn --udid <UDID> --rolls 12` | Legacy explicit foreground sweep (requires explicit flags). |
 | `./pwn status` / `./pwn hold` / `./pwn defuse` | Local status, hold proof, and defuse all-clear checks. |
 | `./pwn eval '<js>'` | Eval channel on a held page (socket CLI also in `tools/ncctl.py`). |
+| `./pwn kaslr [--plan\|--overnight\|--no-hold\|...]` | CVE-2026-132470 WebContent KASLR leak PoC: current-boot hold → fresh-file capture → host vote → verified publish/hold. See [`KASLR.md`](KASLR.md). |
 | `./pwn preflight [--reroll]` / `./pwn reroll` / `./pwn reboot` | Fast TZone draw gate, reboot-until-good, or one iPhone reboot. |
 | `./pwn serve [--guide]` | Serve-only manual guided mode (`/g`); no device driven. |
 | `./pwn holdcheck` | Read-only post-HOLD proof (script-verified vs eval-verified). |
@@ -418,9 +433,9 @@ comparison), §1.3 (retcap).
 ### Launcher and on-device tools
 
 - **Launcher** (`tools/halfboard.html` + `tools/halfboard_inject.js`):
-  a post-chain Springboard-style launcher with **8 visible apps** — Native
-  Files, Log, Console, Memory, Syscalls, Browser, CoreIPC, Settings — dock
-  shortcuts, live/demo mode, and a `parent.__halfHost` adapter. It is injected
+  a post-chain Springboard-style launcher with **9 visible apps** — Native
+  Files, Log, Console, Memory, Syscalls, Browser, CoreIPC, Settings, Kernel —
+  dock shortcuts, live/demo mode, and a `parent.__halfHost` adapter. It is injected
   automatically at QEND by the page glue (default ON; `?halfauto=0` /
   `?sysextras=0` opt out). Live-confirmed on a physical-target HOLD_OK. Manual
   eval injection and live iframe refresh are also supported.
@@ -464,10 +479,15 @@ comparison), §1.3 (retcap).
 
 ## Limitations
 
-Userspace only. WebContent sandbox.
+The main chain is userspace only (WebContent sandbox). `./pwn kaslr` adds the
+CVE-2026-132470 kernel KASLR disclosure only; it does not provide kernel
+read/write.
 
 ## What is not a bug / scope caveats
 
+- **CVE-2026-132470 is a KASLR leak only:** the `./pwn kaslr` PoC demonstrates
+  a WebContent-reachable kernel memory disclosure; it does not include kernel
+  read/write or a separate kernel R/W exploit chain.
 - **ICU** (`Intl.Segmenter`/`UText`) is the final indirect-call target, not a
   CVE; it operates on memory the exploit already corrupted.
 - **Touch/PointerEvent/RenderButton/WebAssembly/TZone** are 112615
@@ -490,20 +510,25 @@ Userspace only. WebContent sandbox.
 The `tests/` tree and `native-call/test_*.py` are included for offline
 validation without a device; they are not needed for the live run.
 
-- **Python:** 18 `tests/test_*.py` suites and 7 `native-call/test_*.py`
-  suites (25 total). Run with `python3 <test.py>`.
-- **JS/Node:** 35 runnable JS tests (`tests/test_*.js` plus
+- **Python:** 19 `tests/test_*.py` suites and 7 `native-call/test_*.py`
+  suites (26 total). Run with `python3 <test.py>`.
+- **JS/Node:** 37 runnable JS tests (`tests/test_*.js` plus
   `tests/halfboard_validate.js`) and the shared harness
-  `tests/nc124_world.js` (36 `tests/*.js` files total; the harness is loaded
+  `tests/nc124_world.js` (38 `tests/*.js` files total; the harness is loaded
   by the JS tests, not run on its own). Run with `node <test.js>`.
+- The full candidate-data checks in `tests/test_kaslr_ui.js` need the
+  git-ignored cache `data/kaslr_slide_data.js`; generate it with
+  `python3 tools/gen_kaslr_slide_data.py` (it resolves/auto-fetches the pinned
+  24A437 kernelcache). Without the cache, that suite skips the candidate-data
+  block and still runs the static/browser checks.
 - **Test requirements:** `node` for the JS suites, `openssl` for the TLS/CA
   tests (`tests/test_boringfail*.py`, `tests/test_setup.py`), and Chromium
-  for the six browser suites (`tests/halfboard_validate.js`,
+  for the seven browser suites (`tests/halfboard_validate.js`,
   `tests/test_fb_embed.js`, `tests/test_filebrowser_coreipc.js`,
   `tests/test_filebrowser_listdir.js`, `tests/test_filebrowser_mounts.js`,
-  `tests/test_object_browser.js`). Chromium is looked up at `/usr/bin/chromium`
-  by default; set `CHROMIUM=/path/to/chromium` to override. Install Chromium
-  to run those six browser suites.
+  `tests/test_object_browser.js`, `tests/test_kaslr_ui.js`). Chromium is
+  looked up at `/usr/bin/chromium` by default; set `CHROMIUM=/path/to/chromium`
+  to override. Install Chromium to run those seven browser suites.
 - Run the full offline suite from a clean release tree:
 
 ```sh
@@ -566,6 +591,10 @@ python3 native-call/airpage.py --out nc-native.js
 |---|---|
 | `vphone_lib.py`, `vphone-driver.py`, `vphone-ws.py` | vPhone transport, one-roll driver, and non-interactive wshub operator CLI (stdlib-only; not wired into `./pwn`). |
 | `tools/ncctl.py` | Eval-socket CLI for a held roll. |
+| `KASLR.md` | Operator notes for the CVE-2026-132470 WebContent KASLR leak PoC (`./pwn kaslr`); includes limits, kernelcache fetch, host vote, and publish gates. |
+| `tools/overnight_kaslr.py`, `tools/kaslr_fresh_exp.js`, `tools/w18eval.py`, `tools/w18eval_poll.py` | KASLR PoC orchestrator, in-page fresh-file capture harness, and repo-local single-shot/persistent WebInspector helpers. |
+| `tools/kaslr_slide_host.py`, `tools/gen_kaslr_slide_data.py` | Host KASLR voter and candidate-cache generator; writes git-ignored `data/kaslr_slide_data.js` (served at `/kaslr_slide_data.js`). |
+| `tools/kernelcache_fetch.py` | Pinned iPhone18,4 24A437 kernelcache resolver/cache (auto-fetches only the ~23.5 MB ZIP64 member from Apple's IPSW and verifies SHA-256/UUID). |
 | `tools/chain_reliability_stats.py` | Reliability statistics helper. |
 | `tools/trust-ca.sh`, `tools/probe-ca-trust.py`, `tools/ocr-boxes.swift`, `tools/pixels.swift` | Optional local-CA provisioning/verification path when not using boringfail. |
 | `native-call/airpage.py` | Generator/source for `nc-native.js`; also contains page glue/helpers. |
@@ -579,7 +608,7 @@ python3 native-call/airpage.py --out nc-native.js
 
 | File | Role |
 |---|---|
-| `tools/halfboard.html` | Post-chain **sl0pra1n launcher** (8 visible apps: Native Files, Log, Console, Memory, Syscalls, Browser, CoreIPC, Settings; internal `halfboard*` naming retained). |
+| `tools/halfboard.html` | Post-chain **sl0pra1n launcher** (9 visible apps: Native Files, Log, Console, Memory, Syscalls, Browser, CoreIPC, Settings, Kernel; internal `halfboard*` naming retained). |
 | `tools/halfboard_inject.js` | Launcher overlay injector / `parent.__halfHost` adapter / QEND auto-mount. |
 | `tools/filebrowser.html`, `tools/fb_inject.js` | File Browser UI and injector; uses `window.sys`; optional CoreIPC 0x0c01 grant helper and 0x026d/0x0269 blob-read action. |
 | `tools/sys_extras_inject.js` | Loads `native-call/sys_extras.js` into `window.sys` without reloading the held page. |

@@ -6,6 +6,8 @@ const { spawn } = require('child_process');
 const ROOT = path.join(__dirname, '..');
 const HB = fs.readFileSync(path.join(ROOT, 'tools', 'halfboard.html'));
 const INJ = fs.readFileSync(path.join(ROOT, 'tools', 'halfboard_inject.js'));
+const DATA_JS_PATH = process.env.KASLR_SLIDE_DATA || path.join(ROOT, 'data', 'kaslr_slide_data.js');
+const DATA_JS = fs.existsSync(DATA_JS_PATH) ? fs.readFileSync(DATA_JS_PATH, 'utf8') : '';
 const BROWSER_DEMO = fs.readFileSync(path.join(ROOT, 'tools', 'browser-demo.html'), 'utf8');
 const CHROME = process.env.CHROMIUM || '/usr/bin/chromium';
 
@@ -29,12 +31,114 @@ function standaloneHarness() {
         check(d.title.indexOf('sl0pra1n') === 0, 'title is sl0pra1n', d.title);
         check(!!iw.__halfState && iw.__halfState.mode === 'demo', 'standalone demo mode');
         var gridApps = Array.from(d.querySelectorAll('#appGrid .app')).map(function(b){ return b.querySelector('.label').textContent; });
-        check(gridApps.length === 8 && gridApps.join('|') === 'Native Files|Log|Console|Memory|Syscalls|Browser|CoreIPC|Settings',
-          '8 visible grid app icons', gridApps.join('|'));
+        check(gridApps.length === 9 && gridApps.join('|') === 'Native Files|Log|Console|Memory|Syscalls|Browser|CoreIPC|Settings|Kernel',
+          '9 visible grid app icons (Kernel on next row)', gridApps.join('|'));
         var gridIds = Array.from(d.querySelectorAll('#appGrid .app')).map(function(b){ return b.getAttribute('data-app'); });
-        check(gridIds.join(',') === 'files,log,console,memory,sys,browser,coreipc,settings' &&
-              gridIds.indexOf('coreipc') === gridIds.indexOf('settings') - 1,
-          'grid app ids (CoreIPC right before Settings)', gridIds.join(','));
+        check(gridIds.join(',') === 'files,log,console,memory,sys,browser,coreipc,settings,kernel' &&
+              gridIds.indexOf('coreipc') === gridIds.indexOf('settings') - 1 &&
+              gridIds[8] === 'kernel',
+          'grid app ids (CoreIPC before Settings, Kernel last)', gridIds.join(','));
+        var kernelBtn = d.querySelector('#appGrid [data-app="kernel"]');
+        check(!!kernelBtn && kernelBtn.getAttribute('aria-label') === 'Kernel' &&
+              kernelBtn.getAttribute('title') === 'Kernel' &&
+              kernelBtn.querySelector('.label').textContent === 'Kernel' &&
+              !!kernelBtn.querySelector('.icon-kernel'),
+          'Kernel grid button uses .icon-kernel, label and aria-label');
+        check(kernelBtn.getBoundingClientRect().top > d.querySelector('#appGrid [data-app="settings"]').getBoundingClientRect().top,
+          'Kernel app sits on the next grid row after the existing 8 apps');
+        kernelBtn.click();
+        await sleep(520);
+        var kOneEl = d.getElementById('kaslrOne'),
+            kOutEl = d.getElementById('kaslrOut'), kStatsEl = d.getElementById('kaslrStats'),
+            kGatesEl = d.getElementById('kaslrGates'), kCheatEl = d.getElementById('kaslrCheat'),
+            kAppEl = d.getElementById('appContent');
+        var kOneRect = kOneEl && kOneEl.getBoundingClientRect();
+        var kOutRect = kOutEl && kOutEl.getBoundingClientRect();
+        var kAppRect = kAppEl && kAppEl.getBoundingClientRect();
+        check(!!kOneEl && !!kOutEl && !!kStatsEl && !!kGatesEl && !!kCheatEl &&
+              !d.getElementById('kaslrCalc') && !d.getElementById('kaslrRun') &&
+              !d.getElementById('kaslrHunt') && !d.getElementById('kaslrRefresh') &&
+              !d.getElementById('kaslrN') && !d.getElementById('kaslrPaceMs') &&
+              kStatsEl.nextElementSibling === kOutEl &&
+              !!(kOutEl.compareDocumentPosition(kGatesEl) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+              kOutRect.top >= kOneRect.bottom &&
+              kAppEl.scrollHeight > kOutEl.offsetTop &&
+              kOutEl.textContent.indexOf('ready') >= 0 &&
+              /sys\.kaslr\.one/.test(kCheatEl.textContent) &&
+              /window\.setKaslrSlide/.test(kCheatEl.textContent) &&
+              /openSession/.test(kCheatEl.textContent),
+          'Kernel app decmpfs lab shows single-leak control, stats + log before diagnostics, and primitives cheat sheet',
+          JSON.stringify({ oneBottom: kOneRect && kOneRect.bottom, outTop: kOutRect && kOutRect.top,
+            appBottom: kAppRect && kAppRect.bottom, scrollHeight: kAppEl && kAppEl.scrollHeight }));
+        var kStep1 = d.getElementById('kaslrStep1'), kResult = d.getElementById('kaslrResult'),
+            kSess = d.getElementById('kaslrSessionSec'), kDiag = d.getElementById('kaslrDiagSec');
+        check(!!kStep1 && !!kResult && !!kSess && !!kDiag &&
+              !!(kResult.compareDocumentPosition(kStep1) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+              !!(kStep1.compareDocumentPosition(kSess) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+              !!(kSess.compareDocumentPosition(kDiag) & Node.DOCUMENT_POSITION_FOLLOWING) &&
+              /<div class="kb-sec-title">Slide<\\/div>/.test(kResult.innerHTML) &&
+              !/kb-step-num/.test(d.getElementById('kaslrCard').innerHTML) &&
+              /gray/.test(d.getElementById('kaslrOne').className) &&
+              !d.getElementById('kaslrDerive') && !d.getElementById('kaslrDeriveSec') &&
+              d.querySelectorAll('#kaslrCard .btn.green').length === 0 &&
+              !d.getElementById('kaslrVoteSec') && !d.getElementById('kaslrLoadCand') &&
+              !d.getElementById('kaslrVoteCurrent') && !d.getElementById('kaslrHunt') &&
+              !d.getElementById('kaslrRefresh') &&
+              !d.getElementById('kaslrKnownReturns') && !d.getElementById('kaslrVoteKnown') &&
+              !d.getElementById('kaslrIncludeBand') &&
+              /danger/.test(d.getElementById('kaslrCleanup').className) &&
+              /gray/.test(d.getElementById('kaslrOpenSession').className) &&
+              /gray/.test(d.getElementById('kaslrCloseSession').className) &&
+              /gray/.test(d.getElementById('kaslrGates').className),
+          'Kernel lab is unnumbered debug panel: Slide → leak → session/diagnostics; gray debug draw, hidden Derive section, red cleanup, gray session/diagnostics; hunt/voter/refresh gone');
+        var kBootEl = d.getElementById('kaslrBootVal'), kSlideEl = d.getElementById('kaslrSlideVal'), kDscEl = d.getElementById('kaslrDsc');
+        var kBootLab = kBootEl && kBootEl.previousElementSibling;
+        check(!!kBootEl && !!kSlideEl && !!kDscEl &&
+              kBootLab && kBootLab.textContent === 'BOOT' &&
+              Math.abs(kBootEl.getBoundingClientRect().left - kSlideEl.getBoundingClientRect().left) < 0.5 &&
+              Math.abs(kDscEl.getBoundingClientRect().left - kSlideEl.getBoundingClientRect().left) < 0.5 &&
+              d.getElementById('kaslrSlides').scrollWidth <= d.getElementById('kaslrSlides').clientWidth + 1 &&
+              d.getElementById('kaslrCheat').open === true &&
+              d.getElementById('kaslrSlideVal').classList.contains('copyable') &&
+              d.getElementById('kaslrBootVal').classList.contains('copyable'),
+          'Kernel lab BOOT row aligns with DSC/KASLR values, wraps safely, cheat sheet open by default, copyable values',
+          JSON.stringify({ bootLeft: kBootEl && kBootEl.getBoundingClientRect().left,
+            slideLeft: kSlideEl && kSlideEl.getBoundingClientRect().left,
+            dscLeft: kDscEl && kDscEl.getBoundingClientRect().left,
+            sw: d.getElementById('kaslrSlides') && d.getElementById('kaslrSlides').scrollWidth,
+            cw: d.getElementById('kaslrSlides') && d.getElementById('kaslrSlides').clientWidth }));
+        check(typeof iw.kaslrVoter === 'undefined' && typeof iw.kaslrHunt === 'undefined' &&
+              !iw.__halfState.kaslr.voter && !iw.__halfState.kaslr.hunt &&
+              !!d.getElementById('kaslrDisk') &&
+              /256 GiB/.test(d.getElementById('kaslrDiskText').textContent) &&
+              /% full/.test(d.getElementById('kaslrDiskText').textContent) &&
+              parseFloat(d.getElementById('kaslrDiskFill').style.width) > 0 &&
+              /CVE-2026-132470/.test(d.getElementById('kaslrCard').textContent),
+          'Kernel lab has no voter/hunt globals; disk usage bar and CVE mention render in standalone demo');
+        iw.setKaslrSlide({
+          slide: 0x33d48000, votes: 9, runnerUpVotes: 5, runnerUpSlide: 0x34ae8000,
+          wordCount: 11, chainCount: 1
+        });
+        await sleep(30);
+        var kvRec = iw.kaslrSlide;
+        check(kvRec && typeof kvRec.slide === 'number' && kvRec.slide === 0x33d48000 &&
+              kvRec.votes === 9 && kvRec.runnerUpVotes === 5 &&
+              kvRec.runnerUpSlide === 0x34ae8000 && kvRec.wordCount === 11 &&
+              kvRec.chainCount === 1 &&
+              !Object.prototype.hasOwnProperty.call(kvRec, 'dsc') &&
+              d.getElementById('kaslrSlideVal').textContent === '0x33d48000' &&
+              d.getElementById('wKaslr').textContent === '0x33d48000' &&
+              /9 votes/.test(d.getElementById('kaslrSlideMeta').textContent) &&
+              /runner-up 5 \\(0x34ae8000\\)/.test(d.getElementById('kaslrSlideMeta').textContent),
+          'standalone setKaslrSlide publishes 0x33d48000 (9 vs 5, numeric slide, no dsc)',
+          JSON.stringify(kvRec));
+        delete iw.kaslrSlide;
+        try { delete window.kaslrSlide; } catch (eDelStandalone) {}
+        iw.__halfState.kaslr.refresh();
+        await sleep(30);
+        var kBack = d.querySelector('.backbtn');
+        if (kBack) kBack.click();
+        await sleep(500);
         var cipcBtn = d.querySelector('#appGrid [data-app="coreipc"]');
         check(!!cipcBtn && cipcBtn.getAttribute('aria-label') === 'CoreIPC' &&
               cipcBtn.querySelector('.label').textContent === 'CoreIPC' &&
@@ -59,15 +163,33 @@ function standaloneHarness() {
           'dock last icon is gray gear Settings');
         check(!d.querySelector('.dock [data-app="sys"]'), 'Syscalls stays out of dock');
         var regApps = iw.__halfState.apps();
-        check(regApps.length === 8 && hiddenIds.every(function(id){ return regApps.indexOf(id) < 0; }) &&
+        check(regApps.length === 9 && hiddenIds.every(function(id){ return regApps.indexOf(id) < 0; }) &&
               regApps.indexOf('settings') >= 0 && regApps.indexOf('sys') >= 0 &&
-              regApps.indexOf('coreipc') === regApps.indexOf('settings') - 1,
-          'APP_TITLES registry only visible apps incl. CoreIPC before Settings', regApps.join(','));
+              regApps.indexOf('coreipc') === regApps.indexOf('settings') - 1 &&
+              regApps.indexOf('kernel') === regApps.length - 1,
+          'APP_TITLES registry only visible apps incl. CoreIPC before Settings and Kernel last', regApps.join(','));
         check(!d.querySelector('.statusbar') && !d.getElementById('sbTime'), 'fake status bar removed');
         check(!d.querySelector('.dots') && !d.querySelector('.dot'), 'decorative home page dots removed');
         check(d.querySelectorAll('.widget').length === 2, '2 widgets', d.querySelectorAll('.widget').length);
         check(d.getElementById('wBadge').textContent === 'DEMO', 'status widget DEMO badge');
-        check(d.getElementById('wS').textContent === '0x1b7a4000', 'status widget sample S');
+        check(d.getElementById('wS').textContent === '—', 'status widget default DSC em dash (demo no longer shows previous-boot slide)');
+        check(/DSC/.test(d.getElementById('wStatus').textContent) &&
+              /KASLR/.test(d.getElementById('wStatus').textContent) &&
+              !/DSC SLIDE/i.test(d.getElementById('wStatus').textContent) &&
+              d.getElementById('wSlides').children[0].textContent === 'DSC' &&
+              d.getElementById('wSlides').children[2].textContent === 'KASLR' &&
+              iw.getComputedStyle(d.getElementById('wSlides')).display === 'grid' &&
+              d.getElementById('wKaslr').textContent === '—',
+              'status widget uses uppercase DSC/KASLR two-column grid and em dash when uncalculated');
+        var csDsc = iw.getComputedStyle(d.getElementById('wS'));
+        var csKaslr = iw.getComputedStyle(d.getElementById('wKaslr'));
+        check(['fontFamily', 'fontSize', 'fontWeight', 'letterSpacing', 'lineHeight', 'textShadow', 'color']
+                .every(function (p) { return csDsc[p] === csKaslr[p]; }),
+              'KASLR slide text matches DSC slide font/size/weight/spacing/line-height/shadow/color',
+              JSON.stringify({ dsc: [csDsc.fontFamily, csDsc.fontSize, csDsc.fontWeight, csDsc.letterSpacing, csDsc.lineHeight, csDsc.textShadow],
+                kaslr: [csKaslr.fontFamily, csKaslr.fontSize, csKaslr.fontWeight, csKaslr.letterSpacing, csKaslr.lineHeight, csKaslr.textShadow] }));
+        check(!d.getElementById('wSlots') && !d.getElementById('wBad'),
+              'status widget Slots/Bad fields removed');
         check(/slide/i.test(d.getElementById('wS').title || '') && /gate/i.test(d.getElementById('wS').title || '') &&
               /slide/i.test(d.getElementById('wS').getAttribute('aria-label') || ''), 'status S has slide/gate tooltip + aria');
         check(d.getElementById('wBoot').getAttribute('data-state') === 'demo' && d.getElementById('wBoot').textContent.indexOf('BOOT N/A') >= 0, 'boot indicator honest in demo');
@@ -428,8 +550,10 @@ function standaloneHarness() {
         check(getComputedStyle(obHexPre).overflowX !== 'visible' && ac.scrollWidth <= ac.clientWidth + 1,
           'hex viewer scrolls internally without widening page');
 
-        // Read-only audit + guarded stub writes
-        var srcText = d.scripts[0] ? (d.scripts[0].textContent || '') : '';
+        // Read-only audit + guarded stub writes (pick the inline app script;
+        // the lazy candidate loader may have appended an external script first)
+        var srcText = Array.from(d.scripts).map(function (s) { return s.textContent || ''; })
+          .sort(function (a, b) { return b.length - a.length; })[0] || '';
         var obStart = srcText.indexOf('Memory / Objects browser (read-only object graph)');
         var obEnd = srcText.indexOf('end Memory / Objects browser (read-only object graph)');
         var obSrc = obStart >= 0 && obEnd > obStart ? srcText.slice(obStart, obEnd) : '';
@@ -910,7 +1034,7 @@ document.execCommand = function(cmd){
             'CoreIPC auto Set URL fires 5s after Halfboard load', JSON.stringify(window.__coreipcCalls.slice(0, 3)));
       window.__coreipcCalls.length = 0;
       var hostedGridIds = Array.from(d.querySelectorAll('#appGrid .app')).map(function(b){ return b.getAttribute('data-app'); });
-      check(d.querySelectorAll('#appGrid .app').length === 8 && hostedGridIds.join(',') === 'files,log,console,memory,sys,browser,coreipc,settings' &&
+      check(d.querySelectorAll('#appGrid .app').length === 9 && hostedGridIds.join(',') === 'files,log,console,memory,sys,browser,coreipc,settings,kernel' &&
             d.querySelectorAll('.dock .dockbtn').length === 4 &&
             d.querySelectorAll('.dock .dockbtn')[3].getAttribute('data-app') === 'settings' &&
             !!d.querySelector('.dock [data-app="settings"] .icon-settings') &&
@@ -918,6 +1042,10 @@ document.execCommand = function(cmd){
             'hosted grid 8 (CoreIPC before Settings) + dock 4, hidden/device apps absent');
       check(d.getElementById('wBadge').textContent === 'LIVE', 'widget LIVE badge');
       check(d.getElementById('wS').textContent === '0x1b7a4000', 'widget live S');
+      check(d.getElementById('wKaslr').textContent === '—' &&
+            iw.getComputedStyle(d.getElementById('wSlides')).display === 'grid' &&
+            !/DSC SLIDE/i.test(d.getElementById('wStatus').textContent),
+            'hosted widget uses uppercase DSC/KASLR grid and em dash when uncalculated');
       check(d.getElementById('wTfUsr').textContent === '0x08acf5210b466b05' && d.getElementById('wTfKern').textContent === '0x93e78adcded4d3d5', 'widget live target flags padded to 64-bit');
       check(d.getElementById('wTf').getAttribute('data-live') === '1', 'widget target flags marked live');
       check(d.getElementById('wClockOs').textContent === '27.0 (24A437)' &&
@@ -1830,6 +1958,7 @@ function run(url) {
     const u = new URL(req.url, 'http://127.0.0.1');
     if (u.pathname === '/tools/halfboard.html') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(HB); return; }
     if (u.pathname === '/tools/halfboard_inject.js') { res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' }); res.end(INJ); return; }
+    if (u.pathname === '/tools/kaslr_slide_data.js' || u.pathname === '/kaslr_slide_data.js') { res.writeHead(200, { 'content-type': 'application/javascript; charset=utf-8' }); res.end(DATA_JS); return; }
     if (u.pathname === '/standalone.html') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(standaloneHarness()); return; }
     if (u.pathname === '/hosted.html') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(hostedHarness(crossPort)); return; }
     if (u.pathname === '/watcher.html') { res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' }); res.end(watcherHarness()); return; }

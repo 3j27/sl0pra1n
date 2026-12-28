@@ -29,6 +29,9 @@ command:
                             mode with no local listener)
   ./pwn holdcheck           read-only post-HOLD proof (script-verified vs
                             eval-verified; fail closed)
+  ./pwn kaslr               KASLR slide recovery on the current boot: get a
+                            hold, recover the slide, hold the page/slide
+                            (tools/overnight_kaslr.py; --overnight = loop)
   ./pwn deploy-check        Air-safe read-only hash check (source deployment
                             is git push/fetch only; --deploy legacy copy is
                             deprecated; no server restart)
@@ -57,7 +60,7 @@ import urllib.request
 
 SUBCOMMANDS = ("go", "preflight", "reroll", "reboot", "serve", "eval",
                "defuse", "hold", "status", "recover", "holdcheck",
-               "deploy-check")
+               "deploy-check", "kaslr")
 
 # Exact recovery exit codes (documented in RESEARCH.md §3.2.1).
 EXIT_OK = 0
@@ -4796,6 +4799,85 @@ def types_simple_ns(ns):
     return argparse.Namespace(**vars(ns))
 
 
+def cmd_kaslr(fg, argv):
+    """Run KASLR slide recovery in-process through the pwn sink."""
+    import importlib.util
+    import pwn_stream as _stream
+    path = os.path.join(fg.ROOT, "tools", "overnight_kaslr.py")
+    spec = importlib.util.spec_from_file_location("overnight_kaslr_mod", path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    try:
+        base = fg.build_parser().parse_args([])
+    except Exception:
+        base = None
+    level = getattr(base, "verbose", None)
+    level = 1 if level is None else level
+    colour = getattr(base, "color", "auto") or "auto"
+    utc = bool(getattr(base, "utc", False))
+    sink = _stream.Sink(level=level, colour=colour, utc=utc)
+    stdout_real = sys.stdout
+
+    class _LineProxy(object):
+        def __init__(self, sk):
+            self._sink = sk
+            self._buf = ""
+
+        def write(self, text):
+            self._buf += text
+            while "\n" in self._buf:
+                line, self._buf = self._buf.split("\n", 1)
+                if line.strip():
+                    self._sink.emit("RUN", line, 0)
+            return len(text)
+
+        def flush(self):
+            if self._buf.strip():
+                self._sink.emit("RUN", self._buf, 0)
+                self._buf = ""
+            try:
+                stdout_real.flush()
+            except Exception:
+                pass
+
+        def isatty(self):
+            try:
+                return bool(stdout_real.isatty())
+            except Exception:
+                return False
+
+        def fileno(self):
+            return stdout_real.fileno()
+
+    proxy = _LineProxy(sink)
+    try:
+        sys.stdout = proxy
+        try:
+            rc = mod.main(list(argv))
+        except SystemExit as exc:
+            code = exc.code
+            if code is None:
+                rc = 0
+            elif isinstance(code, int):
+                rc = code
+            else:
+                rc = 1
+        try:
+            proxy.flush()
+        except Exception:
+            pass
+        return int(rc or 0)
+    finally:
+        try:
+            sys.stdout = stdout_real
+        except Exception:
+            pass
+        try:
+            sink.close()
+        except Exception:
+            pass
+
+
 # ------------------------------------------------------------------ dispatch
 HANDLERS = {
     "preflight": cmd_preflight,
@@ -4810,6 +4892,7 @@ HANDLERS = {
     "recover": cmd_recover,
     "holdcheck": cmd_holdcheck,
     "deploy-check": cmd_deploy_check,
+    "kaslr": cmd_kaslr,
 }
 
 

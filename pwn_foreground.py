@@ -133,7 +133,7 @@ def build_parser():
         prog="pwn", description="w18 foreground pwn: one process, one command",
         epilog="subcommands (run './pwn <cmd> --help'): "
                "go, preflight, reroll, reboot, serve, eval, defuse, hold, "
-               "status, recover, holdcheck, deploy-check.  Bare './pwn' "
+               "status, recover, holdcheck, deploy-check, kaslr.  Bare './pwn' "
                "(no args/flags) is Air recovery ('recover'); the legacy "
                "foreground sweep needs explicit flags (--foreground, --rolls, "
                "--port, --check, ...); './pwn serve' is --rolls 0 + the "

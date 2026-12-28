@@ -347,11 +347,19 @@ ok(/var UA_UNIVERSAL_ACCESS_OFFSET = 0x38n;/.test(html) &&
    /universalAccess restore verification failed/.test(html) &&
    /universalAccess already set; refusing to toggle/.test(html),
   'validated universalAccess helper checks chain/refcounts/doc URL/protocol/host/port, tolerates unreadable padded/protocol qwords with doc-origin fallback, forges +0x30 header for out-of-window +0x38, sets only low bit, restores bit then header and verifies all readbacks');
-ok(/var APP_TITLES = \{[^}]*files:[^}]*sys:\s*"Syscalls"[^}]*browser:\s*"Browser",\s*coreipc:\s*"CoreIPC",\s*settings:\s*"Settings"[^}]*\}/.test(html) &&
+ok(/var APP_TITLES = \{[^}]*files:[^}]*sys:\s*"Syscalls"[^}]*browser:\s*"Browser",\s*coreipc:\s*"CoreIPC",\s*settings:\s*"Settings",\s*kernel:\s*"Kernel"[^}]*\}/.test(html) &&
    /<button class="app" type="button" data-app="coreipc"[\s\S]*?<span class="label">CoreIPC<\/span>\s*<\/button>\s*<button class="app" type="button" data-app="settings"/.test(html) &&
+   /<button class="app" type="button" data-app="settings"[\s\S]*?<span class="label">Settings<\/span>\s*<\/button>\s*<button class="app" type="button" data-app="kernel"[\s\S]*?<span class="label">Kernel<\/span>\s*<\/button>/.test(html) &&
    !/data-app="(sop|strings|spy|clipboard|net|exfil|snapshot|beacon|device)"/.test(html) &&
    !/Device &amp; Settings|Device & Settings/.test(html),
-  'home registry/grid exposes 8 visible apps with CoreIPC right before Settings (hidden apps removed)');
+  'home registry/grid exposes 9 visible apps with Kernel on the next row after CoreIPC/Settings (hidden apps removed)');
+ok(/data-app="kernel" aria-label="Kernel" title="Kernel">\s*<span class="icon icon-kernel">/.test(html) &&
+   /\.icon-kernel \{ background: linear-gradient\(180deg, #ffd36b 0%, #e09a1f 52%, #8b5406 100%\); \}/.test(html) &&
+   /function renderKernel\(\)/.test(html) && /function afterKernel\(\)/.test(html) &&
+   /else if \(id === "kernel"\) renderKernel\(\);/.test(html) &&
+   /else if \(id === "kernel"\) afterKernel\(\);/.test(html) &&
+   !/class="dockbtn"[^>]*data-app="kernel"/.test(html),
+  'Kernel grid icon gradient + app render/hook wiring follow Halfboard app style');
 ok(/<button class="app" type="button" data-app="coreipc" aria-label="CoreIPC" title="CoreIPC">\s*<span class="icon icon-coreipc">/.test(html) &&
    /\.icon-coreipc \{ background: linear-gradient\(180deg, #c09bff 0%, #7b55e8 52%, #40269e 100%\); \}/.test(html) &&
    /\.cipc-lead \{/.test(html) && /pre\.out\.cipc-out \{/.test(html),

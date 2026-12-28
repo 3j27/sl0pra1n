@@ -2977,6 +2977,14 @@ class Handler(BaseHTTPRequestHandler):
             if fp is None:
                 return self._send(404, b"not found\n")
             return self._file(fp)
+        if parts.path in ("/kaslr_slide_data.js", "/tools/kaslr_slide_data.js"):
+            # Generated KASLR candidate cache lives under git-ignored data/
+            # (produced by tools/gen_kaslr_slide_data.py); serve only this
+            # explicit asset from DATA without opening the rest of data/.
+            fp = os.path.join(DATA, "kaslr_slide_data.js")
+            if not os.path.isfile(fp):
+                return self._send(404, b"not found\n")
+            return self._file(fp, ctype="application/javascript; charset=utf-8")
         if parts.path == "/status":
             if _flag(parts.query, "human", "1"):
                 return self._human()
