@@ -2584,6 +2584,7 @@ class RecoveryRunner(object):
             "stages": [], "counts": {}, "D": "", "d_zero": False,
             "d_zero_at": None, "d_zero_grace_until": None,
             "d_zero_reloads": 0, "d_zero_reopened": False,
+            "recover_reloads": 0, "ignore_trigger_reload": False,
             "d_high": False, "d_bad": False, "D_bad_why": None,
             "hdprobe_mode": False, "hdprobe_seen": False, "hdprobe": None,
             "a_die": None, "a_die_detail": None,
@@ -2937,6 +2938,18 @@ class RecoveryRunner(object):
         evs_pre = global_tail.read()
         if evs_pre:
             global_rows.extend(self._rows_since_boot(evs_pre, boot_since))
+        # Only chain proof from the verified clean-start epoch can satisfy
+        # the pass; restored-tab beacons emitted while FQ was closing tabs
+        # must not turn into a phantom HOLD_OK with no live page.
+        ep_floor = rec.get("epoch")
+        if ep_floor is not None:
+            try:
+                ep_floor = float(ep_floor)
+                global_rows = [
+                    ev for ev in global_rows
+                    if (_ts_epoch(ev.get("ts") or "") or 0) >= ep_floor]
+            except (TypeError, ValueError):
+                pass
         proof_pre = self._pass_proof(global_rows, run_dir, self.now())
         if isinstance(proof_pre, dict) and proof_pre.get("ok"):
             return finish_global(proof_pre, "global chain proof (post-FQ)")
@@ -3095,7 +3108,8 @@ class RecoveryRunner(object):
                                      ps["page_reloads"]))
                 allow_gets = int(ps.get("reopen_allow_gets") or 1)
                 allow_reloads = int(ps.get("reopen_allow_reloads") or 0)
-                reload_now = (sample.get("reload_after_trigger")
+                reload_now = ((sample.get("reload_after_trigger")
+                               and not ps.get("ignore_trigger_reload"))
                               or ps["page_reloads"] > allow_reloads
                               or ps["page_gets"] > allow_gets)
                 if reload_now and in_dzero:
@@ -3113,6 +3127,31 @@ class RecoveryRunner(object):
                               % (pass_no, ps["page_gets"],
                                  ps["page_reloads"]))
                 elif reload_now:
+                    max_rr = int(os.environ.get(
+                        "W18_RECOVER_RELOAD_RETRIES", "6") or "6")
+                    can_retry = (not ps.get("held") and not ps.get("fired")
+                                 and not any(ps["gates"].values())
+                                 and int(ps.get("recover_reloads") or 0)
+                                 < max_rr)
+                    if can_retry:
+                        ps["recover_reloads"] = int(
+                            ps.get("recover_reloads") or 0) + 1
+                        self._log(
+                            "WARN", "PASS %d acquisition reload tolerated "
+                            "(%d/%d) gets=%d reloads=%d%s"
+                            % (pass_no, ps["recover_reloads"], max_rr,
+                               ps["page_gets"], ps["page_reloads"],
+                               " post-trigger"
+                               if sample.get("reload_after_trigger") else ""))
+                        self._reset_run_state(ps, now)
+                        ps["reopen_allow_gets"] = max(
+                            1, int(ps.get("page_gets") or 0))
+                        ps["reopen_allow_reloads"] = int(
+                            ps.get("page_reloads") or 0)
+                        ps["reopen_locked"] = True
+                        ps["ignore_trigger_reload"] = True
+                        ps["last_event_t"] = now
+                        continue
                     detail = "page reload/new GET detected"
                     if sample.get("reload_after_trigger"):
                         detail = ("page reload after trigger/landing "
