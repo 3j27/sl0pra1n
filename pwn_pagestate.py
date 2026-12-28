@@ -293,17 +293,33 @@ class PageTracker(object):
         # never silently ignored (the driver decides whether a restored tab
         # completed the chain).
         violations = []
+        first_hop_seq = None
+        first_hop_ts = 0
         if ep_seq is not None or self._all_docs:
             docs = [d for d in self._all_docs
                     if ep_seq is None or d["seq"] > ep_seq]
             hops = [h for h in self._all_opens
                     if ep_seq is None or h[0] > ep_seq]
+            if hops:
+                first_hop_seq, first_hop_ts = hops[0]
             for d in docs:
                 ok_hop = any(h[0] < d["seq"] for h in hops)
                 if not ok_hop:
                     violations.append({
                         "kind": "full_url_without_open_hop",
                         "path": d["path"], "ts": d["ts"]})
+        # The backend OPEN path explicitly ignores Safari session-restore
+        # chain GETs observed between IDLE and COMMITTED, then commits /r.
+        # Those pre-hop GETs/beacons belong to the restored document and must
+        # not be counted as reloads of the opened document.  Once the first
+        # in-epoch /r hop is present, only documents and beacons at/after that
+        # open belong to the page under test.
+        if first_hop_seq is not None:
+            gets_raw = [g for g in gets_raw if g[0] > first_hop_seq]
+            hop_cut = int(first_hop_ts) if first_hop_ts else 0
+            if hop_cut:
+                beacons = [b for b in beacons
+                           if (not b[0]) or b[0] >= hop_cut]
         gets = [(ts, q) for _seq, ts, q in gets_raw]
         if not beacons and not gets:
             ps = unknown_sample(opens)
