@@ -1699,7 +1699,8 @@ window.__log = [];
       check(!window.__halfFrame && !document.getElementById('nc8x-hb-overlay'), 'pre-completion: no overlay/frame created');
       check(window.__halfAutoShown === false, 'pre-completion: autoShown false');
       check(!!window.__halfHost, 'host adapter installed early');
-      // complete the chain
+      // complete the chain while the host root is hidden by isoQuiesce()
+      document.documentElement.style.display = "none";
       window.__pg = { g: 1, S: 0x1b7a4000n };
       window.w18ready = true; window.w18status = "held";
       window.sys = { status: function(){ return { S: "0x1b7a4000", slots: [], bad: [] }; } };
@@ -1713,6 +1714,8 @@ window.__log = [];
       check(!!window.__halfFrame && !!window.__halfReady, 'watcher mounted halfboard frame');
       var ov = document.getElementById('nc8x-hb-overlay');
       check(!!ov && ov.style.display === 'block', 'overlay visible after auto-open');
+      check(document.documentElement.style.display !== 'none',
+            'auto-open lifts isoQuiesce hidden root', document.documentElement.style.display);
       check(window.__halfAutoShownSignal === 'panel:CHAIN COMPLETED', 'auto-show signal recorded', window.__halfAutoShownSignal);
       window.__ncCloseHalfboard();
       check(ov.style.display === 'none', 'close hides auto-opened overlay');

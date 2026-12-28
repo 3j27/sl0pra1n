@@ -1241,6 +1241,13 @@
       } catch (e) {}
     }
 
+    function liftHiddenRoot() {
+      try {
+        var de = document.documentElement;
+        if (de && de.style && de.style.display === "none") de.style.display = "";
+      } catch (e) {}
+    }
+
     function mountHalfboard() {
       if (window.__halfFrame) return true;
       if (!document.body) return false;
@@ -1289,6 +1296,7 @@
 
       ov.appendChild(f);
       document.body.appendChild(ov);
+      liftHiddenRoot();
       window.__halfFrame = f;
       window.__halfOverlay = ov;
       window.__halfScale = { contentW: CONTENT_W, contentH: contentH, scale: scale };
@@ -1328,6 +1336,7 @@
         refitHalfboard();
         hideHostButton();
       }
+      liftHiddenRoot();
       return true;
     }
 
