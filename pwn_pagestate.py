@@ -197,8 +197,6 @@ class PageTracker(object):
                 continue
             ts = _ts_epoch(f[0]) or 0
             self._bcn.append((ts, stage))
-            if stage == "nofake":
-                self._nofake_ts.append(ts)
         if len(self._bcn) > _BCN_KEEP:
             del self._bcn[:-_BCN_KEEP // 2]
 
@@ -320,6 +318,11 @@ class PageTracker(object):
             if hop_cut:
                 beacons = [b for b in beacons
                            if (not b[0]) or b[0] >= hop_cut]
+        # Only nofake beacons belonging to the opened post-hop document may
+        # trigger reload_after_nofake; a restored pre-hop tab's nofake is not
+        # evidence about this page.
+        nofake_ts = [b[0] for b in beacons if b[1] == "nofake"]
+        self._nofake_ts = nofake_ts
         gets = [(ts, q) for _seq, ts, q in gets_raw]
         if not beacons and not gets:
             ps = unknown_sample(opens)
@@ -368,7 +371,7 @@ class PageTracker(object):
             by_q[key] = by_q.get(key, 0) + 1
         same_url_reloads = max([c - 1 for c in by_q.values()] or [0])
         reload_after_nofake = any(
-            any(nf <= ts for nf in self._nofake_ts) for ts, _q in gets[1:])
+            any(nf <= ts for nf in nofake_ts) for ts, _q in gets[1:])
         trigger_ts = max([ts for ts, stage in beacons
                           if ts and stage in TRIGGER_STAGES] or [0])
         # beacons.log timestamps are second-truncated (e.g. "23:46:50Z")

@@ -74,9 +74,12 @@
 # five modules the plan names, unchanged otherwise).
 #
 # Bytecode-free (`-B`), so importing server.py can never leave a __pycache__/
-# in the tree.  PY is honoured; otherwise use python3 from PATH.  An explicit
-# PY that does not exist fails loudly (no silent fallback to another Python,
-# which would silently lose pymobiledevice3 from that interpreter).
+# in the tree.  PY is honoured; otherwise prefer the Air venv
+# ($HOME/ios/.venv/bin/python3) when present, then python3 from PATH.  An
+# explicit PY that does not exist fails loudly (no silent fallback to another
+# Python, which would silently lose pymobiledevice3 from that interpreter).
+# Export PY so child helpers (WebInspector opened-tabs/eval) inherit the same
+# interpreter that has pymobiledevice3 installed.
 set -u
 ROOT=$(cd "$(dirname "$0")" && pwd) || exit 1
 if [ -n "${PY:-}" ]; then
@@ -85,11 +88,16 @@ if [ -n "${PY:-}" ]; then
     exit 127
   fi
 else
-  PY=python3
+  if [ -x "$HOME/ios/.venv/bin/python3" ]; then
+    PY="$HOME/ios/.venv/bin/python3"
+  else
+    PY=python3
+  fi
   if ! command -v "$PY" >/dev/null 2>&1; then
     echo "pwn: python3 not found on PATH (install Python 3.10+ or set PY=/path/to/python)" >&2
     exit 127
   fi
 fi
+export PY
 cd "$ROOT" || exit 1
 exec "$PY" -u -B -m pwn_foreground "$@"

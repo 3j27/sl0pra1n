@@ -1122,6 +1122,11 @@ class _RecBk(object):
         return {"ok": True, "verdict": "VERIFIED", "verified": True,
                 "seen": True}
 
+    async def bk_live_chain_check(self, url=""):
+        return {"ok": True, "url": url or "https://example.test:8443/r",
+                "wc_pids": ["1"], "tabs": [],
+                "chain_tabs": [{"url": url or "https://example.test:8443/r"}]}
+
     async def bk_clean_start(self, run=None, hold_released=False):
         # clean_starts records every mandatory pre-open clean start.
         self.clean_starts.append(run or "")
@@ -1902,8 +1907,8 @@ def test_recovery_crash_pull_and_redaction(tmp):
     rec = runner.pass_records[-1]
     ok(rec["crash"].get("pulled") == ["WebContent-2.ips"],
        "recover: crash .ips name-diff pulls the new receipt before rotation")
-    ok(os.path.isfile(os.path.join(cfg.runs, "pass-1", "ips",
-                                   "WebContent-2.ips")),
+    ok(rec.get("run_dir") and os.path.isfile(os.path.join(
+        rec["run_dir"], "ips", "WebContent-2.ips")),
        "recover: new .ips archived under <run>/ips/")
     an = rec.get("anomaly_dir")
     blob = ""
@@ -2398,6 +2403,11 @@ def test_attach_autoderive_and_verify(tmp):
            "--poll-s" not in help_text and "--skip-health" not in help_text,
            "recover CLI: normal help shows simple commands, hides test/timing "
            "knobs")
+        flat_help = re.sub(r"-\s+", "-",
+                           re.sub(r"\s+", " ", help_text))
+        ok("does not keep an auto-recovering hold alive" in flat_help and
+           "continuous hold/recovery" in flat_help,
+           "recover CLI: --once help clarifies single-pass/continuous hold")
     finally:
         os.environ.clear()
         os.environ.update(saved_env)
@@ -3262,7 +3272,7 @@ def test_recovery_transaction_contract(tmp):
     rec3 = runner3.pass_records[-1]
     ok(rec3.get("pre_open_bypass_rejected") is True and
        len(bk3.clean_starts) == 1 and
-       bk3.clean_starts[0].endswith("pass-1"),
+       os.path.basename(bk3.clean_starts[0]).startswith("pass-1-"),
        "transaction: --no-pre-open cannot bypass verified clean_start")
     # held marker appearing before nofake FQ blocks clean_start/explicit open
     cfg4 = _rec_cfg(os.path.join(tmp, "txn_heldfq"), boot="BOOT-A")
@@ -3389,6 +3399,86 @@ def test_recovery_global_success_and_dzero_rescue(tmp):
        "draw miss or reboot")
     ok(runner3.consecutive_boot_misses == 0,
        "recover: D=0x0 self-rescue resets the consecutive-miss streak")
+
+
+def test_recovery_proof_stale_unique_runs_once(tmp):
+    # In-loop global proof is refused when no live chain page exists.
+    cfg = _rec_cfg(os.path.join(tmp, "staleproof"), boot="BOOT-A")
+
+    class StaleLiveBk(_RecBk):
+        async def bk_live_chain_check(self, url=""):
+            return {"ok": False, "detail": "no live Safari chain page",
+                    "wc_pids": [], "chain_tabs": []}
+
+    clock = _Clock()
+    bk = StaleLiveBk("BOOT-A")
+    emit = _emit_fn(cfg, "gh1000a")
+    get = _get_fn(cfg, "gh1000a")
+
+    def emit_nc(stage, payload):
+        with open(os.path.join(cfg.data, "beacons.log"), "a") as fh:
+            fh.write(_beacon_line("", "nc/" + stage, payload))
+    clock.script = [
+        (1001.0, lambda: (get(), emit("pool", {"b": 1}),
+                          emit_nc("st", "probe"))),
+        (1002.0, lambda: emit("D", {"D": "0x1"})),
+        (1003.0, lambda: (emit("aftrigger", {"fired": True}),
+                          emit("pl/install", {"ret": True}),
+                          emit("pl/selftest", {"ok": True}),
+                          emit("pl/phasec", {"ok": True}))),
+        (1004.0, lambda: (emit("pl/restored", {"ph": "restored"}),
+                          emit_nc("done", 23),
+                          emit("defuse", {"ds": "0x1", "rt": "c",
+                                          "cleared": 4, "rbf": 0,
+                                          "r28after": "0x0",
+                                          "mapafter": "0x0",
+                                          "census": None}),
+                          emit("budget", {"pops": 1}),
+                          emit("sum", {"ok": True}))),
+    ]
+    runner = _new_runner(
+        cfg, FakeSink(), _rec_opts(max_passes=1),
+        deps={"now_fn": clock.now, "sleep_fn": clock.sleep, "bk": bk,
+              "health_fn": lambda b: {"ok": True}})
+    asyncio.run(runner.run())
+    rec = runner.pass_records[-1]
+    ok(rec["verdict"] == "PROOF_STALE" and rec.get("proof_stale") and
+       C.hold_read_marker(cfg.data) is None and
+       any("PROOF_STALE" in e for e in runner.events),
+       "hold-integrity: stale global proof refused without live chain page")
+
+    # Run directories include timestamp/pid and stay unique even when the
+    # same pass number is retried in the same second.
+    cfg2 = _rec_cfg(os.path.join(tmp, "uniqrun"), boot="BOOT-A")
+    clock2 = _Clock()
+    bk2 = _RecBk("BOOT-A")
+    runner2 = _new_runner(
+        cfg2, FakeSink(), _rec_opts(max_passes=1),
+        deps={"now_fn": clock2.now, "sleep_fn": clock2.sleep, "bk": bk2,
+              "open_fn": lambda url, run: {
+                  "ok": False, "verdict": "NO_NAV", "detail": "test"},
+              "health_fn": lambda b: {"ok": True}})
+    r1 = asyncio.run(runner2._run_pass(1, {"ok": True}))
+    r2 = asyncio.run(runner2._run_pass(1, {"ok": True}))
+    ok(r1.get("run_dir") and r2.get("run_dir")
+       and r1["run_dir"] != r2["run_dir"]
+       and all(os.path.basename(x).startswith("pass-1-")
+               for x in (r1["run_dir"], r2["run_dir"])),
+       "hold-integrity: run directories include timestamp/pid and are unique")
+
+    # --once logs the single-pass / continuous-hold distinction.
+    cfg3 = _rec_cfg(os.path.join(tmp, "oncemsg"), boot="BOOT-A")
+    _write_hold_beacons(os.path.join(cfg3.data, "beacons.log"), "ignored")
+    clock3 = _Clock()
+    bk3 = _RecBk("BOOT-A")
+    runner3 = _new_runner(
+        cfg3, FakeSink(), _rec_opts(max_passes=1, once=True),
+        deps={"now_fn": clock3.now, "sleep_fn": clock3.sleep, "bk": bk3,
+              "health_fn": lambda b: {"ok": True}})
+    rc3 = asyncio.run(runner3.run())
+    ok(rc3 == 0 and runner3.pass_records[-1]["verdict"] == "HOLD_OK" and
+       any("--once:" in e for e in runner3.events),
+       "hold-integrity: --once logs single-pass/no-auto-recovery message")
 
 
 def test_recovery_phase_reload_and_dhigh(tmp):
@@ -4495,6 +4585,7 @@ def main():
         test_boot_gate_full_chain_first(tmp)
         test_recovery_phase_reload_and_dhigh(tmp)
         test_recovery_global_success_and_dzero_rescue(tmp)
+        test_recovery_proof_stale_unique_runs_once(tmp)
         test_gate_confirm_bad(tmp)
         test_recover_full_chain_reboot_after_misses(tmp)
         test_gate_unbounded_reroll(tmp)

@@ -225,31 +225,51 @@ async def run():
             expr = sys.argv[4] if len(sys.argv) > 4 else ""
             wait = float(sys.argv[5]) if len(sys.argv) > 5 else 10.0
             pages = await inspector.get_open_application_pages(timeout=1.0)
+            def _safari_app(application):
+                bundle = str(getattr(application, "bundle", "") or "")
+                name = str(getattr(application, "name", "") or "").strip().lower()
+                return (bundle == "com.apple.mobilesafari"
+                        or name in ("safari", "mobilesafari"))
+            def _safari_web(ap):
+                return (ap.page.type_ in (WirTypes.WEB_PAGE, WirTypes.WEB)
+                        and _safari_app(ap.application))
+            safari_web = [ap for ap in pages if _safari_web(ap)]
             target = None
-            if ":" in page_id:
-                try:
-                    target = inspector.find_page_id(page_id)
-                except KeyError:
-                    target = None
+            if page_id:
+                for ap in safari_web:
+                    if (str(ap.page.id_) == str(page_id)
+                            or "%s:%s" % (ap.application.id_, ap.page.id_)
+                            == str(page_id)):
+                        target = (ap.application, ap.page)
+                        break
+                if target is None and ":" in str(page_id):
+                    try:
+                        cand = inspector.find_page_id(page_id)
+                    except KeyError:
+                        cand = None
+                    if cand is not None:
+                        capp, cpage = cand
+                        if (cpage.type_ in (WirTypes.WEB_PAGE, WirTypes.WEB)
+                                and _safari_app(capp)):
+                            target = (capp, cpage)
+            else:
+                active = []
+                saw_marks = False
+                for ap in safari_web:
+                    page_obj = ap.page
+                    marks = []
+                    for attr in ("active", "is_active", "frontmost", "is_frontmost"):
+                        if hasattr(page_obj, attr):
+                            saw_marks = True
+                            marks.append(bool(getattr(page_obj, attr)))
+                    if any(marks):
+                        active.append(ap)
+                if len(active) == 1:
+                    target = (active[0].application, active[0].page)
+                elif not saw_marks and len(safari_web) == 1:
+                    target = (safari_web[0].application, safari_web[0].page)
             if target is None:
-                web = [ap for ap in pages
-                       if ap.page.type_ in (WirTypes.WEB_PAGE, WirTypes.WEB)]
-                if page_id:
-                    for ap in pages:
-                        if (str(ap.page.id_) == str(page_id)
-                                or "%s:%s" % (ap.application.id_, ap.page.id_)
-                                == str(page_id)):
-                            target = (ap.application, ap.page)
-                            break
-                if target is None:
-                    for ap in web:
-                        if ap.application.bundle == "com.apple.mobilesafari":
-                            target = (ap.application, ap.page)
-                            break
-                if target is None and web:
-                    target = (web[0].application, web[0].page)
-            if target is None:
-                print(json.dumps({"ok": False, "err": "no inspectable page"}))
+                print(json.dumps({"ok": False, "err": "no safari inspectable page"}))
                 return 1
             app, page = target
             session = await asyncio.wait_for(
@@ -483,6 +503,8 @@ class AirBackend(object):
         self._needs_fq = False        # set by open-gate fail-closed verdicts
         self._last_fq = {}            # last bk_clean_start structured result
         self._last_epoch = None
+        self._webinspector_python_path = None
+        self._webinspector_python_checked = False
 
     # ------------------------------------------------------------ helpers
     def logline(self, text, kind=None, level=0):
@@ -697,9 +719,73 @@ class AirBackend(object):
                 out.append(m)
         return out
 
+    def _webinspector_python(self):
+        """Resolve a Python that can import pymobiledevice3 (cached).
+
+        Prefer the configured pwn interpreter, then PY, then the Air venv,
+        then sys.executable.  Fail loudly with the install hint instead of
+        letting the helper die with ModuleNotFoundError later.
+        """
+        if self._webinspector_python_checked:
+            if self._webinspector_python_path:
+                return self._webinspector_python_path
+            raise RuntimeError(
+                "no Python with pymobiledevice3 for WebInspector helper; %s"
+                % getattr(__import__("pwn_pmd"), "INSTALL_HINT", ""))
+        cfg_py = getattr(self.cfg, "py", None)
+        if not cfg_py:
+            # Test/minimal stubs without a configured interpreter: keep the
+            # historical sys.executable helper argv (the fake _exec handles it).
+            self._webinspector_python_checked = True
+            self._webinspector_python_path = sys.executable
+            return sys.executable
+        candidates = []
+        for cand in (
+                cfg_py,
+                os.environ.get("PY"),
+                os.path.join(os.path.expanduser("~"), "ios", ".venv",
+                             "bin", "python3"),
+                sys.executable):
+            cand = str(cand or "").strip()
+            if cand and cand not in candidates:
+                candidates.append(cand)
+        try:
+            import pwn_pmd
+        except Exception:
+            pwn_pmd = None
+        chosen = ""
+        detail = ""
+        for cand in candidates:
+            if not os.path.isfile(cand) or not os.access(cand, os.X_OK):
+                continue
+            if pwn_pmd is not None:
+                ok, _ver, why = pwn_pmd.check_module(
+                    python=cand, timeout=4.0)
+                if not ok:
+                    detail = why or detail
+                    continue
+            chosen = cand
+            break
+        self._webinspector_python_checked = True
+        self._webinspector_python_path = chosen
+        if not chosen:
+            raise RuntimeError(
+                "no Python with pymobiledevice3 for WebInspector helper "
+                "(tried %s: %s); %s"
+                % (", ".join(candidates) or "-", detail or "import failed",
+                   getattr(pwn_pmd, "INSTALL_HINT", "") if pwn_pmd else ""))
+        if cfg_py and chosen != cfg_py:
+            try:
+                self.logline("WEBINSPECTOR python=%s (cfg.py=%s lacks "
+                             "pymobiledevice3)" % (chosen, cfg_py),
+                             "OPEN", 1)
+            except Exception:
+                pass
+        return chosen
+
     def _pmd_webinspector(self, action, *args, timeout=15):
-        """Invoke the pymobiledevice3 WebInspector helper with the pwn Python."""
-        py = getattr(self.cfg, "py", None) or sys.executable
+        """Invoke the pymobiledevice3 WebInspector helper with a valid Python."""
+        py = self._webinspector_python()
         return [py, "-B", "-c", _WEBINSPECTOR_HELPER, str(action),
                 str(self.cfg.udid)] + [str(a) for a in args]
 
@@ -717,6 +803,111 @@ class AirBackend(object):
         except ValueError:
             return None
         return tv if isinstance(tv, list) else None
+
+    @staticmethod
+    def _tab_bool(v):
+        if isinstance(v, str):
+            return v.strip().lower() in ("1", "true", "yes", "on")
+        return bool(v)
+
+    @classmethod
+    def _is_safari_web_tab(cls, ent):
+        """A WebInspector tab entry that is a Safari web page."""
+        if not isinstance(ent, dict):
+            return False
+        pt = str(ent.get("page_type") or "").strip().lower()
+        if pt not in ("web_page", "web"):
+            return False
+        bundle = str(ent.get("bundle") or "").strip()
+        app = str(ent.get("app") or ent.get("name") or "").strip().lower()
+        return (bundle == "com.apple.mobilesafari"
+                or app in ("safari", "mobilesafari"))
+
+    @classmethod
+    def _select_safari_tab(cls, tabs, require_nonblank=False):
+        """Pick one Safari web_page tab, or (None, reason) fail closed.
+
+        Non-Safari/background WebViews are never eligible.  Active/frontmost
+        metadata wins when present; a single unmarked Safari web page is
+        unambiguous, but multiple unmarked tabs or explicit inactive-only
+        metadata are refused.
+        """
+        if not isinstance(tabs, list):
+            return None, "no-tabs"
+        cands = []
+        for ent in tabs:
+            if not cls._is_safari_web_tab(ent):
+                continue
+            pid = str(ent.get("page_id") or ent.get("page_key") or "").strip()
+            if not pid:
+                continue
+            if require_nonblank:
+                u = str(ent.get("url") or "")
+                if not u or u.startswith("about:"):
+                    continue
+            cands.append((ent, pid))
+        if not cands:
+            return None, "no-safari-web-tab"
+        marked = []
+        for ent, pid in cands:
+            keys = [k for k in ("active", "frontmost", "is_active",
+                                "is_frontmost") if k in ent]
+            if keys:
+                is_active = any(cls._tab_bool(ent.get(k)) for k in keys)
+                marked.append((ent, pid, is_active))
+        if marked:
+            act = [(e, p) for e, p, a in marked if a]
+            if len(act) == 1:
+                return act[0][1], "active"
+            if len(act) > 1:
+                return None, "ambiguous-active"
+            return None, "no-active-safari-tab"
+        if len(cands) == 1:
+            return cands[0][1], "single-safari"
+        return None, "ambiguous-safari"
+
+    @staticmethod
+    def _eval_output_ok(out, rc, err=""):
+        """Parse WebInspector eval stdout; only rc=0 + 'ok' is success.
+
+        `err:...` (returned by our wrapper) and command failures are not
+        committed navigations.  Accept raw or JSON-quoted "ok".
+        """
+        if rc != 0:
+            return False
+        text = (out or "").strip()
+        if not text:
+            return False
+        vals = [text]
+        lines = [ln.strip() for ln in text.splitlines() if ln.strip()]
+        if len(lines) > 1:
+            vals.append(lines[-1])
+        for val in vals:
+            for _ in range(3):
+                if not isinstance(val, str):
+                    break
+                stripped = val.strip()
+                try:
+                    obj = json.loads(stripped)
+                except Exception:
+                    break
+                if isinstance(obj, str):
+                    val = obj
+                elif isinstance(obj, dict):
+                    if obj.get("ok") is True:
+                        return True
+                    if "err" in obj or obj.get("ok") is False:
+                        return False
+                    break
+                else:
+                    break
+            if isinstance(val, str):
+                low = val.strip().lower()
+                if low.startswith("err:"):
+                    return False
+                if low == "ok":
+                    return True
+        return False
 
     @staticmethod
     def _has_chain_tab(tabs):
@@ -737,8 +928,9 @@ class AirBackend(object):
         """Open Safari tab overview and swipe the visible card(s) closed.
 
         iOS 27 Safari: the bottom-right Tabs button opens tab overview; a
-        left swipe on the card closes that tab.  The previous coordinate
-        sequence tapped reload/other chrome and never actually closed tabs.
+        left swipe on the card closes that tab.  Hold marker checked before
+        every HID; Tabs tap is retried boundedly; telemetry is re-queried so
+        we never blindly swipe when no chain tab remains.
         """
         def held():
             with _OPEN_GATE_LOCK:
@@ -748,14 +940,49 @@ class AirBackend(object):
         ty = env_float("W18_HID_TABS_Y", 0.918)
         card_y = env_float("W18_HID_TAB_CARD_Y", 0.4)
         swipes = max(1, min(10, env_int("W18_HID_TAB_SWIPES", 6)))
+        tap_tries = max(1, min(5, env_int("W18_HID_TAB_TAP_TRIES", 3)))
+        tap_delay = max(0.0, env_float("W18_HID_TAB_SETTLE_S", 1.2))
+        swipe_delay = max(0.0, env_float("W18_HID_TAB_SWIPE_DELAY_S", 1.0))
+        retry_delay = max(0.0, env_float("W18_HID_TAB_TAP_RETRY_S", 0.3))
         if held():
             return "held"
-        rc, _o, err = await self._hid("tap", "--x", str(tx), "--y", str(ty))
-        if steps is not None:
-            steps.append("%s tabs-tap rc=%s" % (label, rc))
+        # Pre-flight telemetry: if we can see the open tabs and none is a
+        # chain page, skip both the Tabs tap and the card swipes.
+        pre_tabs = None
+        try:
+            pre_tabs = await self._opened_tabs()
+        except Exception:
+            pre_tabs = None
+        if pre_tabs is not None and not self._has_chain_tab(pre_tabs):
+            if steps is not None:
+                steps.append("%s tabs-skip no-chain-tab" % label)
+            return ""
+        rc, _o, err = 1, "", "no attempt"
+        for attempt in range(1, tap_tries + 1):
+            if held():
+                return "held"
+            rc, _o, err = await self._hid(
+                "tap", "--x", str(tx), "--y", str(ty))
+            if steps is not None:
+                steps.append("%s tabs-tap%d rc=%s" % (label, attempt, rc))
+            if rc == 0:
+                break
+            if attempt < tap_tries and retry_delay:
+                await asyncio.sleep(retry_delay)
         if rc != 0:
             return "tabs-tap rc=%s %s" % (rc, (err or "").strip()[:100])
-        await asyncio.sleep(1.2)
+        if tap_delay:
+            await asyncio.sleep(tap_delay)
+        # After opening overview, only swipe when telemetry does not already
+        # confirm the chain tab is gone (None = unavailable: proceed bounded).
+        try:
+            cur_tabs = await self._opened_tabs()
+        except Exception:
+            cur_tabs = None
+        if cur_tabs is not None and not self._has_chain_tab(cur_tabs):
+            if steps is not None:
+                steps.append("%s swipe-skip no-chain-tab" % label)
+            return ""
         for i in range(swipes):
             if held():
                 return "held"
@@ -768,7 +995,14 @@ class AirBackend(object):
             if src[0] != 0:
                 return "close-swipe rc=%s %s" % (
                     src[0], (src[2] or "").strip()[:100])
-            await asyncio.sleep(1.0)
+            if swipe_delay:
+                await asyncio.sleep(swipe_delay)
+            try:
+                after = await self._opened_tabs()
+            except Exception:
+                after = None
+            if after is None or not self._has_chain_tab(after):
+                break
         return ""
 
     async def _blank_active_tab(self, steps=None):
@@ -826,7 +1060,122 @@ class AirBackend(object):
             return True
         return False
 
-    async def _prekill_close_all_tabs(self, run_label, steps=None, wait_s=24.0,
+    async def _wait_opened_tabs(self, timeout=2.0, poll=0.5):
+        deadline = time.time() + max(0.0, timeout)
+        while True:
+            tabs = await self._opened_tabs()
+            if tabs is not None or time.time() >= deadline:
+                return tabs
+            await asyncio.sleep(max(0.05, poll))
+
+    async def _eval_blank_tab(self, page_id, steps=None, label="eval-blank"):
+        """Navigate one Safari tab to about:blank via WebInspector eval."""
+        def held():
+            with _OPEN_GATE_LOCK:
+                return self._read_hold_marker() is not None or bool(_HELD_PAGES)
+
+        if held():
+            return "held"
+        expr = ("(()=>{try{location.replace('about:blank');return 'ok';}"
+                "catch(e){return 'err:'+String(e);}})()")
+        try:
+            argv = self._pmd_webinspector("eval", page_id, expr, "10")
+            rc, out, err = await self._exec(argv, 25)
+        except Exception as exc:
+            detail = "eval blank error: %s" % repr(exc)[:120]
+            if steps is not None:
+                steps.append("%s page=%s %s" % (label, page_id, detail))
+            return detail
+        ok = self._eval_output_ok(out, rc, err)
+        if steps is not None:
+            steps.append("%s page=%s rc=%s ok=%s"
+                         % (label, page_id, rc, ok))
+        if held():
+            return "held"
+        if ok:
+            return ""
+        return "eval blank page=%s rc=%s %s" % (
+            page_id, rc, (out or err or "").strip()[:100])
+
+    async def _eval_blank_chain_tabs(self, tabs, steps=None,
+                                     label="preclose", max_rounds=2,
+                                     recheck_wait=None):
+        """Blank Safari chain tabs via eval; fail to handled=False if unavailable.
+
+        Returns {handled, cleared, tabs, rounds, detail, held}.  `handled`
+        means at least one eval blank succeeded; callers fall back to the
+        bounded HID path only when WebInspector is unavailable or failed.
+        """
+        out = {"handled": False, "cleared": False, "tabs": tabs,
+               "rounds": 0, "detail": "", "held": False}
+
+        def held():
+            with _OPEN_GATE_LOCK:
+                return self._read_hold_marker() is not None or bool(_HELD_PAGES)
+
+        if held():
+            out.update({"held": True, "detail": "held"})
+            return out
+        if not self._has_chain_tab(tabs):
+            out.update({"handled": True, "cleared": True})
+            return out
+        if recheck_wait is None:
+            recheck_wait = max(0.0, env_float(
+                "W18_CLEAN_EVAL_BLANK_WAIT_S", 2.0))
+        cur = tabs
+        any_ok = False
+        last_detail = ""
+        for rnd in range(1, max(1, int(max_rounds)) + 1):
+            if held():
+                out.update({"held": True, "detail": "held"})
+                return out
+            targets = []
+            for ent in cur or []:
+                if not isinstance(ent, dict):
+                    continue
+                if not self._is_safari_web_tab(ent):
+                    continue
+                u = str(ent.get("url") or "")
+                if not u or u.startswith("about:"):
+                    continue
+                pid = str(ent.get("page_id") or ent.get("page_key")
+                          or "").strip()
+                if pid and pid not in targets:
+                    targets.append(pid)
+            if not targets:
+                last_detail = last_detail or "no Safari chain tab target"
+                break
+            out["rounds"] = rnd
+            round_ok = False
+            for pid in targets:
+                if held():
+                    out.update({"held": True, "detail": "held"})
+                    return out
+                detail = await self._eval_blank_tab(pid, steps, label)
+                if detail == "held":
+                    out.update({"held": True, "detail": "held"})
+                    return out
+                if detail:
+                    last_detail = detail
+                else:
+                    round_ok = True
+                    any_ok = True
+            if not round_ok:
+                break
+            fresh = await self._wait_opened_tabs(
+                timeout=recheck_wait, poll=0.25)
+            cur = [] if fresh is None else fresh
+            out["tabs"] = cur
+            if not self._has_chain_tab(cur):
+                out.update({"handled": True, "cleared": True, "detail": ""})
+                return out
+        out["handled"] = any_ok
+        out["cleared"] = not self._has_chain_tab(cur)
+        out["tabs"] = cur
+        out["detail"] = last_detail
+        return out
+
+    async def _prekill_close_all_tabs(self, run_label, steps=None, wait_s=6.0,
                                       max_rounds=2, settle_s=1.0,
                                       launch_timeout=25.0):
         """Close restored Safari tabs BEFORE pkill.
@@ -844,7 +1193,8 @@ class AirBackend(object):
                 return self._read_hold_marker() is not None or bool(_HELD_PAGES)
 
         out = {"ok": True, "launched": False, "rounds": 0, "tabs": None,
-               "detail": "", "cleared": False}
+               "detail": "", "cleared": False, "method": "",
+               "had_chain": False}
         if held():
             out.update({"ok": False, "detail": "held"})
             return out
@@ -883,14 +1233,39 @@ class AirBackend(object):
             await asyncio.sleep(0.5)
         if tabs is None:
             out["tabs"] = []
-            out["cleared"] = True
+            out["cleared"] = False
+            out["method"] = "unavailable"
             self.logline("FQ-PRECLOSE telemetry unavailable run=%s -- no "
                          "inspectable restored tab before kill" % run_label,
                          "FQ", 1)
             return out
         out["tabs"] = tabs
+        out["had_chain"] = self._has_chain_tab(tabs)
+        if not out["had_chain"]:
+            out["cleared"] = True
+            out["method"] = "none"
+            return out
+        # Primary path: blank Safari chain tabs via WebInspector eval (fast,
+        # no HID tab-overview ceremony).  Fall back to bounded HID close
+        # rounds only when WebInspector is unavailable or eval failed.
+        ev = await self._eval_blank_chain_tabs(
+            tabs, steps=steps, label="preclose-eval",
+            max_rounds=min(2, max_rounds))
+        if ev.get("held"):
+            out.update({"ok": False, "detail": "held"})
+            return out
+        tabs = ev.get("tabs") if ev.get("tabs") is not None else []
+        out["tabs"] = tabs
+        out["eval_rounds"] = ev.get("rounds", 0)
+        if ev.get("handled") and ev.get("cleared"):
+            out["cleared"] = True
+            out["method"] = "eval"
+            self.logline("FQ-PRECLOSE eval-blanked run=%s rounds=%d"
+                         % (run_label, ev.get("rounds", 0)), "FQ", 1)
+            return out
+        out["method"] = "hid"
         rounds = 0
-        while self._has_web_tab(tabs) and rounds < max_rounds:
+        while self._has_chain_tab(tabs) and rounds < max_rounds:
             if held():
                 out.update({"ok": False, "detail": "held"})
                 return out
@@ -903,13 +1278,7 @@ class AirBackend(object):
             if cf:
                 out["detail"] = cf
                 break
-            rdead = time.time() + 5.0
-            fresh = None
-            while True:
-                await asyncio.sleep(0.5)
-                fresh = await self._opened_tabs()
-                if fresh is not None or time.time() >= rdead:
-                    break
+            fresh = await self._wait_opened_tabs(timeout=5.0, poll=0.5)
             if fresh is None:
                 tabs = []
                 break
@@ -1007,10 +1376,10 @@ class AirBackend(object):
         new_timeout = max(0.0, env_float("W18_CLEAN_NEWPID_TIMEOUT", 25.0))
         poll_s = max(0.0, env_float("W18_CLEAN_POLL_S", 1.0))
         settle_s = max(0.0, env_float("W18_CLEAN_SETTLE_S", 2.0))
-        # Opened-tabs telemetry can be unavailable for many seconds after a
-        # relaunch (WebInspector attach races session restore); a wait this
-        # long is bounded and still far shorter than a failed run.
-        tabs_wait = max(0.0, env_float("W18_CLEAN_TABS_WAIT", 24.0))
+        # Opened-tabs telemetry can be unavailable briefly after a relaunch
+        # (WebInspector attach races session restore).  Keep this bounded
+        # and short; eval blanking/preclose already handled the common case.
+        tabs_wait = max(0.0, env_float("W18_CLEAN_TABS_WAIT", 6.0))
         refresh_s = max(0.0, env_float("W18_CLEAN_REFRESH_S", 2.0))
         preclose_rounds = max(1, min(16, env_int(
             "W18_CLEAN_PRECLOSE_ROUNDS", max(1, max_close))))
@@ -1046,7 +1415,7 @@ class AirBackend(object):
             if env_int("W18_CLEAN_SKIP_PRECLOSE", 0):
                 preclose = {"ok": True, "launched": False, "rounds": 0,
                             "tabs": [], "detail": "skipped",
-                            "cleared": True}
+                            "cleared": False}
             else:
                 preclose = await self._prekill_close_all_tabs(
                     run_label, steps=steps, wait_s=tabs_wait,
@@ -1077,7 +1446,16 @@ class AirBackend(object):
             # Background Safari (home swipe) so iOS persists the post-close
             # tab session before SIGKILL; otherwise relaunch can lazily
             # restore old chain tabs from the last flushed session snapshot.
-            if not env_int("W18_CLEAN_SKIP_PRECLOSE", 0) and env_int("W18_FQ_PRECLOSE_HOME", 1):
+            # Skip the ceremony when preclose already proved a clean session
+            # (no chain tab) or eval blanked the chain tabs in place.
+            preclose_clean = bool(
+                preclose.get("ok", True) and preclose.get("cleared")
+                and (not preclose.get("had_chain")
+                     or preclose.get("method") == "eval"))
+            home_swipe_ok = False
+            if (not env_int("W18_CLEAN_SKIP_PRECLOSE", 0)
+                    and env_int("W18_FQ_PRECLOSE_HOME", 1)
+                    and preclose.get("ok", True) and not preclose_clean):
                 with _OPEN_GATE_LOCK:
                     if self._read_hold_marker() is not None or _HELD_PAGES:
                         return {"ok": False, "verified": False,
@@ -1087,11 +1465,16 @@ class AirBackend(object):
                     "swipe", "--from-x", "0.5", "--from-y", "0.99",
                     "--to-x", "0.5", "--to-y", "0.5", "--steps", "20")
                 steps.append("preclose-home swipe rc=%s" % hrc)
-                self.logline("FQ-PRECLOSE home swipe rc=%s %s"
-                             % (hrc, (herr or "").strip()[:80]), "FQ", 1)
+                if hrc == 0:
+                    home_swipe_ok = True
+                    self.logline("FQ-PRECLOSE home swipe rc=0", "FQ", 1)
+                else:
+                    self.logline("FQ-PRECLOSE home swipe failed rc=%s %s"
+                                 % (hrc, (herr or "").strip()[:80]),
+                                 "FQ", 0)
             preclose_settle = max(0.0, env_float(
-                "W18_FQ_PRECLOSE_SETTLE_S", 8.0))
-            if preclose_settle and not env_int("W18_CLEAN_SKIP_PRECLOSE", 0):
+                "W18_FQ_PRECLOSE_SETTLE_S", 2.0))
+            if preclose_settle and home_swipe_ok:
                 await asyncio.sleep(preclose_settle)
             # KILL
             rc1, o1, e1 = await self._exec(
@@ -1176,14 +1559,19 @@ class AirBackend(object):
             # restored chain tab as soon as it appears, before it can finish
             # the chain and leave stale global-proof beacons behind.
             fresh_wait = max(0.0, env_float("W18_CLEAN_FRESH_WAIT_S", 0.0))
+            fresh_poll = max(0.05, env_float(
+                "W18_CLEAN_FRESH_POLL_S", 1.0))
             if fresh_wait:
                 deadline = time.time() + fresh_wait
                 preempts = 0
                 while time.time() < deadline:
-                    await asyncio.sleep(min(1.0, max(0.0, deadline - time.time())))
+                    await asyncio.sleep(min(
+                        fresh_poll, max(0.0, deadline - time.time())))
                     tv = await self._opened_tabs()
-                    if tv is None or not self._has_chain_tab(tv):
+                    if tv is None:
                         continue
+                    if not self._has_chain_tab(tv):
+                        break
                     preempts += 1
                     self.logline("FQ-TAB preempt restored chain tab run=%s "
                                  "cycle=%d pass=%d urls=%s"
@@ -1192,6 +1580,18 @@ class AirBackend(object):
                                              for e in tv
                                              if isinstance(e, dict))[:200]),
                                  "FQ", 0)
+                    ev = await self._eval_blank_chain_tabs(
+                        tv, steps=steps, label="preempt-eval-%d" % preempts,
+                        max_rounds=1)
+                    if ev.get("held"):
+                        return {"ok": False, "verified": False,
+                                "verdict": "HOLD_REFUSED", "held": True,
+                                "epoch": None, "detail": "hold marker appeared"}
+                    if ev.get("cleared"):
+                        self.logline("FQ-TAB preempt eval-blanked run=%s "
+                                     "cycle=%d pass=%d"
+                                     % (run_label, cycle, preempts), "FQ", 1)
+                        continue
                     cf = await self._close_tab_round(
                         "preempt-close-%d" % preempts, steps)
                     if cf == "held":
@@ -1204,13 +1604,7 @@ class AirBackend(object):
                                      "FQ", 0)
             if settle_s:
                 await asyncio.sleep(settle_s)
-            tabs = None
-            tdead = time.time() + tabs_wait
-            while True:
-                tabs = await self._opened_tabs()
-                if tabs is not None or time.time() >= tdead:
-                    break
-                await asyncio.sleep(0.5)
+            tabs = await self._wait_opened_tabs(timeout=tabs_wait, poll=0.5)
             rounds_done = 0
             telemetry_unavailable = False
             blank_needed = False
@@ -1245,6 +1639,25 @@ class AirBackend(object):
                                     ",".join(restored) or "-"), "FQ", 1)
             while (self._has_chain_tab(tabs)
                    and rounds_done < max_close):
+                # Prefer eval blanking for a restored tab; fall back to one
+                # bounded HID close round only if WebInspector is unavailable.
+                ev = await self._eval_blank_chain_tabs(
+                    tabs, steps=steps,
+                    label="fresh-eval-%d" % (rounds_done + 1), max_rounds=1)
+                if ev.get("held"):
+                    return {"ok": False, "verified": False,
+                            "verdict": "HOLD_REFUSED", "held": True,
+                            "epoch": None, "detail": "hold marker appeared"}
+                if ev.get("cleared"):
+                    tabs = ev.get("tabs") or []
+                    self.logline("FQ-TAB eval-blanked restored chain tab "
+                                 "run=%s cycle=%d" % (run_label, cycle),
+                                 "FQ", 1)
+                    break
+                if ev.get("tabs") is not None:
+                    tabs = ev.get("tabs")
+                if not self._has_chain_tab(tabs):
+                    break
                 rounds_done += 1
                 close_fail = await self._close_tab_round(
                     "close-round-%d" % rounds_done, steps)
@@ -1258,14 +1671,8 @@ class AirBackend(object):
                 # Post-close refresh: poll to the bounded deadline so a
                 # transient telemetry gap cannot leave stale pre-close tabs
                 # driving the next round decision.
-                rdead = time.time() + refresh_s
-                fresh = None
-                while True:
-                    if refresh_s > 0:
-                        await asyncio.sleep(min(0.5, refresh_s))
-                    fresh = await self._opened_tabs()
-                    if fresh is not None or time.time() >= rdead:
-                        break
+                fresh = await self._wait_opened_tabs(
+                    timeout=refresh_s, poll=0.5)
                 if fresh is None:
                     # Last tab closed / Start Page: opened-tabs can error
                     # when there is no inspectable web page left.  The old
@@ -1409,6 +1816,70 @@ class AirBackend(object):
                 "detail": ("restored/extra tab(s): " + ",".join(bad))
                 if bad else ""}
 
+    @staticmethod
+    def _url_is_chain_page(u, expected=""):
+        u = str(u or "").strip()
+        if not u or u.lower().startswith("about:"):
+            return False
+        try:
+            pu = urllib.parse.urlsplit(u)
+        except Exception:
+            return False
+        if expected:
+            try:
+                pe = urllib.parse.urlsplit(str(expected))
+            except Exception:
+                pe = None
+            if pe:
+                if (pu.hostname and pe.hostname
+                        and pu.hostname == pe.hostname):
+                    return True
+                if pu.path and pe.path and pu.path == pe.path:
+                    return True
+        low = u.lower()
+        return ("w18-gcquiet4-gck-quiet2-pq.html" in low
+                or pu.path in ("/", "/r", "/r/"))
+
+    async def bk_live_chain_check(self, url=""):
+        """Read-only hold integrity check: live WebContent + Safari chain tab."""
+        out = {"ok": False, "url": "", "tabs": None, "wc_pids": [],
+               "chain_tabs": [], "detail": ""}
+        try:
+            wc_text = await self._proc_wc_text()
+        except Exception as exc:
+            out["detail"] = "wc check error: %r" % (exc,)
+            return out
+        wc = self._wc_pid_list(wc_text)
+        out["wc_pids"] = wc
+        if not wc:
+            out["detail"] = "no live WebContent process"
+            return out
+        tabs = await self._opened_tabs()
+        out["tabs"] = tabs
+        if tabs is None:
+            out["detail"] = "opened-tabs unavailable"
+            return out
+        hits = []
+        for ent in tabs:
+            if not isinstance(ent, dict):
+                continue
+            if not self._is_safari_web_tab(ent):
+                continue
+            tu = str(ent.get("url") or "")
+            if not self._url_is_chain_page(tu, url):
+                continue
+            hits.append(ent)
+        out["chain_tabs"] = [
+            {"page_id": str(e.get("page_id") or e.get("page_key") or ""),
+             "url": str(e.get("url") or ""),
+             "title": str(e.get("title") or "")}
+            for e in hits]
+        if not hits:
+            out["detail"] = "no live Safari chain page"
+            return out
+        out.update({"ok": True, "url": str(hits[0].get("url") or "")})
+        return out
+
     async def bk_fresh(self, run):
         """Compatibility wrapper over bk_clean_start (legacy tuple result)."""
         res = await self.bk_clean_start(run)
@@ -1536,7 +2007,7 @@ class AirBackend(object):
                "page_id": "", "detail": ""}
         with _OPEN_GATE_LOCK:
             if self._read_hold_marker() is not None or _HELD_PAGES:
-                rec.update({"verdict": "HOLD_REFUSED",
+                rec.update({"verdict": "HOLD_REFUSED", "state": "HELD",
                             "detail": "valid hold marker exists"})
                 return rec
         page_id = ""
@@ -1544,26 +2015,18 @@ class AirBackend(object):
             tabs = await self._opened_tabs()
         except Exception:
             tabs = None
-        if isinstance(tabs, list):
-            for ent in tabs:
-                if not isinstance(ent, dict):
-                    continue
-                pt = ent.get("page_type")
-                if pt and pt != "web_page":
-                    continue
-                u = str(ent.get("url") or "")
-                if u and not u.startswith("about:"):
-                    page_id = str(ent.get("page_id") or ent.get("page_key")
-                                  or "")
-                    break
+        page_id, why = self._select_safari_tab(tabs, require_nonblank=True)
         if not page_id:
-            page_id = "1"
+            rec["detail"] = "no Safari chain tab to reload (%s)" % why
+            rec["verdict"] = "NO_NAV"
+            self.logline("RELOAD refused %s" % rec["detail"], "OPEN", 0)
+            return rec
         rec["page_id"] = page_id
         expr = ("(()=>{try{location.reload();return 'ok';}"
                 "catch(e){return 'err:'+String(e);}})()")
         with _OPEN_GATE_LOCK:
             if self._read_hold_marker() is not None or _HELD_PAGES:
-                rec.update({"verdict": "HOLD_REFUSED",
+                rec.update({"verdict": "HOLD_REFUSED", "state": "HELD",
                             "detail": "hold marker appeared before reload"})
                 return rec
         try:
@@ -1571,13 +2034,17 @@ class AirBackend(object):
                 self._pmd_webinspector("eval", page_id, expr, "10"), 25)
         except Exception as exc:
             rec["detail"] = repr(exc)[:160]
+            rec["verdict"] = "NO_NAV"
             self.logline("RELOAD eval error %s" % rec["detail"], "OPEN", 0)
             return rec
-        rec["ok"] = (rc == 0)
         rec["rc"] = rc
         rec["detail"] = (out or err or "").strip()[:200]
-        self.logline("RELOAD same-page eval page_id=%s rc=%s %s"
-                     % (page_id, rc, rec["detail"][:100]), "OPEN", 0)
+        rec["ok"] = self._eval_output_ok(out, rc, err)
+        if not rec["ok"]:
+            rec["verdict"] = "NO_NAV"
+        self.logline("RELOAD same-page eval page_id=%s rc=%s ok=%s %s"
+                     % (page_id, rc, rec["ok"], rec["detail"][:100]),
+                     "OPEN", 0)
         return rec
 
     async def bk_open_url(self, url, run=None):
@@ -1640,106 +2107,166 @@ class AirBackend(object):
             return rec
         if mode == "eval":
             verify_s = max(0.0, env_float("W18_OPEN_VERIFY_S", 20.0))
-            # Navigate the existing Safari page via WebInspector instead of
-            # HID address-bar typing.  This avoids address-bar autocomplete /
-            # top-hit preload and session-restore residue that otherwise
-            # spawns a second chain page during typing.
-            tabs = await self._opened_tabs()
-            page_id = ""
-            if isinstance(tabs, list):
-                for ent in tabs:
-                    if not isinstance(ent, dict):
-                        continue
-                    pt = ent.get("page_type")
-                    if pt and pt not in ("web_page", "web"):
-                        continue
-                    pid = str(ent.get("page_id") or ent.get("page_key") or "")
-                    if pid:
-                        page_id = pid
-                        break
-            if not page_id:
-                page_id = "1"
-            rec["mode"] = "eval"
-            rec["page_id"] = page_id
-            rec["attempt"] = 1
-            rec["state"] = "IDLE"
-            if not self._open_guard(rec):
-                return rec
-            ev_off = self._open_event_offset()
-            try:
-                b_off = os.path.getsize(self._beacons_path())
-            except OSError:
-                b_off = 0
-            rec["state"] = "COMMITTED"
-            rec["committed_at"] = round(time.time(), 3)
-            expr = ("(()=>{try{location.href=%s;return 'ok';}"
-                    "catch(e){return 'err:'+String(e);}})()" % json.dumps(url))
-            rc, out, err = await self._exec(
-                self._pmd_webinspector("eval", page_id, expr, "10"), 25)
-            if rc != 0:
-                rec.update({"ok": False, "seen": False,
-                            "verdict": "NO_NAV", "state": "NO_NAV",
-                            "detail": "eval rc=%s %s" % (
-                                rc, (out or err or "").strip()[:120])})
-                self.logline("OPEN eval failed page_id=%s rc=%s %s"
-                             % (page_id, rc, rec["detail"][:100]), "OPEN", 0)
-                return rec
-            rec["state"] = "VERIFYING"
-            t0 = time.time()
-            rows = []
-            verdict = "IN_FLIGHT"
-            cur_off = ev_off
-            while True:
-                if not self._open_guard(rec):
-                    break
-                cur_off, new_rows = self._read_open_events(cur_off)
-                if new_rows:
-                    rows.extend(new_rows)
-                beacon_seen = self._beacon_seen(b_off)
-                elapsed = time.time() - t0
-                had_ev = bool(rows) or bool(
-                    self._open_event_offset() > ev_off)
-                verdict = open_gate_verdict(
-                    rows, expected_digest, beacon_seen, elapsed,
-                    verify_s, had_event_file=had_ev)
-                if verdict in ("NAV_WRONG_PARAMS", "VERIFIED"):
-                    break
-                if elapsed >= verify_s:
-                    break
-                await asyncio.sleep(0.05)
-            rec["verdict"] = verdict
-            rec["state"] = verdict
-            if verdict == "VERIFIED":
-                rec["ok"] = True
-                rec["seen"] = True
-                rec["held_registered"] = True
-                rec["epoch"] = getattr(self, "_last_epoch", None)
-                self.logline("OPEN-GATE VERIFIED attempt=1 mode=eval digest=%s"
-                             % expected_digest[:12], "OPEN", 1)
-            else:
-                rec["ok"] = False
-                rec["seen"] = bool(rows)
-                if verdict == "IN_FLIGHT":
-                    rec["verdict"] = "NAV_NO_BEACON"
-                self._needs_fq = True
-                rec["fq_required"] = True
-                self.logline("OPEN-GATE %s (eval fail closed; verified FQ "
-                             "required)" % rec["verdict"], "OPEN", 0)
-            self.logline(
-                "OPEN mode=eval ok=%s seen=%s verdict=%s page_id=%s len=%d "
-                "url=%s %s"
-                % (rec["ok"], rec["seen"], rec.get("verdict"), page_id,
-                   rec["url_len"], url, rec.get("detail") or "ok"),
-                "OPEN", 0)
-            if run:
+            attempts = max(1, min(6, env_int("W18_OPEN_ATTEMPTS", 3)))
+            retry_delay = max(0.0, env_float("W18_OPEN_RETRY_S", 0.5))
+            # Navigate an existing Safari web page via WebInspector instead
+            # of HID address-bar typing.  This avoids address-bar
+            # autocomplete/top-hit preload and session-restore residue that
+            # otherwise spawns a second chain page during typing.
+            steps = []
+
+            def write_log(step_list):
+                if not run:
+                    return
                 try:
                     os.makedirs(run, exist_ok=True)
                     with open(os.path.join(run, "open.log"), "a",
                               encoding="utf-8") as fh:
                         fh.write("%s %s\n" % (_stream.stamp(), json.dumps(
-                            dict(rec, steps=[]), sort_keys=True)))
+                            dict(rec, steps=list(step_list or [])),
+                            sort_keys=True)))
                 except OSError:
                     pass
+
+            rec["mode"] = "eval"
+            rec["steps"] = None
+            held_refused = False
+            for attempt in range(1, attempts + 1):
+                rec["attempt"] = attempt
+                rec["state"] = "IDLE"
+                rec["seen"] = None
+                rec["fq_required"] = False
+                if not self._open_guard(rec):
+                    held_refused = True
+                    break
+                try:
+                    tabs = await self._opened_tabs()
+                except Exception:
+                    tabs = None
+                page_id, why = self._select_safari_tab(tabs)
+                if not page_id:
+                    rec.update({
+                        "ok": False, "seen": False, "page_id": "",
+                        "verdict": "NO_NAV", "state": "NO_NAV",
+                        "detail": "no Safari web_page tab (%s)" % why})
+                    steps.append("attempt%d select-failed %s"
+                                 % (attempt, why))
+                    self.logline("OPEN eval attempt %d/%d select failed: %s"
+                                 % (attempt, attempts, why), "OPEN", 0)
+                    if attempt < attempts:
+                        if retry_delay:
+                            await asyncio.sleep(retry_delay)
+                        continue
+                    break
+                rec["page_id"] = page_id
+                rec["state"] = "IDLE"
+                if not self._open_guard(rec):
+                    held_refused = True
+                    break
+                ev_off = self._open_event_offset()
+                try:
+                    b_off = os.path.getsize(self._beacons_path())
+                except OSError:
+                    b_off = 0
+                expr = ("(()=>{try{location.href=%s;return 'ok';}"
+                        "catch(e){return 'err:'+String(e);}})()"
+                        % json.dumps(url))
+                try:
+                    rc, out, err = await self._exec(
+                        self._pmd_webinspector("eval", page_id, expr, "10"),
+                        25)
+                except Exception as exc:
+                    rc, out, err = 1, "", repr(exc)
+                tail = (out or err or "").strip()[:160]
+                if not self._eval_output_ok(out, rc, err):
+                    rec.update({
+                        "ok": False, "seen": False, "verdict": "NO_NAV",
+                        "state": "NO_NAV",
+                        "detail": "eval rc=%s %s (not committed)"
+                                  % (rc, tail)})
+                    rec.pop("committed_at", None)
+                    steps.append("attempt%d eval page=%s rc=%s not-committed"
+                                 % (attempt, page_id, rc))
+                    self.logline("OPEN eval attempt %d/%d failed page_id=%s "
+                                 "rc=%s %s (not committed)"
+                                 % (attempt, attempts, page_id, rc,
+                                    rec["detail"][:100]), "OPEN", 0)
+                    if attempt < attempts:
+                        if retry_delay:
+                            await asyncio.sleep(retry_delay)
+                        continue
+                    break
+                # Eval reported success: the navigation is committed now.
+                rec["state"] = "COMMITTED"
+                rec["committed_at"] = round(time.time(), 3)
+                rec["detail"] = ""
+                rec["verdict"] = ""
+                steps.append("attempt%d eval page=%s rc=%s committed"
+                             % (attempt, page_id, rc))
+                rec["state"] = "VERIFYING"
+                t0 = time.time()
+                rows = []
+                verdict = "IN_FLIGHT"
+                cur_off = ev_off
+                while True:
+                    if not self._open_guard(rec):
+                        held_refused = True
+                        break
+                    cur_off, new_rows = self._read_open_events(cur_off)
+                    if new_rows:
+                        rows.extend(new_rows)
+                    beacon_seen = self._beacon_seen(b_off)
+                    elapsed = time.time() - t0
+                    had_ev = bool(rows) or bool(
+                        self._open_event_offset() > ev_off)
+                    verdict = open_gate_verdict(
+                        rows, expected_digest, beacon_seen, elapsed,
+                        verify_s, had_event_file=had_ev)
+                    if verdict in ("NAV_WRONG_PARAMS", "VERIFIED"):
+                        break
+                    if elapsed >= verify_s:
+                        break
+                    await asyncio.sleep(0.05)
+                if held_refused:
+                    break
+                rec["verdict"] = verdict
+                rec["state"] = verdict
+                if verdict == "VERIFIED":
+                    rec["ok"] = True
+                    rec["seen"] = True
+                    rec["held_registered"] = True
+                    rec["epoch"] = getattr(self, "_last_epoch", None)
+                    self.logline("OPEN-GATE VERIFIED attempt=%d mode=eval "
+                                 "digest=%s"
+                                 % (attempt, expected_digest[:12]),
+                                 "OPEN", 1)
+                else:
+                    rec["ok"] = False
+                    rec["seen"] = bool(rows)
+                    if verdict == "IN_FLIGHT":
+                        rec["verdict"] = "NAV_NO_BEACON"
+                        rec["state"] = rec["verdict"]
+                    # The eval navigation committed but no verified proof:
+                    # fail closed and require a clean start before another
+                    # open in this Safari.
+                    self._needs_fq = True
+                    rec["fq_required"] = True
+                    self.logline("OPEN-GATE %s (eval committed fail closed; "
+                                 "verified FQ required)" % rec["verdict"],
+                                 "OPEN", 0)
+                break
+            if not held_refused and not rec.get("verdict"):
+                rec.update({"ok": False, "seen": False,
+                            "verdict": "NO_NAV", "state": "NO_NAV"})
+            rec.pop("steps", None)
+            self.logline(
+                "OPEN mode=eval attempt=%s ok=%s seen=%s verdict=%s "
+                "state=%s page_id=%s len=%d url=%s %s"
+                % (rec.get("attempt"), rec.get("ok"), rec.get("seen"),
+                   rec.get("verdict"), rec.get("state"),
+                   rec.get("page_id") or "-", rec["url_len"], url,
+                   rec.get("detail") or "ok"), "OPEN", 0)
+            write_log(steps)
             return rec
         x = env_float("W18_HID_URLBAR_X", 0.5)
         y = env_float("W18_HID_URLBAR_Y", 0.94)

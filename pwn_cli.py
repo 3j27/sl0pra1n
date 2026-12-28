@@ -1402,6 +1402,42 @@ def _epoch_num(v):
         return None
 
 
+def _filter_rows_from_epoch(rows, epoch):
+    """Keep rows from the verified epoch onward (proof boundary).
+
+    Timestamp-less or malformed rows stay visible: legacy/test beacon fixtures
+    omit timestamps, and a row we cannot place must never be silently hidden.
+    An unparseable/missing epoch disables the filter (fail open to existing
+    behaviour rather than dropping all evidence).
+    """
+    ep = _epoch_num(epoch)
+    if ep is None:
+        return list(rows or [])
+    out = []
+    for ev in rows or []:
+        if not isinstance(ev, dict):
+            out.append(ev)
+            continue
+        ts = _epoch_num(ev.get("ts"))
+        if ts is None or ts >= ep:
+            out.append(ev)
+    return out
+
+
+def _recover_reload_retries():
+    """Bounded acquisition reload tolerance; default 0 = fail fast.
+
+    Non-numeric/negative env values degrade to 0 rather than raising.
+    """
+    raw = os.environ.get("W18_RECOVER_RELOAD_RETRIES")
+    if raw is None or not str(raw).strip():
+        return 0
+    try:
+        return max(0, int(float(str(raw).strip())))
+    except (TypeError, ValueError):
+        return 0
+
+
 def hold_reconcile_marker(data_dir, marker, wc_pids=None, now=None,
                           fresh_s=120.0):
     """Decide what to do with an existing structured hold marker.
@@ -2423,6 +2459,24 @@ class RecoveryRunner(object):
         except Exception as exc:
             return {"ok": False, "detail": repr(exc)[:160]}
 
+    async def _live_chain_check(self, url=""):
+        """Read-only proof integrity check: live WebContent + chain tab."""
+        bk = self._bk_get()
+        fn = getattr(bk, "bk_live_chain_check", None)
+        if fn is None:
+            return {"ok": True, "skipped": True,
+                    "detail": "backend has no live chain check"}
+        try:
+            try:
+                r = fn(url=url)
+            except TypeError:
+                r = fn(url)
+            if hasattr(r, "__await__"):
+                r = await r
+            return r if isinstance(r, dict) else {"ok": bool(r)}
+        except Exception as exc:
+            return {"ok": False, "detail": repr(exc)[:160]}
+
     async def _snapshot_crash(self, run_dir, label):
         """Crash baseline snapshot after verified FQ / verified open."""
         bk = self._bk_get()
@@ -2877,7 +2931,14 @@ class RecoveryRunner(object):
             rec.update({"verdict": "BOOT_MISMATCH", "state": "BOOT_MISMATCH",
                         "detail": "BootSessionID unreadable"})
             return rec
-        run_dir = os.path.join(self.runs, "pass-%d" % pass_no)
+        stamp = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(now0))
+        base_run = "pass-%d-%s-%d" % (pass_no, stamp, os.getpid())
+        run_dir = os.path.join(self.runs, base_run)
+        suffix = 1
+        while os.path.exists(run_dir):
+            suffix += 1
+            run_dir = os.path.join(self.runs, "%s-%d" % (base_run, suffix))
+        rec["run_dir"] = run_dir
         try:
             os.makedirs(run_dir, exist_ok=True)
         except OSError:
@@ -2888,12 +2949,26 @@ class RecoveryRunner(object):
                                     tail_bytes=GLOBAL_BEACON_TAIL_BYTES)
         global_rows = self._rows_since_boot(global_tail.read(), boot_since)
 
-        def finish_global(proof, why):
+        async def finish_global(proof, why, url=""):
+            live = await self._live_chain_check(url or rec.get("url") or "")
+            if not live.get("ok"):
+                rec["proof"] = proof
+                rec["proof_stale"] = live
+                rec["state"] = "HOLD_PROOF"
+                rec["verdict"] = "PROOF_STALE"
+                rec["detail"] = ("global proof stale: %s"
+                                 % (live.get("detail") or "no live chain page"))
+                self._log("WARN", "PASS %d PROOF_STALE %s -- refusing "
+                          "HOLD_OK without live chain page"
+                          % (pass_no, rec["detail"]))
+                return None
+            rec["live_chain"] = live
             rec["proof"] = proof
             ep, ver = self._latest_fq()
             if ep is None:
+                ep = rec.get("epoch")
+            if ep is None:
                 ep = now0
-                ver = True
             rec["epoch"] = ep
             rec["verified_fq"] = True
             rec["state"] = "HOLD_PROOF"
@@ -2901,16 +2976,21 @@ class RecoveryRunner(object):
             rec["detail"] = why
             rec["global_success"] = True
             self._log("RECOVER", "PASS %d HOLD_OK (global chain success, "
-                      "level=%s)" % (pass_no, proof.get("verified_level")))
+                      "level=%s live=%s)"
+                      % (pass_no, proof.get("verified_level"),
+                         live.get("url") or "ok"))
             self._announce_chain_complete(proof, why)
             return rec
 
         # Global success recognition BEFORE any device action: a chain that
         # already completed (even from a restored tab / pre-open page) is
-        # accepted without driving or rebooting anything.
+        # accepted without driving or rebooting anything, but only with a
+        # live chain page still present.
         proof0 = self._pass_proof(global_rows, run_dir, now0)
         if isinstance(proof0, dict) and proof0.get("ok"):
-            return finish_global(proof0, "global chain proof (pre-open)")
+            done0 = await finish_global(proof0, "global chain proof (pre-open)")
+            if done0 is not None:
+                return done0
         no_pre_open = bool(_ropt(self.opts, "no_pre_open", False))
         if no_pre_open:
             rec["pre_open_bypass_rejected"] = True
@@ -2942,17 +3022,13 @@ class RecoveryRunner(object):
         # the pass; restored-tab beacons emitted while FQ was closing tabs
         # must not turn into a phantom HOLD_OK with no live page.
         ep_floor = rec.get("epoch")
-        if ep_floor is not None:
-            try:
-                ep_floor = float(ep_floor)
-                global_rows = [
-                    ev for ev in global_rows
-                    if (_ts_epoch(ev.get("ts") or "") or 0) >= ep_floor]
-            except (TypeError, ValueError):
-                pass
+        global_rows = _filter_rows_from_epoch(global_rows, ep_floor)
         proof_pre = self._pass_proof(global_rows, run_dir, self.now())
         if isinstance(proof_pre, dict) and proof_pre.get("ok"):
-            return finish_global(proof_pre, "global chain proof (post-FQ)")
+            done_pre = await finish_global(
+                proof_pre, "global chain proof (post-FQ)")
+            if done_pre is not None:
+                return done_pre
         marker_now = hold_read_marker(self.data)
         if marker_now:
             rec.update({"verdict": "HOLD_MARKER", "state": "HOLD_MARKER",
@@ -3055,21 +3131,20 @@ class RecoveryRunner(object):
             # discard a chain that completed in the log.
             if all(ps["gates"].values()) or any(
                     ev.get("stage") == "pl/phasec" for ev in evs):
-                proof = self._pass_proof(global_rows, run_dir, now, url=url)
+                proof = self._pass_proof(
+                    _filter_rows_from_epoch(global_rows, ep_floor),
+                    run_dir, now, url=url)
                 if isinstance(proof, dict) and proof.get("ok"):
-                    rec["proof"] = proof
-                    rec.update({"verdict": "HOLD_OK",
-                                "state": "HOLD_PROOF"})
-                    self._hold_tail = global_tail
-                    self._hold_page_pt = pt
-                    self._hold_page_base = (
-                        int(ps.get("page_gets") or 0),
-                        int(ps.get("page_reloads") or 0),
-                        int(ps.get("page_opens") or 0),
-                        ps.get("page_epoch"))
-                    self._log("RECOVER", "PASS %d HOLD_OK level=%s"
-                              % (pass_no, proof.get("verified_level")))
-                    self._announce_chain_complete(proof, "global chain success")
+                    done = await finish_global(
+                        proof, "global chain success", url=url)
+                    if done is not None:
+                        self._hold_tail = global_tail
+                        self._hold_page_pt = pt
+                        self._hold_page_base = (
+                            int(ps.get("page_gets") or 0),
+                            int(ps.get("page_reloads") or 0),
+                            int(ps.get("page_opens") or 0),
+                            ps.get("page_epoch"))
                     break
             sample = None
             if pt is not None:
@@ -3127,9 +3202,9 @@ class RecoveryRunner(object):
                               % (pass_no, ps["page_gets"],
                                  ps["page_reloads"]))
                 elif reload_now:
-                    max_rr = int(os.environ.get(
-                        "W18_RECOVER_RELOAD_RETRIES", "6") or "6")
+                    max_rr = _recover_reload_retries()
                     can_retry = (not ps.get("held") and not ps.get("fired")
+                                 and not ps.get("fq_done")
                                  and not any(ps["gates"].values())
                                  and int(ps.get("recover_reloads") or 0)
                                  < max_rr)
@@ -3177,20 +3252,21 @@ class RecoveryRunner(object):
                     ps["gates_t"] = now
                     self._log("RECOVER", "PASS %d GATES -> waiting for "
                               "hold proof" % pass_no)
-                proof = self._pass_proof(global_rows, run_dir, now, url=url)
+                proof = self._pass_proof(
+                    _filter_rows_from_epoch(global_rows, ep_floor),
+                    run_dir, now, url=url)
                 rec["proof"] = proof
                 if isinstance(proof, dict) and proof.get("ok"):
-                    rec.update({"verdict": "HOLD_OK", "state": "HOLD_PROOF"})
-                    self._hold_tail = global_tail
-                    self._hold_page_pt = pt
-                    self._hold_page_base = (
-                        int(ps.get("page_gets") or 0),
-                        int(ps.get("page_reloads") or 0),
-                        int(ps.get("page_opens") or 0),
-                        ps.get("page_epoch"))
-                    self._log("RECOVER", "PASS %d HOLD_OK level=%s"
-                              % (pass_no, proof.get("verified_level")))
-                    self._announce_chain_complete(proof)
+                    done = await finish_global(
+                        proof, "global chain success (gates)", url=url)
+                    if done is not None:
+                        self._hold_tail = global_tail
+                        self._hold_page_pt = pt
+                        self._hold_page_base = (
+                            int(ps.get("page_gets") or 0),
+                            int(ps.get("page_reloads") or 0),
+                            int(ps.get("page_opens") or 0),
+                            ps.get("page_epoch"))
                     break
                 if now - ps["gates_t"] >= self.proof_timeout_s:
                     rec.update({"verdict": "PROOF_FAIL",
@@ -4130,6 +4206,18 @@ class RecoveryRunner(object):
                         url=rec.get("url"),
                         boot=rec.get("boot"),
                         **_rec_extra(rec, ("proof", "url", "boot"))))
+                    if bool(_ropt(self.opts, "once", False)):
+                        if self.hold_after_ok:
+                            self._log(
+                                "RECOVER", "--once: one recovery pass only; "
+                                "integrated listener keeps serving the held "
+                                "page until Ctrl-C/loss (no auto-recovery "
+                                "after hold loss)")
+                        else:
+                            self._log(
+                                "RECOVER", "--once: exiting after HOLD_OK "
+                                "(single pass; no auto-recovering hold; "
+                                "rerun without --once for continuous hold)")
                     if self.hold_after_ok:
                         lost = await self._hold_live(rec)
                         if lost:
@@ -4537,7 +4625,11 @@ def cmd_recover(fg, argv):
                    help="compatibility no-op: recover is always "
                         "full-chain-first (the probeD gate was removed)")
     p.add_argument("--once", action="store_true",
-                   help="one pass only (--max-passes 1)")
+                   help="one pass only (--max-passes 1): with "
+                        "--attach-server it exits after HOLD_OK and does not "
+                        "keep an auto-recovering hold alive; integrated mode "
+                        "still serves the held page until Ctrl-C/loss. Run "
+                        "without --once for continuous hold/recovery")
     p.add_argument("--max-passes", type=int, default=None, metavar="N",
                    help="bounded passes (default: unbounded; 0 = unbounded; "
                         "N > 0 = stop after N passes)")

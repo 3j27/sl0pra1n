@@ -940,6 +940,10 @@ def test_clean_start_policy(tmp):
             "W18_CLEAN_CLOSE_ROUNDS": "2", "W18_CLEAN_CYCLES": "2",
             "W18_HID_CLOSE_TAB_DELAY": "0", "W18_HID_START_DELAY": "0",
             "W18_HID_STEP_DELAY": "0", "W18_SKIP_FQ": "",
+            "W18_FQ_PRECLOSE_SETTLE_S": "0",
+            "W18_CLEAN_EVAL_BLANK_WAIT_S": "0",
+            "W18_HID_TAB_SETTLE_S": "0", "W18_HID_TAB_SWIPE_DELAY_S": "0",
+            "W18_HID_TAB_TAP_RETRY_S": "0", "W18_HID_TAB_SWIPES": "2",
         })
         sink = types.SimpleNamespace(emit=lambda *a, **k: None)
         # happy path: kill/zero/launch/new pid/tab clean/epoch published
@@ -1004,11 +1008,11 @@ def test_clean_start_policy(tmp):
            r6.get("parked") and bk6.parked and r6.get("cycles") == 2,
            "clean-start: restored tabs after bounded cycles -> PARK + "
            "operator-visible blocked state (never unbounded FQ loop)")
-        hid_taps = [c for c in bk6.calls if c and c[0] == "hid" and
-                    len(c) > 1 and c[1] == "tap"]
-        ok(len(hid_taps) == 8,
+        tabs_taps = [c for c in bk6.calls if c[:5] ==
+                     ["hid", "tap", "--x", "0.85", "--y"]]
+        ok(len(tabs_taps) == 4,
            "clean-start: close rounds bounded to <=2 per cycle x 2 cycles "
-           "(4 rounds = 8 approved taps)")
+           "(4 tab-overview taps)")
         cfg7 = _clean_cfg(tmp, "clean_tabs_ok")
         bk7 = _CleanBk(cfg7, sink, tabs=[chain, blank])
         r7 = asyncio.run(bk7.bk_clean_start(run=os.path.join(cfg7.runs, "ct7a")))
@@ -1063,11 +1067,11 @@ def test_clean_start_policy(tmp):
            any("oldtag" in str(u) for u in (r14.get("remaining") or [])),
            "clean-start: restored old chain page tab is detected and "
            "bounded-closed (park + block per policy)")
-        taps14 = [c for c in bk14.calls if c and c[0] == "hid" and
-                  len(c) > 1 and c[1] == "tap"]
-        ok(len(taps14) == 8,
+        taps14 = [c for c in bk14.calls if c[:5] ==
+                  ["hid", "tap", "--x", "0.85", "--y"]]
+        ok(len(taps14) == 4,
            "clean-start: restored chain page tab close stays bounded "
-           "(<=2 rounds per cycle x 2 cycles = 8 approved taps)")
+           "(<=2 rounds per cycle x 2 cycles = 4 tab-overview taps)")
         # pre-kill close-all: restored chain tab is closed BEFORE pkill so
         # the fresh launch starts with no restored chain page
         cfg15 = _clean_cfg(tmp, "clean_preclose")
@@ -1388,6 +1392,257 @@ def test_open_gate_matrix(tmp):
         os.environ.update(old)
 
 
+class _EvalCleanBk(_CleanBk):
+    """_CleanBk whose WebInspector eval helper is fakeable offline."""
+
+    def __init__(self, cfg, sink, eval_out="ok", **sc):
+        super(_EvalCleanBk, self).__init__(cfg, sink, **sc)
+        self.eval_out = eval_out
+        self.eval_calls = []
+
+    def _pmd_webinspector(self, action, *args, timeout=15):
+        return ["eval-helper", str(action)] + [str(a) for a in args]
+
+    async def _exec(self, argv, timeout=120):
+        if argv and argv[0] == "eval-helper":
+            self.calls.append(list(argv))
+            if len(argv) > 1 and argv[1] == "eval":
+                self.eval_calls.append(list(argv))
+                return 0, self.eval_out, ""
+            return 0, "[]", ""
+        return await super(_EvalCleanBk, self)._exec(argv, timeout)
+
+
+def test_eval_blank_fq(tmp):
+    old = dict(os.environ)
+    try:
+        os.environ.update({
+            "W18_CLEAN_SETTLE_S": "0", "W18_CLEAN_TABS_WAIT": "0",
+            "W18_CLEAN_REFRESH_S": "0", "W18_CLEAN_POLL_S": "0",
+            "W18_CLEAN_ZERO_TIMEOUT": "0", "W18_CLEAN_NEWPID_TIMEOUT": "0",
+            "W18_CLEAN_CLOSE_ROUNDS": "2", "W18_CLEAN_CYCLES": "2",
+            "W18_HID_CLOSE_TAB_DELAY": "0", "W18_HID_START_DELAY": "0",
+            "W18_HID_STEP_DELAY": "0", "W18_SKIP_FQ": "",
+            "W18_FQ_PRECLOSE_SETTLE_S": "0",
+            "W18_CLEAN_EVAL_BLANK_WAIT_S": "0",
+            "W18_HID_TAB_SETTLE_S": "0", "W18_HID_TAB_SWIPE_DELAY_S": "0",
+            "W18_HID_TAB_TAP_RETRY_S": "0",
+        })
+        sink = types.SimpleNamespace(emit=lambda *a, **k: None)
+        chain_s = [{"page_id": "2", "page_key": "2",
+                    "page_type": "web_page",
+                    "bundle": "com.apple.mobilesafari", "app": "Safari",
+                    "url": "https://example.test:8443/r/old1?pre=1"}]
+        blank_s = [{"page_id": "9", "page_key": "9",
+                    "page_type": "web_page",
+                    "bundle": "com.apple.mobilesafari", "app": "Safari",
+                    "url": "about:blank"}]
+
+        cfg = _clean_cfg(tmp, "clean_eval_pre")
+        bk = _EvalCleanBk(cfg, sink, pre_tabs=[chain_s, blank_s],
+                          tabs=[blank_s])
+        r = asyncio.run(bk.bk_clean_start(run=os.path.join(cfg.runs, "ep1")))
+        pre = r.get("preclose") or {}
+        ok(r["verified"] is True and pre.get("method") == "eval" and
+           pre.get("cleared") is True and
+           not any(c and c[0] == "hid" for c in bk.calls) and
+           any(len(c) > 2 and c[0] == "eval-helper" and c[1] == "eval"
+               and c[2] == "2" for c in bk.calls),
+           "clean-start: preclose eval-blanks chain tab without HID ceremony")
+
+        cfg2 = _clean_cfg(tmp, "clean_eval_fresh")
+        bk2 = _EvalCleanBk(cfg2, sink, pre_tabs=None,
+                           tabs=[chain_s, blank_s])
+        r2 = asyncio.run(bk2.bk_clean_start(run=os.path.join(cfg2.runs, "ep2")))
+        ok(r2["verified"] is True and r2.get("close_rounds") == 0 and
+           not any(c and c[0] == "hid" for c in bk2.calls) and
+           any(len(c) > 2 and c[0] == "eval-helper" and c[1] == "eval"
+               and c[2] == "2" for c in bk2.calls),
+           "clean-start: restored tab after relaunch is eval-blanked "
+           "(no HID close round)")
+
+        # eval JS error falls back to bounded HID cleanup, never success
+        cfg3 = _clean_cfg(tmp, "clean_eval_err")
+        bk3 = _EvalCleanBk(cfg3, sink, eval_out="err:boom",
+                           pre_tabs=[chain_s, blank_s], tabs=[blank_s])
+        r3 = asyncio.run(bk3.bk_clean_start(run=os.path.join(cfg3.runs, "ep3")))
+        pre3 = r3.get("preclose") or {}
+        ok(r3["verified"] is True and pre3.get("method") == "hid" and
+           pre3.get("cleared") is True and
+           any(c and c[0] == "hid" for c in bk3.calls),
+           "clean-start: eval JS error falls back to bounded HID close")
+    finally:
+        os.environ.clear()
+        os.environ.update(old)
+
+
+class _EvalOpenBk(B.AirBackend):
+    def __init__(self, cfg, sink, tabs, behavior=None):
+        super(_EvalOpenBk, self).__init__(cfg, sink)
+        self.tabs = tabs
+        self.behavior = behavior or {}
+        self.calls = []
+        self.eval_calls = 0
+
+    async def bk_ensure_safari(self):
+        return True
+
+    async def _opened_tabs(self):
+        return self.tabs
+
+    def _pmd_webinspector(self, action, *args, timeout=15):
+        return ["eval-helper", str(action)] + [str(a) for a in args]
+
+    async def _exec(self, argv, timeout=120):
+        self.calls.append(list(argv))
+        if (argv and argv[0] == "eval-helper" and len(argv) > 1
+                and argv[1] == "eval"):
+            self.eval_calls += 1
+            fn = self.behavior.get("eval")
+            if fn is not None:
+                return fn(self, self.eval_calls)
+            return 0, "ok", ""
+        return 0, "", ""
+
+
+def _eval_tab(page_id="1", url="about:blank"):
+    return [{"page_id": page_id, "page_key": page_id,
+             "page_type": "web_page",
+             "bundle": "com.apple.mobilesafari", "app": "Safari",
+             "url": url}]
+
+
+def test_eval_open_safety(tmp):
+    ok(B.AirBackend._select_safari_tab(
+        _eval_tab("1", "https://example.test/r"))[0] == "1",
+        "eval: single Safari web_page selected")
+    ok(B.AirBackend._select_safari_tab([
+        {"page_id": "7", "page_type": "web_page",
+         "bundle": "com.example.other", "app": "Other",
+         "url": "https://example.test/r"}])[0] is None,
+        "eval: non-Safari web page is never eligible")
+    ok(B.AirBackend._select_safari_tab(
+        _eval_tab("1") + _eval_tab("2"))[1] == "ambiguous-safari",
+        "eval: multiple unmarked Safari tabs refuse instead of guessing")
+    two = _eval_tab("1", "https://example.test/a") + _eval_tab(
+        "2", "https://example.test/b")
+    two[1]["active"] = True
+    ok(B.AirBackend._select_safari_tab(two)[0] == "2",
+        "eval: explicit active Safari tab wins")
+    ok(B.AirBackend._select_safari_tab(
+        _eval_tab("1", "about:blank"), require_nonblank=True)[0] is None,
+        "eval: about:blank is not a chain tab target")
+    ok(B.AirBackend._eval_output_ok("ok", 0) and
+       B.AirBackend._eval_output_ok('"ok"', 0) and
+       not B.AirBackend._eval_output_ok("err:boom", 0) and
+       not B.AirBackend._eval_output_ok("ok", 1) and
+       not B.AirBackend._eval_output_ok("", 0),
+       "eval: only rc=0 + ok is committed success (JS err fails closed)")
+
+    old = dict(os.environ)
+    try:
+        os.environ.update({
+            "W18_OPEN_MODE": "eval", "W18_OPEN_VERIFY_S": "0.05",
+            "W18_OPEN_ATTEMPTS": "2", "W18_OPEN_RETRY_S": "0",
+        })
+        sink = types.SimpleNamespace(emit=lambda *a, **k: None)
+        url = "https://example.test:8443/r"
+
+        cfg = _clean_cfg(tmp, "eval_open_retry")
+        open(os.path.join(cfg.data, "beacons.log"), "w").close()
+        open(os.path.join(cfg.data, "w18-events.jsonl"), "w").close()
+
+        def eval_retry(b, n):
+            if n == 1:
+                return 0, "err:boom", ""
+            p = server.chain_plan("", "")
+            _write_rows(cfg, [
+                _gate_row("/r", digest=p["digest"]),
+                _gate_row("/" + server.PAGE, q=dict(p["pairs"]),
+                          digest=p["digest"])])
+            with open(os.path.join(cfg.data, "beacons.log"), "a") as fh:
+                fh.write("2026-12-24T00:00:01Z 1.2.3.4 "
+                         "/beacon/probe?{} 204 -\n")
+            return 0, "ok", ""
+        bk = _EvalOpenBk(cfg, sink, _eval_tab("1"), {"eval": eval_retry})
+        rec = asyncio.run(bk.bk_open_url(url))
+        ok(rec["ok"] is True and rec["verdict"] == "VERIFIED" and
+           rec["attempt"] == 2 and bk.eval_calls == 2,
+           "eval: JS error is not committed and retries boundedly")
+
+        cfg2 = _clean_cfg(tmp, "eval_open_err")
+        open(os.path.join(cfg2.data, "beacons.log"), "w").close()
+        open(os.path.join(cfg2.data, "w18-events.jsonl"), "w").close()
+        bk2 = _EvalOpenBk(cfg2, sink, _eval_tab("1"),
+                          {"eval": lambda b, n: (0, "err:boom", "")})
+        rec2 = asyncio.run(bk2.bk_open_url(url))
+        ok(rec2["ok"] is False and rec2["verdict"] == "NO_NAV" and
+           rec2.get("state") == "NO_NAV" and
+           not rec2.get("committed_at") and not bk2._needs_fq and
+           bk2.eval_calls == 2,
+           "eval: repeated JS error fails closed without FQ lockout")
+
+        cfg3 = _clean_cfg(tmp, "eval_open_multitab")
+        open(os.path.join(cfg3.data, "beacons.log"), "w").close()
+        open(os.path.join(cfg3.data, "w18-events.jsonl"), "w").close()
+        bk3 = _EvalOpenBk(cfg3, sink,
+                          _eval_tab("1") + _eval_tab("2"))
+        rec3 = asyncio.run(bk3.bk_open_url(url))
+        ok(rec3["ok"] is False and rec3["verdict"] == "NO_NAV" and
+           "ambiguous-safari" in (rec3.get("detail") or "") and
+           bk3.eval_calls == 0,
+           "eval: multi-tab selection refuses without navigating a tab")
+
+        cfg4 = _clean_cfg(tmp, "eval_open_held")
+        open(os.path.join(cfg4.data, "beacons.log"), "w").close()
+        open(os.path.join(cfg4.data, "w18-events.jsonl"), "w").close()
+        with open(os.path.join(cfg4.state, "recovery-HOLD-OK.json"),
+                  "w") as fh:
+            json.dump({"v": 1, "ok": True, "epoch": 1.0}, fh)
+        bk4 = _EvalOpenBk(cfg4, sink, _eval_tab("1"))
+        rec4 = asyncio.run(bk4.bk_open_url(url))
+        ok(rec4["verdict"] == "HOLD_REFUSED" and
+           rec4.get("state") == "HELD" and bk4.calls == [] and
+           bk4.eval_calls == 0,
+           "eval: hold guard refusal preserves HOLD_REFUSED/HELD")
+    finally:
+        os.environ.clear()
+        os.environ.update(old)
+
+
+class _LiveBk(B.AirBackend):
+    def __init__(self, cfg, sink, wc, tabs):
+        super(_LiveBk, self).__init__(cfg, sink)
+        self.wc = wc
+        self.tabs = tabs
+
+    async def _proc_wc_text(self):
+        return "".join('{"pid":"%s"}\n' % p for p in self.wc)
+
+    async def _opened_tabs(self):
+        return self.tabs
+
+
+def test_live_chain_check(tmp):
+    sink = types.SimpleNamespace(emit=lambda *a, **k: None)
+    cfg = _clean_cfg(tmp, "live_chain")
+    chain = _eval_tab("1", "https://example.test:8443/r")
+    blank = _eval_tab("1", "about:blank")
+    bk = _LiveBk(cfg, sink, ["77"], chain)
+    r = asyncio.run(bk.bk_live_chain_check("https://example.test:8443/r"))
+    ok(r["ok"] is True and r["wc_pids"] == ["77"] and
+       r["chain_tabs"] and r["chain_tabs"][0]["page_id"] == "1",
+       "live-chain: WebContent + Safari chain tab passes")
+    bk2 = _LiveBk(cfg, sink, [], chain)
+    r2 = asyncio.run(bk2.bk_live_chain_check("https://example.test:8443/r"))
+    ok(r2["ok"] is False and "WebContent" in (r2.get("detail") or ""),
+       "live-chain: missing WebContent fails")
+    bk3 = _LiveBk(cfg, sink, ["77"], blank)
+    r3 = asyncio.run(bk3.bk_live_chain_check("https://example.test:8443/r"))
+    ok(r3["ok"] is False and "chain page" in (r3.get("detail") or ""),
+       "live-chain: about:blank tab is not a live chain page")
+
+
 # ----------------------------------------- host-side effective-pair consumers
 def test_host_plan_consumers():
     ok(arroll.cap_wanted("https://x/r?nc=1") is True,
@@ -1416,7 +1671,10 @@ def main():
         test_hid_text_chunking(tmp)
         test_chain_plan_matrix()
         test_clean_start_policy(tmp)
+        test_eval_blank_fq(tmp)
         test_open_gate_matrix(tmp)
+        test_eval_open_safety(tmp)
+        test_live_chain_check(tmp)
         test_host_plan_consumers()
     print("ALL PASS (%d checks)" % N[0])
     return 0

@@ -660,7 +660,13 @@
 - **3.2.3 No-automation roll notes** — `W18_AUTOMATION=off`
   mode table (HID open, first own beacon nav, no JS probe, pid+crash hold
   policy, skip cap/eval, `bk_park` DVT pkill); HID open procedure/tunables
-  (`W18_HID_URLBAR_X/Y`, `W18_HID_TEXT_CHUNK`, `W18_OPEN_MODE`, etc.);
+  (`W18_HID_URLBAR_X/Y`, `W18_HID_TEXT_CHUNK`, `W18_OPEN_MODE`
+  (`hid`/`paste`/`auto`/experimental `eval`), etc.); `./pwn` prefers
+  `$HOME/ios/.venv/bin/python3` and exports `PY`; WebInspector helpers
+  resolve/verify a Python that imports `pymobiledevice3`; FQ preclose
+  blanks Safari chain tabs via eval (bounded HID fallback) with shorter
+  tabs/settle waits; global `HOLD_OK` requires a live WebContent + Safari
+  chain page (`PROOF_STALE` otherwise); run dirs are timestamp/pid-unique;
   short URL `/r/<tag>` 302; hold policy `crash_new && wc_pids==0` or
   `wc_pids==0` twice, crash alone never ends hold, hung renderer undetected;
   power assertion; known limits (DDI, unlocked screen, no eval/cap, paste

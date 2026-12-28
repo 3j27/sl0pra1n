@@ -786,6 +786,7 @@ class Config(object):
 
         env["W18_DATA"] = self.data
         env["W18_PORT"] = str(self.port)
+        env["PY"] = self.py
         if self.attach_server:
             env["W18_BASE_URL"] = self.attach_server
         env["W18_UDID"] = self.udid
