@@ -179,7 +179,8 @@ GATE = re.compile(r"^(?:a[0-9]+[a-z0-9]*|anchor|e[257][a-z0-9]*|D|budget)$")
 # A same-origin asset a page or a frame needs: not a beacon, not the poller.
 # /params is the same kind of read-only poller as /status (the chain URL's
 # levers + the target device), so it is never an asset a run depends on.
-STATUS = ("/status", "/status/", "/params", "/params/", "/params/levers")
+STATUS = ("/status", "/status/", "/params", "/params/", "/params/levers",
+          "/api/reboot", "/api/reboot/status")
 # The live view at `/` (index.html) polls these two JSON views every 2 s.  They
 # are the poller like /status is - read-only views of beacons.log, never an
 # asset a run depends on - so a transient failure can never become
@@ -1397,11 +1398,353 @@ def params_doc(refresh=False):
     `os` is empty unless a real dotted ProductVersion was read: an empty `os`
     is "unknown, do not fire", never an invitation to default to 27.0."""
     t = target_device(refresh=refresh)
-    return {"ok": True, "levers": LEVERS, "probe_levers": PROBE_LEVERS,
-            "page": PAGE,
-            "os": t["os"], "build": t["build"], "model": t["model"],
-            "udid": t["udid"], "source": t["source"], "why": t["why"],
-            "at": t["at"]}
+    doc = {"ok": True, "levers": LEVERS, "probe_levers": PROBE_LEVERS,
+           "page": PAGE,
+           "os": t["os"], "build": t["build"], "model": t["model"],
+           "udid": t["udid"], "source": t["source"], "why": t["why"],
+           "at": t["at"]}
+    doc.update(_reboot_params_extra(t))
+    return doc
+
+
+_REBOOT_LOCK = threading.Lock()
+_REBOOT_BUSY = ("rebooting", "waiting_boot", "waiting_network")
+_REBOOT_STATE = {
+    "phase": "idle", "operation": "", "reason": "", "force": False,
+    "warnings": [], "udid": "", "old_boot": "", "new_boot": "",
+    "started_at": "", "updated_at": time.strftime("%Y-%m-%dT%H:%M:%SZ",
+                                                  time.gmtime()),
+    "deadline_at": "", "stage": "", "error_code": "", "message": "",
+    "origin": "", "origin_changed": False,
+}
+_REBOOT_BOOT_CACHE = {"udid": "", "boot": "", "at": 0.0}
+REBOOT_CFG = None
+REBOOT_SINK = None
+REBOOT_REBIND = None
+
+
+def _iso_now():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def _short_id(v):
+    s = str(v or "")
+    return s[-8:] if len(s) > 8 else s
+
+
+def _server_origin():
+    scheme = ("http" if (os.environ.get("W18_HTTP") or "").strip().lower()
+              in ("1", "yes", "true") else "https")
+    host = PUBLIC_HOST
+    if not host:
+        try:
+            host = local_ipv4s()[0]
+        except Exception:
+            host = "127.0.0.1"
+    return "%s://%s:%d" % (scheme, host, int(PORT))
+
+
+def _hold_marker_present():
+    base = os.path.join(DATA, "state")
+    return any(os.path.exists(os.path.join(base, n)) for n in
+               ("recovery-HOLD-OK.json", "recovery-HOLD-OK.txt"))
+
+
+def _lock_summary(boot):
+    path = os.path.join(DATA, "state", "boot-lock.json")
+    out = {"state": "none", "matched": False, "blocked": False,
+           "session_short": "", "draw": "", "locked_at": "", "reason": ""}
+    if not os.path.exists(path):
+        return out
+    try:
+        with open(path, "r", encoding="utf-8") as fh:
+            j = json.load(fh)
+        if not isinstance(j, dict):
+            raise ValueError("not an object")
+    except Exception:
+        out.update(state="corrupt", blocked=True,
+                   reason="boot-lock.json is unreadable/corrupt")
+        return out
+    session = str(j.get("session") or "")
+    mode = str(j.get("mode") or "")
+    boot = str(boot or "")
+    out["session_short"] = _short_id(session)
+    out["draw"] = str(j.get("draw") or "")
+    out["locked_at"] = str(j.get("locked_at") or "")
+    if mode == "degraded":
+        matched = bool(boot and session and boot == session)
+        out.update(state="degraded" if matched else "stale",
+                   matched=matched, blocked=False)
+        return out
+    if mode != "good" or not session:
+        return out
+    out["state"] = "good"
+    if not boot:
+        out.update(blocked=True,
+                   reason="a GOOD boot is locked and the current boot is unreadable")
+    elif boot == session:
+        out.update(matched=True, blocked=True,
+                   reason="boot is locked GOOD")
+    else:
+        out.update(state="stale",
+                   reason="stale GOOD lock for another boot")
+    return out
+
+
+def _read_boot_session_fresh(udid):
+    if not udid:
+        return ""
+    try:
+        argv = _pmd_argv() + ["lockdown", "get", "--udid", udid, "",
+                              "BootSessionID"]
+        p = subprocess.run(argv, capture_output=True, text=True, timeout=10,
+                           stdin=subprocess.DEVNULL, check=False)
+        if p.returncode != 0:
+            return ""
+        return (p.stdout or "").strip().strip('"').replace("\r", "").replace(
+            "\n", "").strip()
+    except Exception:
+        return ""
+
+
+def _boot_session_cached(udid, refresh=False):
+    if not udid:
+        return ""
+    now = time.time()
+    with _REBOOT_LOCK:
+        c = dict(_REBOOT_BOOT_CACHE)
+        if (not refresh and c["udid"] == udid and c["boot"]
+                and now - c["at"] < 8.0):
+            return c["boot"]
+    boot = _read_boot_session_fresh(udid)
+    if boot:
+        with _REBOOT_LOCK:
+            _REBOOT_BOOT_CACHE.update(udid=udid, boot=boot, at=time.time())
+    return boot
+
+
+def _reboot_capabilities():
+    return {"metadata": True, "reboot": True, "auto_reboot": False,
+            "apps": False, "open_url": False}
+
+
+def _reboot_params_extra(t):
+    udid = t.get("udid") or ""
+    boot = _boot_session_cached(udid) if udid else ""
+    available = bool(udid and t.get("os"))
+    why = t.get("why") or ("" if available else "device metadata unavailable")
+    with _REBOOT_LOCK:
+        phase = _REBOOT_STATE.get("phase") or "idle"
+        busy = phase in _REBOOT_BUSY
+    return {
+        "available": available,
+        "backend": "usbmux",
+        "boot_session": boot,
+        "boot_session_short": _short_id(boot),
+        "origin": _server_origin(),
+        "host": _server_origin().split("://", 1)[-1].split(":", 1)[0],
+        "capabilities": _reboot_capabilities(),
+        "reboot": {"supported": True, "available": available, "busy": busy,
+                   "phase": phase, "why": "" if available else why},
+    }
+
+
+def _reboot_status_doc():
+    t = target_device()
+    udid = t.get("udid") or ""
+    with _REBOOT_LOCK:
+        st = dict(_REBOOT_STATE)
+        st["warnings"] = list(_REBOOT_STATE.get("warnings") or [])
+    boot = st.get("new_boot") or (_boot_session_cached(udid) if udid else "")
+    lock = _lock_summary(boot)
+    hold = {"present": _hold_marker_present()}
+    available = bool(udid and t.get("os"))
+    why = t.get("why") or ("" if available else "device metadata unavailable")
+    busy = st.get("phase") in _REBOOT_BUSY
+    started_at = st.get("started_at") or ""
+    elapsed = 0
+    if started_at:
+        try:
+            elapsed = max(0, int(time.time() - calendar.timegm(
+                time.strptime(started_at, "%Y-%m-%dT%H:%M:%SZ"))))
+        except Exception:
+            elapsed = 0
+    origin = st.get("origin") or _server_origin()
+    return {
+        "ok": True,
+        "phase": st.get("phase") or "idle",
+        "busy": busy,
+        "operation": st.get("operation") or "",
+        "reason": st.get("reason") or "",
+        "force": bool(st.get("force")),
+        "warnings": st.get("warnings") or [],
+        "udid_short": _short_id(udid),
+        "old_boot_short": _short_id(st.get("old_boot")),
+        "new_boot_short": _short_id(st.get("new_boot")),
+        "boot_session_short": _short_id(boot),
+        "boot_changed": bool(st.get("old_boot") and st.get("new_boot")
+                             and st.get("old_boot") != st.get("new_boot")),
+        "origin": origin,
+        "origin_changed": bool(st.get("origin_changed")),
+        "started_at": started_at,
+        "updated_at": st.get("updated_at") or _iso_now(),
+        "deadline_at": st.get("deadline_at") or "",
+        "elapsed_s": elapsed,
+        "stage": st.get("stage") or "",
+        "error_code": st.get("error_code") or "",
+        "message": st.get("message") or "",
+        "available": available,
+        "why": why,
+        "capabilities": _reboot_capabilities(),
+        "lock": {k: lock.get(k) for k in
+                 ("state", "matched", "blocked", "session_short", "draw",
+                  "locked_at")},
+        "hold": hold,
+    }
+
+
+def _reboot_update(**kw):
+    with _REBOOT_LOCK:
+        _REBOOT_STATE.update(kw)
+        _REBOOT_STATE["updated_at"] = _iso_now()
+
+
+class _RebootSink(object):
+    def emit(self, kind, text, level=None):
+        try:
+            sys.stderr.write("w18 reboot: %-5s %s\n" % (kind, text))
+            sys.stderr.flush()
+        except Exception:
+            pass
+
+
+def _reboot_cfg_obj(dev):
+    if REBOOT_CFG is not None:
+        return REBOOT_CFG
+    cfg = type("RebootCfg", (), {})()
+    cfg.udid = dev.get("udid") or ""
+    try:
+        cfg.pmd_argv = _pmd_argv()
+    except Exception:
+        cfg.pmd_argv = None
+    cfg.pmd = (cfg.pmd_argv[0] if cfg.pmd_argv else
+               os.environ.get("W18_PMD") or "pymobiledevice3")
+    cfg.state = os.path.join(DATA, "state")
+    cfg.data = DATA
+    cfg.log = os.path.join(DATA, "logs", "reboot.log")
+    try:
+        cfg.port = int(PORT)
+    except Exception:
+        cfg.port = 8443
+    try:
+        cfg.ip = local_ipv4s()[0]
+    except Exception:
+        cfg.ip = "127.0.0.1"
+    cfg.http = False
+    cfg.public_host = PUBLIC_HOST
+    cfg.w18_os = dev.get("os") or ""
+    return cfg
+
+
+def _reboot_worker(udid, old_boot, timeout_s):
+    import asyncio
+    import pwn_reroll as rr
+    import pwn_backend_air as air
+    cfg = _reboot_cfg_obj({"udid": udid})
+    sink = REBOOT_SINK if REBOOT_SINK is not None else _RebootSink()
+    old_origin = _server_origin()
+    try:
+        _reboot_update(phase="rebooting", stage="reboot_request",
+                       message="backing up crash store and requesting restart")
+        bk = air.AirBackend(cfg, sink)
+        try:
+            asyncio.run(rr.backup_crash(cfg, sink, bk, old_boot))
+        except Exception as exc:
+            sys.stderr.write("w18 reboot: crash backup warning: %r\n" % (exc,))
+        rc, out, err = asyncio.run(bk.bk_reboot())
+        if rc != 0:
+            _reboot_update(phase="failed", stage="reboot_request",
+                           error_code="reboot_request_failed",
+                           message=(err or out or "reboot rc=%s" % rc).strip()[:300])
+            return
+        _reboot_update(phase="waiting_boot", stage="wait_boot",
+                       message="restart sent; waiting for a new BootSessionID")
+        poll = float(os.environ.get("W18_BOOT_POLL_S") or rr.BOOT_POLL_S)
+        settle = int(os.environ.get("W18_BOOT_SETTLE_READS")
+                     or rr.BOOT_SETTLE_READS)
+        new_boot, note = asyncio.run(rr.wait_new_boot(
+            bk, old_boot, timeout=timeout_s, poll=poll, settle_reads=settle,
+            log=lambda t: sys.stderr.write("w18 reboot: %s\n" % t)))
+        if not new_boot:
+            _reboot_update(phase="failed", stage="wait_boot",
+                           error_code="boot_timeout",
+                           message=(note or "new BootSessionID not seen")[:300])
+            return
+        with _REBOOT_LOCK:
+            _REBOOT_BOOT_CACHE.update(udid=udid, boot=new_boot, at=time.time())
+        _reboot_update(new_boot=new_boot, message="new boot verified")
+        try:
+            asyncio.run(rr.unlock_best_effort(cfg, sink, want=False))
+        except Exception:
+            pass
+        _reboot_update(phase="waiting_network", stage="rebind",
+                       message="waiting for USB origin / TLS rebind")
+        origin = old_origin
+        rebind = REBOOT_REBIND
+        if callable(rebind):
+            try:
+                r = rebind()
+                if isinstance(r, dict):
+                    origin = r.get("origin") or r.get("url") or origin
+                elif isinstance(r, str) and r:
+                    origin = r
+            except Exception as exc:
+                _reboot_update(phase="failed", stage="rebind",
+                               error_code="rebind_failed",
+                               message=str(exc)[:300])
+                return
+        else:
+            origin = _server_origin()
+        target_device(refresh=True)
+        _reboot_update(phase="reattached", stage="", error_code="",
+                       message="", origin=origin,
+                       origin_changed=(origin != old_origin),
+                       deadline_at="")
+    except Exception as exc:
+        _reboot_update(phase="failed", stage="worker",
+                       error_code="internal", message=repr(exc)[:300])
+
+
+def _reboot_error(code, message, details=None, status=None):
+    doc = {"ok": False, "code": code, "message": message}
+    if details:
+        doc["details"] = details
+    return status or 400, doc
+
+
+def _reboot_begin(dev, old_boot, force, warnings, timeout_s, poll_s,
+                  settle_reads, origin):
+    with _REBOOT_LOCK:
+        if _REBOOT_STATE.get("phase") in _REBOOT_BUSY:
+            return False
+        now = _iso_now()
+        _REBOOT_STATE.update({
+            "phase": "rebooting", "operation": "reboot", "reason": "manual",
+            "force": bool(force), "warnings": list(warnings or []),
+            "udid": dev.get("udid") or "", "old_boot": old_boot or "",
+            "new_boot": "", "started_at": now, "updated_at": now,
+            "deadline_at": time.strftime(
+                "%Y-%m-%dT%H:%M:%SZ",
+                time.gmtime(time.time() + timeout_s)),
+            "stage": "reboot_request", "error_code": "", "message": "",
+            "origin": origin or _server_origin(), "origin_changed": False,
+        })
+    t = threading.Thread(target=_reboot_worker,
+                         args=(dev.get("udid") or "", old_boot or "",
+                               float(timeout_s)),
+                         name="w18-reboot", daemon=True)
+    t.start()
+    return True
 
 
 def request_origin(headers, port=None):
@@ -2688,6 +3031,122 @@ class Handler(BaseHTTPRequestHandler):
             return
         self._record(302, 0, event)
 
+    def _send_json(self, code, doc):
+        body = json.dumps(doc, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+        self._send(code, body, "application/json; charset=utf-8")
+
+    def _api_reboot_post(self):
+        def err(status, code, message, details=None):
+            return self._send_json(status, {"ok": False, "code": code,
+                                            "message": message,
+                                            "details": details or {}})
+        ctype = (self.headers.get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        if ctype != "application/json":
+            return err(415, "content_type_required",
+                       "Content-Type: application/json is required")
+        if (self.headers.get("X-W18-Action") or "").strip() != "reboot":
+            return err(403, "action_header_required",
+                       "X-W18-Action: reboot header is required")
+        origin_hdr = (self.headers.get("Origin") or "").strip()
+        if origin_hdr:
+            if origin_hdr == "null" or origin_hdr.rstrip("/") != request_origin(self.headers).rstrip("/"):
+                return err(403, "origin_rejected", "cross-origin reboot rejected")
+        try:
+            left = int(self.headers.get("Content-Length") or "")
+        except (TypeError, ValueError):
+            return err(400, "bad_body", "Content-Length is required")
+        if left < 0:
+            return err(400, "bad_body", "bad Content-Length")
+        if left > 4096:
+            self.close_connection = True
+            return err(413, "body_too_large", "request body exceeds 4096 bytes")
+        try:
+            raw = self.rfile.read(left) if left else b""
+        except OSError:
+            return err(400, "bad_body", "could not read request body")
+        try:
+            body = json.loads(raw.decode("utf-8")) if raw else {}
+        except Exception:
+            return err(400, "bad_json", "request body is not valid JSON")
+        if not isinstance(body, dict):
+            return err(400, "bad_field", "request body must be a JSON object")
+        if body.get("confirm") is not True:
+            return err(400, "confirm_required", "confirm:true is required")
+        reason = body.get("reason", "manual")
+        if reason != "manual":
+            return err(400, "reason_unsupported", "only reason=manual is supported")
+        force = body.get("force", False)
+        if not isinstance(force, bool):
+            return err(400, "bad_field", "force must be a boolean")
+        req_udid = body.get("udid")
+        if req_udid is not None and not isinstance(req_udid, str):
+            return err(400, "bad_field", "udid must be a string")
+        expected_boot = body.get("expected_boot_session")
+        if expected_boot is not None and not isinstance(expected_boot, str):
+            return err(400, "bad_field", "expected_boot_session must be a string")
+        t = target_device(refresh=True)
+        why = t.get("why") or ""
+        if not t.get("udid"):
+            if "selected udid is not attached" in why:
+                return err(503, "device_missing", why)
+            if "devices attached" in why:
+                return err(409, "ambiguous_device", why,
+                           {"attached_count": why.split()[0]})
+            return err(503, "no_device", why or "no device attached")
+        if req_udid is not None and req_udid != t["udid"]:
+            return err(409, "udid_mismatch", "udid does not match selected device")
+        with _REBOOT_LOCK:
+            busy = _REBOOT_STATE.get("phase") in _REBOOT_BUSY
+        if busy:
+            return err(409, "busy", "another reboot operation is in progress",
+                       {"status": _reboot_status_doc()})
+        boot = _read_boot_session_fresh(t["udid"])
+        if not boot:
+            return err(503, "boot_unreadable", "BootSessionID is unreadable")
+        if expected_boot is not None and expected_boot != boot:
+            return err(409, "boot_changed", "BootSessionID changed; refresh and confirm again",
+                       {"boot_session_short": _short_id(boot)})
+        warnings = []
+        if _hold_marker_present():
+            if not force:
+                return err(409, "hold_present",
+                           "a held-page marker is present; confirm force to override",
+                           {"hold": {"present": True}})
+            warnings.append("hold_override")
+        lock = _lock_summary(boot)
+        if lock.get("blocked"):
+            if not force:
+                code = "lock_corrupt" if lock.get("state") == "corrupt" else "good_lock"
+                return err(409, code, lock.get("reason") or "boot lock blocks reboot",
+                           {"lock": lock})
+            warnings.append("good_lock_override")
+        try:
+            timeout_s = float(os.environ.get("W18_BOOT_TIMEOUT_S") or 300.0)
+        except ValueError:
+            timeout_s = 300.0
+        try:
+            poll_s = float(os.environ.get("W18_BOOT_POLL_S") or 5.0)
+        except ValueError:
+            poll_s = 5.0
+        try:
+            settle_reads = int(os.environ.get("W18_BOOT_SETTLE_READS") or 3)
+        except ValueError:
+            settle_reads = 3
+        origin = _server_origin()
+        if not _reboot_begin(t, boot, force, warnings, timeout_s, poll_s,
+                             settle_reads, origin):
+            return err(409, "busy", "another reboot operation is in progress")
+        return self._send_json(202, {
+            "ok": True, "accepted": True, "state": "rebooting",
+            "phase": "rebooting", "operation": "reboot", "reason": "manual",
+            "force": bool(force), "warnings": warnings,
+            "udid_short": _short_id(t["udid"]),
+            "old_boot_short": _short_id(boot), "timeout_s": timeout_s,
+            "poll_s": poll_s, "settle_reads": settle_reads,
+            "started_at": _REBOOT_STATE.get("started_at") or _iso_now(),
+            "status_url": "/api/reboot/status",
+        })
+
     def _record(self, code, size, event=None):
         """One req line per HTTP request; a beacon writes its own line."""
         parts = urlsplit(self.path)
@@ -2985,6 +3444,10 @@ class Handler(BaseHTTPRequestHandler):
             if not os.path.isfile(fp):
                 return self._send(404, b"not found\n")
             return self._file(fp, ctype="application/javascript; charset=utf-8")
+        if parts.path == "/api/reboot/status":
+            return self._send_json(200, _reboot_status_doc())
+        if parts.path == "/api/reboot":
+            return self._send(405, b"method not allowed\n")
         if parts.path == "/status":
             if _flag(parts.query, "human", "1"):
                 return self._human()
@@ -3080,6 +3543,8 @@ class Handler(BaseHTTPRequestHandler):
             elif left:
                 self.close_connection = True     # too big: don't try
             return self._beacon()
+        if parts.path == "/api/reboot":
+            return self._api_reboot_post()
         self._send(405, b"method not allowed\n")
 
     def log_message(self, fmt, *args):

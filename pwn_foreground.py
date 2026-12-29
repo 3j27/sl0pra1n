@@ -1012,7 +1012,75 @@ def serve_in_thread(cfg, sink, server):
                          daemon=True)
     t.start()
     sink.emit("SERVER", banner, 0)
-    return ServerHandle(srv, t, banner)
+    handle = ServerHandle(srv, t, banner)
+    try:
+        server.REBOOT_CFG = cfg
+        server.REBOOT_SINK = sink
+        box = {"handle": handle}
+
+        def _rebind_listener():
+            old_handle = box.get("handle")
+            old_host = str(getattr(cfg, "public_host", None)
+                           or getattr(cfg, "ip", "") or "").strip()
+            wait_until = time.time() + 180.0
+            while True:
+                try:
+                    cur_ips = server.local_ipv4s()
+                except Exception:
+                    cur_ips = []
+                if any(str(ip).startswith("169.254.") for ip in cur_ips):
+                    break
+                if time.time() >= wait_until:
+                    sink.emit("WARN", "REBOOT rebind: no USB 169.254 IPv4 "
+                              "after 180s; using %s"
+                              % (cur_ips[0] if cur_ips else "?"), 0)
+                    break
+                time.sleep(2.0)
+            try:
+                cfg.ip = server.local_ipv4s()[0]
+            except Exception:
+                pass
+            if old_handle is not None:
+                try:
+                    old_handle.stop()
+                except Exception as exc:
+                    sink.emit("WARN", "REBOOT stopping old listener failed: "
+                              "%r" % (exc,), 0)
+            time.sleep(0.05)
+            new_handle = None
+            last_exc = None
+            for attempt in range(20):
+                try:
+                    new_handle = serve_in_thread(cfg, sink, server)
+                    break
+                except OSError as exc:
+                    last_exc = exc
+                    if (getattr(exc, "errno", None) not in BUSY_ERRNOS
+                            or attempt == 19):
+                        raise
+                    time.sleep(0.05)
+            if new_handle is None:
+                raise last_exc or OSError("rebind: serve_in_thread failed")
+            box["handle"] = new_handle
+            try:
+                server.PUBLIC_HOST = getattr(cfg, "public_host", None)
+                tls_mode = str(getattr(cfg, "tls_mode", "") or "").strip()
+                if tls_mode:
+                    server.TLS_MODE = tls_mode
+            except Exception:
+                pass
+            scheme = "http" if getattr(cfg, "http", False) else "https"
+            host = str(getattr(cfg, "public_host", None)
+                       or getattr(cfg, "ip", "") or "").strip()
+            origin = "%s://%s:%d" % (scheme, host, int(cfg.port))
+            sink.emit("SERVER", "REBOOT rebind host %s -> %s origin=%s"
+                      % (old_host or "?", host or "?", origin), 0)
+            return {"origin": origin, "host": host}
+
+        server.REBOOT_REBIND = _rebind_listener
+    except Exception:
+        pass
+    return handle
 
 
 def serve_ca_in_thread(cfg, sink):

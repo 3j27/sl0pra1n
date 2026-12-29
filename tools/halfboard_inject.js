@@ -715,7 +715,7 @@
       } catch (e) { out.error = String(e && e.message || e); }
       return out;
     }
-    function hbPostUrl(url, body, contentType, asHex) {
+    function hbPostUrl(url, body, contentType, asHex, headers) {
       return new Promise(function (resolve) {
         var out = { ok: false, url: String(url == null ? "" : url), status: null, statusText: "",
                     responseBytes: null, responsePreview: "", contentType: "", sentBytes: null, error: null };
@@ -738,7 +738,13 @@
             payload = String(body == null ? "" : body);
             out.sentBytes = (typeof TextEncoder === "function") ? new TextEncoder().encode(payload).length : payload.length;
           }
-          fetch(out.url, { method: "POST", cache: "no-store", headers: { "content-type": ct }, body: payload }).then(function (r) {
+          var hdrs = { "content-type": ct };
+          if (headers && typeof headers === "object") {
+            for (var hk in headers) {
+              if (Object.prototype.hasOwnProperty.call(headers, hk)) hdrs[hk] = String(headers[hk]);
+            }
+          }
+          fetch(out.url, { method: "POST", cache: "no-store", headers: hdrs, body: payload }).then(function (r) {
             out.status = r.status;
             out.statusText = r.statusText || "";
             try { var c = r.headers.get("content-type"); if (c) out.contentType = c; } catch (e) {}
@@ -754,6 +760,10 @@
           resolve(out);
         }
       });
+    }
+    function hbPostJson(url, obj, headers) {
+      return hbPostUrl(url, JSON.stringify(obj == null ? {} : obj),
+                       "application/json", false, headers);
     }
     var HB_CHIP_BY_MODEL = { "iPhone18,4": "A19 Pro" };
     function hbParseBuildInfo() {
@@ -1187,6 +1197,7 @@
       readFile: hbReadFile,
       listFiles: hbListFiles,
       postUrl: hbPostUrl,
+      postJson: hbPostJson,
       getDeviceInfo: hbGetDeviceInfo,
       snapshotPage: hbSnapshotPage,
       coreipcStatus: hbCoreIpcStatus,
