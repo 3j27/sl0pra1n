@@ -80,5 +80,45 @@ ok(MOD.errnoName(1) === 'EPERM' && MOD.errnoName(22) === 'EINVAL' &&
 ok(MOD.readErrno({}).ok === false && MOD.readErrno({}).e === 'no-pg',
    'sys.errno fails closed without a held page', JSON.stringify(MOD.readErrno({})));
 
+// dual decmpfs modes: LZFSE default + LZBITMAP option
+ok(MOD.KASLR_DEFAULT_MODE === 'lzfse' &&
+   MOD.KASLR_XATTR_HEX.length === 116 &&
+   MOD.LZBITMAP_XATTR_HEX.length === 740 &&
+   MOD.LZBITMAP_XATTR_HEX.slice(0, 24) === '66706d630d00000000000100' &&
+   MOD.LZBITMAP_XATTR_HEX.slice(32, 40) === '5a424d09',
+   'module exposes LZFSE 58-byte and LZBITMAP 370-byte xattrs, default lzfse');
+const kApi = MOD.makeKaslr({}, {});
+ok(typeof kApi.xattrForMode === 'function' &&
+   kApi.DEFAULT_MODE === 'lzfse' &&
+   kApi.MODES && kApi.MODES.lzfse && kApi.MODES.lzbitmap &&
+   kApi.MODES.lzfse.cve === 'CVE-2026-132470' &&
+   kApi.MODES.lzbitmap.cve === 'CVE-2026-113910' &&
+   kApi.MODES.lzbitmap.compressionType === 13 &&
+   kApi.xattrForMode('lzbitmap').length === 740 &&
+   kApi.xattrForMode('lzfse').length === 116,
+   'kaslr API exposes modes/metadata and per-mode xattr selection');
+
+// LZBITMAP stats: no plaintext prefix; plain=0 means every nonzero byte is foreign.
+const lb = new Uint8Array(65536);
+w64(lb, 0x8000 + 0x100, base + 0x300n);
+w64(lb, 0x8000 + 0x108, 0xffffff8b8b3a7e30n);
+w64(lb, 0x8000 + 0x300, base + 0x500n);
+w64(lb, 0x8000 + 0x308, 0xffffff8b8b3bfc80n);
+w64(lb, 0x8000 + 0x500, base + 0x700n);
+w64(lb, 0x8000 + 0x508, 0xffffff8b8b3a7480n);
+lb[0] = 0x41;
+const stlb = kApi.analyze(lb, { mode: 'lzbitmap' });
+ok(stlb.ok && stlb.mode === 'lzbitmap' && stlb.cve === 'CVE-2026-113910' &&
+   stlb.plain === 0 && stlb.foreign === stlb.nonzero && stlb.firstForeign === 0 &&
+   stlb.chainPages === 1 && stlb.chainBest === 3 &&
+   stlb.chainDetails[0].links[0].retLo === '0x8b3a7e30',
+   'analyze lzbitmap mode uses plain=0 and still finds frame chains', JSON.stringify({p:stlb.plain,f:stlb.foreign,n:stlb.nonzero,c:stlb.chainPages}));
+const st0 = kApi.analyze(buf, { plain: 0 });
+ok(st0.ok && st0.plain === 0 && st0.foreign === st0.nonzero,
+   'explicit plain:0 is not overwritten by the 698-byte LZFSE default');
+const badMode = kApi.analyze(buf, { mode: 'nonsense' });
+ok(badMode.ok === false && badMode.e === 'bad-mode',
+   'analyze fails closed on unknown mode', JSON.stringify(badMode));
+
 console.log(pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

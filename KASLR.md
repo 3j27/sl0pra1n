@@ -1,11 +1,13 @@
 # KASLR slide recovery — current operator notes
 
-**CVE-2026-132470** — `libcompression` LZFSE/LZVN freed-page kernel memory
-disclosure via `com.apple.decmpfs` (fixed in iOS 27.3; iOS 27.0/24A437 is in
-range). This is a proof of concept for the WebContent-reachable KASLR leak
-only; it does not provide kernel read/write or a jailbreak chain. The
-authoritative external report is Apple's iOS 27.3 advisory and the public PoC
-credited to @ecc521.
+**CVE-2026-132470** (LZFSE/LZVN, default) and **CVE-2026-113910**
+(LZBITMAP, opt-in via `--bug lzbitmap`) — `libcompression` /
+`AppleFSCompressionTypeZlib` freed-page kernel memory disclosures via
+`com.apple.decmpfs` (fixed in iOS 27.3 and 27.2 respectively; iOS 27.0/24A437
+is in range for both). This is a proof of concept for the WebContent-reachable
+KASLR leak only; it does not provide kernel read/write or a jailbreak chain.
+The authoritative external reports are Apple's iOS 27.3 and 27.2 advisories
+and the public PoCs credited to @ecc521.
 
 This is the actionable reference for recovering the current-boot kernel KASLR
 slide from the held WebContent page on Air (`iPhone18,4`, iOS 27.0 / 24A437,
@@ -14,9 +16,34 @@ kernelcache UUID `A5A62616-FA9C-337E-9C97-41BB2D427C63`).
 ## Quick start
 
 ```bash
-./pwn kaslr --plan     # dry-run: print config/actions, no device calls
-./pwn kaslr            # default: current boot -> hold -> slide -> hold
+./pwn kaslr --plan                  # dry-run: print config/actions, no device calls
+./pwn kaslr                         # default: current boot -> hold -> slide -> hold
+./pwn kaslr --plan --bug lzbitmap   # dry-run with LZBITMAP (CVE-2026-113910) mode
+./pwn kaslr --bug lzbitmap          # capture using the LZBITMAP disclosure
 ```
+
+## Decmpfs modes
+
+`./pwn kaslr` defaults to the original LZFSE trigger. `--bug lzbitmap` selects
+the independent LZBITMAP decoder disclosure instead (same inline decmpfs/UPL
+page path, same host voter and publish logic):
+
+| Mode (`--bug`) | CVE | Type | Xattr | Analysis plain | Fix |
+|---|---|---|---|---|---|
+| `lzfse` (default) | CVE-2026-132470 | 11 (LZFSE/LZVN) | 58-byte `bvxn` | 698-byte prefix | iOS 27.3 |
+| `lzbitmap` | CVE-2026-113910 | 13 (LZBITMAP) | 370-byte `ZBM\x09` period 0 | 0 (all stale-page bytes) | iOS 27.2 |
+
+Both are live on 27.0/24A437. On 27.2 LZBITMAP is fixed while LZFSE remains;
+on 27.3 both are fixed. Host voting, kernelcache selection, and slide publish
+are unchanged. Kernel-lab/in-page API uses `opts.mode` (`"lzfse"` or
+`"lzbitmap"`); the Halfboard Kernel app has a memory-only Bug/decoder dropdown
+that defaults to `LZFSE (CVE-2026-132470)`. A published slide record includes
+`xattrMode`/`cve`; the Chain Status widget footer shows
+`<MODE> <votes>:<runner-up> · installed <N> calls` (for example
+`LZBITMAP 16:6 · installed 73 calls`), while the Kernel slide panel shows the
+full mode/CVE plus votes/runner-up. LZBITMAP mode was live-validated on Air on
+2026-12-29 (HOLD_OK, slide recovered; boot-specific, never reuse a slide
+across boots).
 
 The browser candidate cache is generated on demand into the git-ignored
 `data/kaslr_slide_data.js` (served at `/kaslr_slide_data.js`):
@@ -42,6 +69,7 @@ Default `./pwn kaslr` behavior:
 Useful options:
 
 ```text
+--bug lzfse|lzbitmap     decmpfs disclosure to use (default lzfse / CVE-2026-132470; lzbitmap / CVE-2026-113910)
 --overnight              old reboot-per-boot loop (do not hold slide)
 --no-hold                exit after a verified publish instead of holding
 --max-cycles N           bound recovery attempts/boot cycles
@@ -115,8 +143,8 @@ Before driving or restarting anything:
 4. **Publish** — immediately before publish it re-checks boot, page `S`, and
    hold marker, then calls `window.setKaslrSlide` on the parent and Halfboard
    iframe with numeric `slide`, `votes`, `runnerUpVotes`, `runnerUpSlide`,
-   `boot`, `wordCount`, `chainCount`. It verifies the widget/iframe/parent
-   values and that the boot did not change.
+   `boot`, `wordCount`, `chainCount`, `xattrMode`, `cve`. It verifies the
+   widget/iframe/parent values and that the boot did not change.
 5. **Between replicates** — reuses the still-held page for one more replicate
    (default cap `OVERNIGHT_REPLICATES_PER_PAGE=2`), then refreshes with
    `blank -> same-boot recover --clear-hold` with retries. It does not reboot
@@ -163,19 +191,22 @@ held page / Web Inspector:
 - `window.sys.kaslr.containerPath()` — PluginKit container root.
 - `window.sys.kaslr.openSession({prefix})` / `sampleOn(sess, opts)` —
   reusable-session decmpfs sample (head-locked LIFO; diagnostics).
-- `window.sys.kaslr.one({unlink:true, returnBytes:true})` — fresh temp-file
-  decmpfs sample (xattr + UF_COMPRESSED + fstat + pread + analyze).
+- `window.sys.kaslr.one({unlink:true, returnBytes:true, mode:"lzfse"|"lzbitmap"})`
+  — fresh temp-file decmpfs sample (xattr + UF_COMPRESSED + fstat + pread +
+  analyze); mode defaults to `lzfse`.
 - `window.sys.kaslr.analyze(view, opts)` — foreign bytes, `0xfffffe` frame
-  chains, `bandLos`.
-- `window.sys.kaslr.run(n, {maxMs, keep:true})` — reused-session batch.
+  chains, `bandLos`; `opts.mode` sets `plain` (698 for lzfse, 0 for lzbitmap).
+- `window.sys.kaslr.run(n, {maxMs, keep:true, mode:"lzfse"|"lzbitmap"})` —
+  reused-session batch.
 - `window.sys.kaslr.ftruncateFd(fd,1)` / `truncatePath(path,1)` — shrink
   pressure/temp files (unlink is sandbox-denied `EPERM`).
 - `window.sys.errno()` / `sys.errnoName(n)` — static libsystem `_errno`
   after failed B2 syscall calls.
 - `window.sys.b2.call(...)` — raw x0–x5 native-call dispatcher.
 - `window.setKaslrSlide({slide:<number>, votes, runnerUpVotes,
-  runnerUpSlide, boot, wordCount, chainCount})` — numeric slide, memory only;
-  updates parent/iframe widget immediately.
+  runnerUpSlide, boot, wordCount, chainCount, xattrMode:"lzfse"|"lzbitmap",
+  cve:"CVE-2026-132470"|"CVE-2026-113910"})` — numeric slide, memory only;
+  updates parent/iframe widget immediately and shows mode/CVE when supplied.
 
 ### In-page "Derive KASLR slide"
 

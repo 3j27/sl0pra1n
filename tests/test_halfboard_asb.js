@@ -537,11 +537,13 @@ ok(demoHtml.length > 0 && /<title>Browser demo — same-origin cookies<\/title>/
    /HttpOnly/.test(demoHtml) && !/<script/i.test(demoHtml) && !/https?:\/\//.test(demoHtml),
   'browser-demo.html exists as script-free static same-origin cookie demo');
 ok(/function renderDevice\(\)/.test(html) && /id="devList"/.test(html) &&
-   /id="setRefresh"/.test(html) && /id="devRefresh"/.test(html) &&
+   /id="devReboot"/.test(html) && /id="setState"/.test(html) &&
    /parent\.__halfHost/.test(html) &&
-   !/function renderSettings\(/.test(html) && !/id="setClose"/.test(html) &&
+   !/function renderSettings\(/.test(html) && !/id="setRefresh"/.test(html) &&
+   !/id="devRefresh"/.test(html) && !/id="setClose"/.test(html) &&
    !/Close sl0pra1n/.test(html) && !/post-chain launching pad/.test(html) &&
-   !/id="setHome"/.test(html) && /icon-settings about-icon/.test(html),
+   !/id="setHome"/.test(html) && /icon-settings about-icon/.test(html) &&
+   /Version 3\.1 · Post-chain launcher/.test(html),
   'Settings app keeps Device Info, Chain State, Host API; spiel/What is shown/Close/Session removed');
 
 ok(/id="wClockDeviceInfo"/.test(html) && /id="wClockOs">27\.0 \(24A437\)</.test(html) &&

@@ -1746,5 +1746,58 @@ function bytesOfHex(h) {
      JSON.stringify({ e: pr.e, r: pr.retries, it: pr.iters }));
 }
 
+/* ---- 25. decmpfs mode selection in kaslr.setXattr ----------------------- */
+{
+  const writes = [];
+  const fakeB2 = {
+    call: function (name, args, opts) {
+      const w = [];
+      const ctx = {
+        writeBytes: function (off, bytes) {
+          w.push([off, new Uint8Array(bytes)]);
+          return true;
+        }
+      };
+      if (opts && typeof opts.prepare === 'function') opts.prepare(ctx);
+      writes.push({ name: name, args: args, writes: w });
+      return { ok: true, captured: { raw: 0n } };
+    }
+  };
+  const fakeWin = {
+    addrof: function () { return 0x1000n; },
+    read64Any: function (a) {
+      a = BigInt(a);
+      if (a === 0x1010n) return 0x2000n;
+      if (a === 0x2010n) return 0x13000n;
+      if (a === 0x2030n) return 0x10000n;
+      return 0n;
+    }
+  };
+  const mk = MOD.makeKaslr(fakeWin, fakeB2);
+  const lb = mk.setXattr(9, { mode: 'lzbitmap' });
+  const lbw = writes[writes.length - 1];
+  const val = mk.state.view.subarray(0, lb.size);
+  ok(lb.ok && lb.size === 370 && lb.mode === 'lzbitmap' &&
+     lb.cve === 'CVE-2026-113910' && lb.compressionType === 13 &&
+     val && String.fromCharCode(val[0], val[1], val[2], val[3]) === 'fpmc' &&
+     val[4] === 13 && String.fromCharCode(val[16], val[17], val[18], val[19]) === 'ZBM\x09' &&
+     lbw.args.x2 === 0x13000n && lbw.args.x3 === 370n,
+     'setXattr lzbitmap stages the 370-byte type-13 xattr in the JS buffer and passes its pointer',
+     JSON.stringify({ ok: lb.ok, size: lb.size, mode: lb.mode, e: lb.e }));
+  const lf = mk.setXattr(9, {});
+  const lfw = writes[writes.length - 1];
+  const lfval = mk.state.view.subarray(0, lf.size);
+  ok(lf.ok && lf.size === 58 && lf.mode === 'lzfse' &&
+     lf.cve === 'CVE-2026-132470' &&
+     lfval && String.fromCharCode(lfval[0], lfval[1], lfval[2], lfval[3]) === 'fpmc' &&
+     lfval[4] === 11 &&
+     lfw.args.x2 === 0x13000n && lfw.args.x3 === 58n,
+     'setXattr default remains the 58-byte type-11 LZFSE xattr via JS-buffer pointer',
+     JSON.stringify({ ok: lf.ok, size: lf.size, mode: lf.mode, e: lf.e }));
+  const bad = mk.setXattr(9, { mode: 'bogus' });
+  ok(bad.ok === false && bad.e === 'bad-mode',
+     'setXattr rejects unknown decmpfs mode', JSON.stringify(bad));
+}
+
 console.log(pass + ' passed, ' + failn + ' failed');
 process.exit(failn ? 1 : 0);

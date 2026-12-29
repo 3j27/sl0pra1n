@@ -31,7 +31,9 @@ command:
                             eval-verified; fail closed)
   ./pwn kaslr               KASLR slide recovery on the current boot: get a
                             hold, recover the slide, hold the page/slide
-                            (tools/overnight_kaslr.py; --overnight = loop)
+                            (tools/overnight_kaslr.py; --overnight = loop;
+                            --bug lzfse|lzbitmap selects CVE-2026-132470
+                            default or CVE-2026-113910)
   ./pwn deploy-check        Air-safe read-only hash check (source deployment
                             is git push/fetch only; --deploy legacy copy is
                             deprecated; no server restart)

@@ -536,8 +536,15 @@ def test_fresh_run_transport_and_fallback():
         ok(float(cmd[to_idx]) >= 149.0 and timeout >= 175.0,
            "capture: timeout derived from maxSamples*paceMs + margin")
         body = (env.out / "overnight_fresh_body.js").read_text()
-        ok('"maxSamples": 300' in body and '"paceMs": 100' in body,
-           "capture: cfg honors OVERNIGHT_MAX_SAMPLES/OVERNIGHT_PACE_MS")
+        ok('"maxSamples": 300' in body and '"paceMs": 100' in body and
+           '"xattrMode": "lzfse"' in body,
+           "capture: cfg honors OVERNIGHT_MAX_SAMPLES/OVERNIGHT_PACE_MS and xattrMode")
+        p.set(M, "XATTR_MODE", "lzbitmap")
+        st_lb = M.fresh_run("0x111")
+        body_lb = (env.out / "overnight_fresh_body.js").read_text()
+        ok(st_lb.get("transport") == "w18eval_poll" and
+           '"xattrMode": "lzbitmap"' in body_lb,
+           "capture: xattrMode lzbitmap is written into the fresh harness cfg")
 
         # fallback on helper error
         p.set(M, "time", types.SimpleNamespace(
@@ -700,8 +707,24 @@ def test_plan_and_pwn_dispatch():
         ok(rc == 0 and "KASLR plan" in out and "max_cycles=2" in out and
            "replicates_per_boot=3" in out and "max_samples=300" in out and
            "preflight=True" in out and "cleanup=False" in out and
-           "hold_attempts=1" in out and "DEADBEEF" in out,
+           "hold_attempts=1" in out and "DEADBEEF" in out and
+           "xattr_mode=lzfse (CVE-2026-132470) plain=698 xattr_bytes=58" in out,
            "cli: --plan prints config/actions and returns 0 with no device calls")
+        buf_lb = io.StringIO()
+        with contextlib.redirect_stdout(buf_lb):
+            rc_lb = M.main(["--plan", "--bug", "lzbitmap"])
+        out_lb = buf_lb.getvalue()
+        ok(rc_lb == 0 and
+           "xattr_mode=lzbitmap (CVE-2026-113910) plain=0 xattr_bytes=370" in out_lb,
+           "cli: --bug lzbitmap --plan selects LZBITMAP/CVE-2026-113910")
+        parsed = M.build_parser().parse_args(["--bug", "lzbitmap"])
+        ok(parsed.bug == "lzbitmap", "cli: --bug lzbitmap parses")
+        try:
+            M.build_parser().parse_args(["--bug", "bogus"])
+            invalid_rejected = False
+        except SystemExit:
+            invalid_rejected = True
+        ok(invalid_rejected, "cli: invalid --bug is rejected")
         # --help exits 0 through argparse
         buf2 = io.StringIO()
         with contextlib.redirect_stdout(buf2):
@@ -965,6 +988,27 @@ def test_repo_local_helpers():
        "cli: --udid is accepted for kaslr runs")
 
 
+def test_publish_mode_metadata():
+    with TempEnv() as env, Patches() as p:
+        seen = []
+        def fake_w18(expr, timeout=25, needle=""):
+            seen.append(expr)
+            return {"ok": True}
+        p.set(M, "w18", fake_w18)
+        p.set(M, "XATTR_MODE", "lzbitmap")
+        p.set(M, "LAST_NEEDLE", {"needle": ""})
+        M.publish_slide("0x40000000", 8, 2, "0x44000000", "BOOT-NEW", 2, 1)
+        ok(len(seen) == 1 and '"xattrMode": "lzbitmap"' in seen[0] and
+           '"cve": "CVE-2026-113910"' in seen[0],
+           "publish: setKaslrSlide payload carries xattrMode/cve for widget display")
+        p.set(M, "XATTR_MODE", "lzfse")
+        seen[:] = []
+        M.publish_slide("0x40000000", 8, 2, "0x44000000", "BOOT-NEW", 2, 1)
+        ok(len(seen) == 1 and '"xattrMode": "lzfse"' in seen[0] and
+           '"cve": "CVE-2026-132470"' in seen[0],
+           "publish: default LZFSE payload carries xattrMode/cve")
+
+
 def main():
     test_recovery_classification()
     test_d_zero_cycle_fast_reboot()
@@ -972,6 +1016,7 @@ def main():
     test_preflight_bad_draw()
     test_good_boot_reuse_and_fresh_hold_ordering()
     test_vote_uuid_assertion()
+    test_publish_mode_metadata()
     test_publish_precheck_refusal_and_verify()
     test_fresh_run_transport_and_fallback()
     test_cleanup_behavior()

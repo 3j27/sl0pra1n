@@ -15,8 +15,18 @@ if (!k) return "no-kaslr";
 if (W.__kasFresh && W.__kasFresh.running) return "already-running";
 var cfg = W.__kasFreshCfg || {};
 function num(v, d) { v = Number(v); return isFinite(v) ? v : d; }
+function normMode(v) {
+  if (v == null || v === "") return "lzfse";
+  var s = String(v).trim().toLowerCase().replace(/[-_]/g, "");
+  if (s === "lzfse") return "lzfse";
+  if (s === "lzbitmap") return "lzbitmap";
+  return null;
+}
+var xattrMode = normMode(cfg.xattrMode != null ? cfg.xattrMode : cfg.bug);
+if (!xattrMode) return "bad-xattr-mode";
 var C = {
   maxSamples: num(cfg.maxSamples, 200),
+  xattrMode: xattrMode,
   paceMs: num(cfg.paceMs, 100),
   pressureCalls: num(cfg.pressureCalls, 0),
   pressureBufMB: num(cfg.pressureBufMB, 8),
@@ -62,6 +72,7 @@ if (base.w18status !== "ready" || base.pg !== 1 ||
   return "baseline-bad " + JSON.stringify(base);
 var T = W.__kasFresh = {
   running: true, done: false, stop: null, err: null, abort: null, phase: "start",
+  xattrMode: C.xattrMode,
   t0: Date.now(), log: [], samples: 0, ok: 0, fail: 0, foreign: 0,
   kptrMax: 0, kptrSum: 0, chainPages: 0, chainBest: 0, framePairs: 0,
   stackPages: 0, distinctFirst32: {}, distinctCount: 0, dupDraws: 0,
@@ -265,13 +276,14 @@ function fastSample() {
     var mr = rawMkstemp(tmpl);
     if (!mr || !mr.ok) { r.e = "mkstemp"; return r; }
     created = true;
-    var sx = k.setXattr(fd, {});
+    var sx = k.setXattr(fd, { mode: C.xattrMode });
     if (!sx.ok) { r.e = "xattr:" + sx.e; return r; }
     var sc = k.setCompressed(fd, {});
     if (!sc.ok) { r.e = "flag:" + sc.e; return r; }
     var rd = k.readOnce(fd, {});
     if (!rd.ok) { r.e = "pread:" + rd.e; return r; }
-    r.ok = true; r.stats = k.analyze(rd.view, {}); r.view = rd.view;
+    r.ok = true; r.stats = k.analyze(rd.view, { mode: C.xattrMode });
+    r.mode = C.xattrMode; r.view = rd.view;
     return r;
   } catch (e) {
     r.e = "throw:" + String(e && e.message || e);
@@ -300,7 +312,8 @@ function finish(reason) {
   try { closeAll(); } catch (e) {}
   T.holdCheck = holdState();
   T.bfree = bfree();
-  log("FINISH " + reason + " samples=" + T.samples + " ok=" + T.ok + " fail=" + T.fail +
+  log("FINISH " + reason + " mode=" + T.xattrMode +
+    " samples=" + T.samples + " ok=" + T.ok + " fail=" + T.fail +
     " kptrMax=" + T.kptrMax + " cleanMax=" + T.cleanKptrMax + " chainPages=" + T.chainPages + " chainBest=" + T.chainBest +
     " framePairs=" + T.framePairs + " stackPages=" + T.stackPages + " words=" + T.words.length +
     " bandLos=" + T.bandLos.length + " cleanSum=" + T.cleanKptrSum + " cleanSamples=" + T.cleanSampleCount +
@@ -390,7 +403,7 @@ async function run() {
         var mk = k.mkstempFile({ prefix: C.prefix || C.prefix });
         if (!mk || !mk.ok) { T.fail++; T.failE = "mkstemp:" + ((mk && mk.e) || ""); if (T.fail >= 5) { finish("too-many-fails"); return; } await sleep(C.paceMs); continue; }
         try {
-          var sx = k.setXattr(mk.fd, {});
+          var sx = k.setXattr(mk.fd, { mode: C.xattrMode });
           if (!sx.ok) { r.e = "xattr:" + sx.e; }
           else {
             var sc = k.setCompressed(mk.fd, {});
@@ -398,7 +411,7 @@ async function run() {
             else {
               var rd = k.readOnce(mk.fd, {});
               if (!rd.ok) { r.e = "pread:" + rd.e; }
-              else { r.ok = true; r.stats = k.analyze(rd.view, {}); r.view = rd.view; }
+              else { r.ok = true; r.stats = k.analyze(rd.view, { mode: C.xattrMode }); r.view = rd.view; }
             }
           }
         } catch (e) { r.e = "throw:" + String(e && e.message || e); }

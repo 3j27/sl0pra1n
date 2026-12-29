@@ -42,7 +42,7 @@ Optionally:
   `com.apple.decmpfs` / `AppleFSCompressionTypeZlib.kext`, fixed in iOS 27.3;
   iOS 27.0/24A437 is in range): the freed-page kernel KASLR disclosure
   reachable from WebContent (`./pwn kaslr`, `sys.kaslr`, Halfboard Kernel lab).
-  This release is a proof of concept for that KASLR leak only; it does not
+  This release is a proof of concept for the KASLR leak only; it does not
   include a kernel read/write primitive. A truncated LZFSE `bvxn` stream is
   reported as fully decoded, so a compressed-file read returns pages the
   decompressor never initialized, exposing freed kernel stacks for frame-chain
@@ -52,6 +52,14 @@ Optionally:
   memory handling.”**
   Credit: Apple's iOS 27.3 advisory credits **Apple, an anonymous researcher**.
   **@ecc521** published the PoC for this bug.
+- **CVE-2026-113910** — Compression (`AppleFSCompressionTypeZlib.kext`
+  LZBITMAP via `com.apple.decmpfs`, fixed in iOS 27.2; iOS 27.0/24A437 is in
+  range): the opt-in `--bug lzbitmap` mode of `./pwn kaslr`, `sys.kaslr`, and
+  the Halfboard Kernel lab. The LZBITMAP fast path does not validate copy
+  periods below 8; period 0 copies uninitialized UPL page bytes onto
+  themselves, exposing stale kernel pages. Also a kernel memory disclosure
+  only; no kernel read/write. Credit: **@ecc521** (public "Self-Copy" PoC and
+  writeup).
 
 <img src="sl0pra1n.gif" width="320" alt="Chain log completing, CHAIN COMPLETED flash, and launcher home appearing (short demo)">
 
@@ -316,7 +324,7 @@ in-process HTTPS listener and drives the following loop.
 | `./pwn --udid <UDID> --rolls 12` | Legacy explicit foreground sweep (requires explicit flags). |
 | `./pwn status` / `./pwn hold` / `./pwn defuse` | Local status, hold proof, and defuse all-clear checks. |
 | `./pwn eval '<js>'` | Eval channel on a held page (socket CLI also in `tools/ncctl.py`). |
-| `./pwn kaslr [--plan\|--overnight\|--no-hold\|...]` | CVE-2026-132470 WebContent KASLR leak PoC: current-boot hold → fresh-file capture → host vote → verified publish/hold. See [`KASLR.md`](KASLR.md). |
+| `./pwn kaslr [--plan\|--overnight\|--no-hold\|--bug lzfse\|lzbitmap\|...]` | CVE-2026-132470 (LZFSE, default) or CVE-2026-113910 (LZBITMAP) WebContent KASLR leak PoC: current-boot hold → fresh-file capture → host vote → verified publish/hold. See [`KASLR.md`](KASLR.md). |
 | `./pwn preflight [--reroll]` / `./pwn reroll` / `./pwn reboot` | Fast TZone draw gate, reboot-until-good, or one iPhone reboot. |
 | `./pwn serve [--guide]` | Serve-only manual guided mode (`/g`); no device driven. |
 | `./pwn holdcheck` | Read-only post-HOLD proof (script-verified vs eval-verified). |
@@ -480,14 +488,16 @@ comparison), §1.3 (retcap).
 ## Limitations
 
 The main chain is userspace only (WebContent sandbox). `./pwn kaslr` adds the
-CVE-2026-132470 kernel KASLR disclosure only; it does not provide kernel
+CVE-2026-132470 (LZFSE, default) or CVE-2026-113910 (LZBITMAP, opt-in
+`--bug lzbitmap`) kernel KASLR disclosure only; it does not provide kernel
 read/write.
 
 ## What is not a bug / scope caveats
 
-- **CVE-2026-132470 is a KASLR leak only:** the `./pwn kaslr` PoC demonstrates
-  a WebContent-reachable kernel memory disclosure; it does not include kernel
-  read/write or a separate kernel R/W exploit chain.
+- **CVE-2026-132470 and CVE-2026-113910 are KASLR leak only:** the
+  `./pwn kaslr` PoC demonstrates a WebContent-reachable kernel memory
+  disclosure; it does not include kernel read/write or a separate kernel R/W
+  exploit chain.
 - **ICU** (`Intl.Segmenter`/`UText`) is the final indirect-call target, not a
   CVE; it operates on memory the exploit already corrupted.
 - **Touch/PointerEvent/RenderButton/WebAssembly/TZone** are 112615
@@ -591,8 +601,8 @@ python3 native-call/airpage.py --out nc-native.js
 |---|---|
 | `vphone_lib.py`, `vphone-driver.py`, `vphone-ws.py` | vPhone transport, one-roll driver, and non-interactive wshub operator CLI (stdlib-only; not wired into `./pwn`). |
 | `tools/ncctl.py` | Eval-socket CLI for a held roll. |
-| `KASLR.md` | Operator notes for the CVE-2026-132470 WebContent KASLR leak PoC (`./pwn kaslr`); includes limits, kernelcache fetch, host vote, and publish gates. |
-| `tools/overnight_kaslr.py`, `tools/kaslr_fresh_exp.js`, `tools/w18eval.py`, `tools/w18eval_poll.py` | KASLR PoC orchestrator, in-page fresh-file capture harness, and repo-local single-shot/persistent WebInspector helpers. |
+| `KASLR.md` | Operator notes for the CVE-2026-132470 (LZFSE) and CVE-2026-113910 (LZBITMAP, `--bug lzbitmap`) WebContent KASLR leak PoC (`./pwn kaslr`); includes limits, kernelcache fetch, host vote, and publish gates. |
+| `tools/overnight_kaslr.py`, `tools/kaslr_fresh_exp.js`, `tools/w18eval.py`, `tools/w18eval_poll.py` | KASLR PoC orchestrator (LZFSE default or LZBITMAP via `--bug`), in-page fresh-file capture harness, and repo-local single-shot/persistent WebInspector helpers. |
 | `tools/kaslr_slide_host.py`, `tools/gen_kaslr_slide_data.py` | Host KASLR voter and candidate-cache generator; writes git-ignored `data/kaslr_slide_data.js` (served at `/kaslr_slide_data.js`). |
 | `tools/kernelcache_fetch.py` | Pinned iPhone18,4 24A437 kernelcache resolver/cache (auto-fetches only the ~23.5 MB ZIP64 member from Apple's IPSW and verifies SHA-256/UUID). |
 | `tools/chain_reliability_stats.py` | Reliability statistics helper. |

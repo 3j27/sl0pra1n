@@ -60,6 +60,7 @@ ok(/data-app="kernel"[^>]*aria-label="Kernel"[^>]*title="Kernel"/.test(HB) &&
    'Halfboard home grid has Kernel app on the next row after the existing 8 apps');
 ok(/id="kaslrCard"/.test(HB) && /id="kaslrGates"/.test(HB) &&
    /id="kaslrContainer"/.test(HB) && /id="kaslrOne"/.test(HB) &&
+   /id="kaslrMode"/.test(HB) &&
    /id="kaslrHelp"/.test(HB) && /id="kaslrOpenSession"/.test(HB) &&
    /id="kaslrSampleSession"/.test(HB) && /id="kaslrCloseSession"/.test(HB) &&
    /id="kaslrCleanup"/.test(HB) && /id="kaslrHoldErrno"/.test(HB) &&
@@ -129,12 +130,19 @@ ok(/function doKaslrGates/.test(HB) && /function doKaslrContainer/.test(HB) &&
    /function doKaslrCleanup/.test(HB) && /function doKaslrHoldErrno/.test(HB) &&
    /function refreshKaslrStatus/.test(HB),
    'Halfboard Kernel handlers are defined');
-ok(/k\.one\(\{ unlink: true, returnBytes: true \}\)/.test(HB) &&
-   /k\.openSession\(\{ prefix: "ncksess" \}\)/.test(HB) &&
-   /k\.sampleOn\(kaslrSession\.sess, \{ returnBytes: true \}\)/.test(HB) &&
+ok(/k\.one\(\{ unlink: true, returnBytes: true, mode: kaslrMode \}\)/.test(HB) &&
+   /k\.openSession\(\{ prefix: "ncksess", mode: kaslrMode \}\)/.test(HB) &&
+   /k\.sampleOn\(kaslrSession\.sess, \{ returnBytes: true, mode: kaslrMode \}\)/.test(HB) &&
    /k\.truncatePath\(path, 1\)/.test(HB) &&
    /sys\.errno/.test(HB),
-   'Halfboard explicitly calls kaslr.one/openSession/sampleOn/truncatePath and sys.errno on button clicks');
+   'Halfboard explicitly calls kaslr.one/openSession/sampleOn with mode and truncatePath/sys.errno on button clicks');
+ok(/id="kaslrMode"/.test(HB) &&
+   /<option value="lzfse" selected>LZFSE \(CVE-2026-132470\)<\/option>/.test(HB) &&
+   /<option value="lzbitmap">LZBITMAP \(CVE-2026-113910\)<\/option>/.test(HB) &&
+   /id="kaslrModeDesc"/.test(HB) &&
+   /function doKaslrModeChange/.test(HB) &&
+   /KASLR_UI_MODES/.test(HB),
+   'Kernel lab has a memory-only Bug/decoder dropdown defaulting to LZFSE with full CVEs');
 ok(!/setTimeout\([^)]*kaslr|setInterval\([^)]*kaslr/i.test(HB) &&
    !/setTimeout\([^)]*doKaslr|setInterval\([^)]*doKaslr/i.test(HB),
    'Halfboard does not auto-run KASLR/decmpfs calls on a timer');
@@ -423,12 +431,20 @@ window.__kaslrFake = {
     window.__kaslrCalls.push({ m: "one", args: [opts] });
     var view = makeView(true);
     window.__kaslrFake.state.view = view;
+    var mode = (opts && opts.mode) || "lzfse";
+    var cve = mode === "lzbitmap" ? "CVE-2026-113910" : "CVE-2026-132470";
+    var st = statsFor(0);
+    st.mode = mode; st.cve = cve;
+    if (mode === "lzbitmap") st.plain = 0;
     return {
-      ok: true, fd: 3, fds: [3], path: "/private/var/mobile/Containers/Data/PluginKitPlugin/AAAA/tmp/nck123",
-      xattr: { ok: true, size: 58, name: "com.apple.decmpfs" },
+      ok: true, fd: 3, fds: [3], mode: mode, cve: cve,
+      path: "/private/var/mobile/Containers/Data/PluginKitPlugin/AAAA/tmp/nck123",
+      xattr: { ok: true, size: mode === "lzbitmap" ? 370 : 58,
+               name: "com.apple.decmpfs", mode: mode, cve: cve,
+               compressionType: mode === "lzbitmap" ? 13 : 11 },
       flag: { ok: true, flags: "0x20" },
       fstat: { ok: true, flags: 32, size: 65536 },
-      read: { ok: true, n: 65536 }, stats: statsFor(0), bytes: view,
+      read: { ok: true, n: 65536 }, stats: st, bytes: view,
       close: { ok: true, closed: 1, failed: 0 },
       unlink: { ok: true }
     };
@@ -448,10 +464,17 @@ window.__kaslrFake = {
     var idx = window.__sampleIdx++;
     var view = makeView(idx === 0 && !window.__kaslrFakeBandLos);
     window.__kaslrFake.state.view = view;
+    var mode = (opts && opts.mode) || (sess && sess.mode) || "lzfse";
+    var st = statsFor(idx);
+    st.mode = mode; st.cve = mode === "lzbitmap" ? "CVE-2026-113910" : "CVE-2026-132470";
     return {
-      ok: true, fd: 7, path: "/private/var/mobile/Containers/Data/PluginKitPlugin/AAAA/tmp/ncksess_X",
-      xattr: { ok: true }, flag: { ok: true }, fstat: { ok: true, flags: 32, size: 65536 },
-      read: { ok: true, n: 65536 }, stats: statsFor(idx), bytes: view
+      ok: true, fd: 7, mode: mode, cve: st.cve,
+      path: "/private/var/mobile/Containers/Data/PluginKitPlugin/AAAA/tmp/ncksess_X",
+      xattr: { ok: true, size: mode === "lzbitmap" ? 370 : 58,
+               name: "com.apple.decmpfs", mode: mode, cve: st.cve,
+               compressionType: mode === "lzbitmap" ? 13 : 11 },
+      flag: { ok: true }, fstat: { ok: true, flags: 32, size: 65536 },
+      read: { ok: true, n: 65536 }, stats: st, bytes: view
     };
   },
   analyze: function () { window.__kaslrCalls.push({ m: "analyze" }); return { ok: true }; },
@@ -697,11 +720,46 @@ window.sys = {
             /runner-up 5 \\(0x34ae8000\\)/.test(d.getElementById('kaslrSlideMeta').textContent) &&
             /11 returns/.test(d.getElementById('kaslrSlideMeta').textContent) &&
             /1 chain/.test(d.getElementById('kaslrSlideMeta').textContent) &&
-            /KASLR 9v\\/5v/.test(d.getElementById('wFoot').textContent) &&
+            !/9v\\/5v|KASLR 9v/.test(d.getElementById('wFoot').textContent) &&
             Object.keys(iw.localStorage || {}).length === 0 &&
             Object.keys(window.localStorage || {}).length === 0,
             'agent-style setKaslrSlide publishes numeric slide + votes/runner-up/boot metadata, memory only',
             JSON.stringify(agentRec));
+      window.setKaslrSlide({
+        slide: 0x44184000, votes: 7, runnerUpVotes: 5,
+        runnerUpSlide: 0x44850000, boot: '2EF67C70-D1E0-4917-A150-0D7DA70958C3',
+        xattrMode: 'lzbitmap', cve: 'CVE-2026-113910'
+      });
+      await sleep(30);
+      check(/^LZBITMAP 7:5(?: · |$)/.test(d.getElementById('wFoot').textContent) &&
+            !/7v\\/5v|KASLR 7v|ready/.test(d.getElementById('wFoot').textContent) &&
+            /LZBITMAP \\(CVE-2026-113910\\)/.test(d.getElementById('kaslrSlideMeta').textContent) &&
+            /LZBITMAP \\(CVE-2026-113910\\)/.test(d.getElementById('wKaslr').title) &&
+            /LZBITMAP \\(CVE-2026-113910\\)/.test(d.getElementById('wFoot').title),
+            'published LZBITMAP slide shows mode + votes:runner-up + stage/calls in Chain Status widget footer',
+            d.getElementById('wFoot').textContent + ' / ' + d.getElementById('kaslrSlideMeta').textContent);
+      var prevBase = d.getElementById('wFoot').getAttribute('data-base-foot');
+      d.getElementById('wFoot').setAttribute('data-base-foot', 'ready · installed · 73 calls');
+      iw.refreshKaslrWidget();
+      await sleep(20);
+      check(d.getElementById('wFoot').textContent === 'LZBITMAP 7:5 · installed 73 calls' &&
+            !/ready/.test(d.getElementById('wFoot').textContent),
+            'widget footer drops chain status but keeps installed + calls count next to mode 16:6 style',
+            d.getElementById('wFoot').textContent);
+      d.getElementById('wFoot').setAttribute('data-base-foot', prevBase || '');
+      iw.refreshKaslrWidget();
+      await sleep(20);
+      window.setKaslrSlide({
+        slide: 0x44184000, votes: 7, runnerUpVotes: 5,
+        boot: '2EF67C70-D1E0-4917-A150-0D7DA70958C3', xattrMode: 'lzfse'
+      });
+      await sleep(30);
+      check(/^LZFSE 7:5(?: · |$)/.test(d.getElementById('wFoot').textContent) &&
+            !/7v\\/5v|KASLR 7v|ready/.test(d.getElementById('wFoot').textContent) &&
+            /LZFSE \\(CVE-2026-132470\\)/.test(d.getElementById('kaslrSlideMeta').textContent) &&
+            /LZFSE \\(CVE-2026-132470\\)/.test(d.getElementById('wFoot').title),
+            'published LZFSE slide shows mode + votes:runner-up + stage/calls in widget footer',
+            d.getElementById('wFoot').textContent + ' / ' + d.getElementById('kaslrSlideMeta').textContent);
       window.setKaslrSlide({ v: 1, slide: 0x44228000, votes: 7, runnerUpVotes: 4, dsc: '0x1f258000' });
       await sleep(30);
 
@@ -744,12 +802,22 @@ window.sys = {
             /Full primitives remain available/.test(helpOut),
             'Primitives help logs methods/constants/help without native calls', helpOut.slice(-360));
 
+      var modeSel0 = d.getElementById('kaslrMode');
+      check(!!modeSel0 && modeSel0.value === 'lzfse' &&
+            modeSel0.options.length === 2 &&
+            modeSel0.options[0].textContent === 'LZFSE (CVE-2026-132470)' &&
+            modeSel0.options[0].selected === true &&
+            modeSel0.options[1].textContent === 'LZBITMAP (CVE-2026-113910)' &&
+            /type 11/.test(d.getElementById('kaslrModeDesc').textContent) &&
+            /58-byte/.test(d.getElementById('kaslrModeDesc').textContent),
+            'Kernel lab dropdown defaults to LZFSE with both full CVE labels');
       d.getElementById('kaslrOne').click();
       await sleep(60);
       var oneCall = window.__kaslrCalls[window.__kaslrCalls.length - 1];
       var oOut = d.getElementById('kaslrOut').textContent;
       check(oneCall && oneCall.m === 'one' && oneCall.args[0] &&
             oneCall.args[0].unlink === true && oneCall.args[0].returnBytes === true &&
+            oneCall.args[0].mode === 'lzfse' &&
             /sys\\.kaslr\\.one => ok=true/.test(oOut) &&
             /nonzero=500/.test(oOut) && /foreign=1234/.test(oOut) &&
             /chainPages=1/.test(oOut) && /chainBest=4/.test(oOut) &&
@@ -811,6 +879,30 @@ window.sys = {
       check(wordSnap1.wordCount === 2 && wordSnap1.chainCount === 1 && wordSnap1.samples === 2,
             'Manual one + sampleOn chainDetails/links collected in memory (2 unique words, 1 chain, 2 samples)',
             JSON.stringify(wordSnap1));
+
+      var modeSel = d.getElementById('kaslrMode');
+      modeSel.value = 'lzbitmap';
+      modeSel.dispatchEvent(new iw.Event('change'));
+      await sleep(40);
+      check(/decmpfs bug selected: LZBITMAP/.test(d.getElementById('kaslrOut').textContent) &&
+            /CVE-2026-113910/.test(d.getElementById('kaslrOut').textContent) &&
+            /type 13/.test(d.getElementById('kaslrModeDesc').textContent) &&
+            /370-byte/.test(d.getElementById('kaslrModeDesc').textContent),
+            'changing the Bug/decoder dropdown updates mode description without auto-running a sample');
+      var callsBeforeLb = window.__kaslrCalls.length;
+      d.getElementById('kaslrOne').click();
+      await sleep(70);
+      var lbCall = window.__kaslrCalls[window.__kaslrCalls.length - 1];
+      var lbOut = d.getElementById('kaslrOut').textContent;
+      check(window.__kaslrCalls.length === callsBeforeLb + 1 &&
+            lbCall && lbCall.m === 'one' && lbCall.args[0] &&
+            lbCall.args[0].mode === 'lzbitmap' &&
+            /mode=lzbitmap/.test(lbOut) && /CVE-2026-113910/.test(lbOut) &&
+            /size=370/.test(lbOut) && /type=13/.test(lbOut),
+            'LZBITMAP selection passes mode to kaslr.one and reports 370-byte type-13 sample',
+            lbOut.slice(-400));
+      modeSel.value = 'lzfse';
+      modeSel.dispatchEvent(new iw.Event('change'));
 
       var callsBeforeCleanup = window.__kaslrCalls.length;
       d.getElementById('kaslrCleanup').click();
@@ -984,6 +1076,26 @@ function demoHarness() {
               d.getElementById('kaslrSlideVal').textContent === '—' &&
               iw.kaslrSlide == null,
               'demo one-sample stats boxes update; no slide auto-stored');
+        var dMode = d.getElementById('kaslrMode');
+        check(!!dMode && dMode.value === 'lzfse' && dMode.options.length === 2 &&
+              dMode.options[0].textContent === 'LZFSE (CVE-2026-132470)' &&
+              dMode.options[1].textContent === 'LZBITMAP (CVE-2026-113910)',
+              'demo Kernel lab has the default LZFSE dropdown with both full CVEs');
+        dMode.value = 'lzbitmap';
+        dMode.dispatchEvent(new iw.Event('change'));
+        await sleep(30);
+        d.getElementById('kaslrOne').click();
+        await sleep(80);
+        var oLb = d.getElementById('kaslrOut').textContent;
+        check(/DEMO sys\.kaslr\.one => ok=true/.test(oLb) &&
+              /mode=lzbitmap/.test(oLb) && /plain=0/.test(oLb) &&
+              /size=370/.test(oLb) && /type=13/.test(oLb) &&
+              /CVE-2026-113910/.test(oLb) &&
+              /leaked preview @0x0/.test(oLb) && /DEMO RESULT/.test(oLb),
+              'demo LZBITMAP draw reports 370-byte type-13 sample, mode/plain/cve',
+              oLb.slice(-500));
+        dMode.value = 'lzfse';
+        dMode.dispatchEvent(new iw.Event('change'));
         check(!d.getElementById('kaslrDerive') && !d.getElementById('kaslrWordsStatus') &&
               !d.getElementById('kaslrDeriveSec') &&
               typeof iw.doKaslrDerive === 'function' &&

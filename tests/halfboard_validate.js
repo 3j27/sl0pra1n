@@ -772,8 +772,10 @@ function standaloneHarness() {
               !/Close sl0pra1n/.test(devContent) && !/What is shown/.test(devContent) &&
               !/post-chain launching pad/.test(devContent) && !/Session/.test(devContent),
           'settings sections kept; spiel/What is shown/Close/Session removed');
-        check(!!d.getElementById('devRefresh') && !!d.getElementById('setRefresh') &&
-              !d.getElementById('setClose') && !d.getElementById('setHome'), 'settings diagnostic controls only');
+        check(!!d.getElementById('devReboot') && !!d.getElementById('setState') &&
+              !d.getElementById('setRefresh') && !d.getElementById('devRefresh') &&
+              !d.getElementById('setClose') && !d.getElementById('setHome'),
+              'settings controls match current Device Info/Chain State UI (reboot + no stale refresh/close/home)');
         await closeApp();
         appBtn('settings').click(); await sleep(200);
         check(appOpen() && /Device Info/.test(d.getElementById('appContent').textContent) && /Chain State/.test(d.getElementById('appContent').textContent), 'settings reopen works');
@@ -1765,11 +1767,11 @@ document.execCommand = function(cmd){
       check(/sl0pra1n/.test(dvc) && /Chain State/.test(dvc) && /Host API/.test(dvc) &&
             /parent\\.__halfHost/.test(dvc) && !/Close sl0pra1n/.test(dvc) && !/What is shown/.test(dvc) &&
             !/post-chain launching pad/.test(dvc), 'settings live includes clean merged content');
-      check(!!d.getElementById('setRefresh') && !!d.getElementById('devRefresh') &&
+      check(!!d.getElementById('devReboot') && !!d.getElementById('setState') &&
+            !d.getElementById('setRefresh') && !d.getElementById('devRefresh') &&
             !d.getElementById('setClose') && !d.getElementById('setHome'), 'settings live controls');
-      d.getElementById('setRefresh').click(); await sleep(80);
       check(/Chain State/.test(d.getElementById('appContent').textContent) && /Mode/.test(d.getElementById('setState').textContent),
-        'settings live chain state refresh works');
+        'settings live chain state renders current mode/state');
       await closeApp();
 
       // Files live: direct launch, close returns to Halfboard home + host button restored
