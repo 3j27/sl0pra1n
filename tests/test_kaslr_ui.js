@@ -742,9 +742,9 @@ window.sys = {
       d.getElementById('wFoot').setAttribute('data-base-foot', 'ready · installed · 73 calls');
       iw.refreshKaslrWidget();
       await sleep(20);
-      check(d.getElementById('wFoot').textContent === 'LZBITMAP 7:5 · installed 73 calls' &&
+      check(d.getElementById('wFoot').textContent === 'LZBITMAP 7:5 · installed · 73 calls' &&
             !/ready/.test(d.getElementById('wFoot').textContent),
-            'widget footer drops chain status but keeps installed + calls count next to mode 16:6 style',
+            'widget footer drops chain status but keeps installed · calls count next to mode 16:6 style',
             d.getElementById('wFoot').textContent);
       d.getElementById('wFoot').setAttribute('data-base-foot', prevBase || '');
       iw.refreshKaslrWidget();

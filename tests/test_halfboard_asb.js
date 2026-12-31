@@ -126,6 +126,8 @@ function makeWorld(opts) {
   if (opts.coreipc) sandbox.sys.coreipc = opts.coreipc;
 
   if (opts.build !== undefined) sandbox.BUILD = opts.build;
+  if (opts.ncBuild !== undefined) sandbox.__ncBuild = opts.ncBuild;
+  if (opts.tableKey !== undefined) sandbox.__ncTableKey = opts.tableKey;
   const ctx = vm.createContext(sandbox);
   if (opts.lexicalBuild !== undefined) {
     vm.runInContext('const BUILD = ' + JSON.stringify(opts.lexicalBuild) + ';', ctx);
@@ -172,11 +174,19 @@ ok(stDfg.dfg === true && stDfg.chainReady === true && stDfg.chainStatus === 'rea
   'DFG status reports chain ready from DFG adapter + open gate',
   JSON.stringify({dfg: stDfg.dfg, ready: stDfg.chainReady, cs: stDfg.chainStatus, stage: stDfg.stage}));
 
-/* 1c. DFG direct read still works when legacy sys.memmove would refuse. */
+/* 1b2. Once sys.memmove is fixed, DFG target flags prefer it again. */
+const wDfgMem = makeWorld({ dfg: true });
+const tfDfgMem = wDfgMem.host.getTargetFlags();
+ok(tfDfgMem.ok === true && /sys\.memmove/.test(String(tfDfgMem.note)) &&
+   !/read64Any/.test(String(tfDfgMem.note)) && wDfgMem.calls.length === 1,
+  'DFG target flags prefer working sys.memmove', tfDfgMem.note);
+
+/* 1c. DFG direct read still works as fallback when sys.memmove refuses. */
 const wDfg2 = makeWorld({ dfg: true, memmoveFail: true });
 const tfDfg2 = wDfg2.host.getTargetFlags();
-ok(tfDfg2.ok === true && tfDfg2.kern === '0x93e78adcded4d3d5' && wDfg2.calls.length === 0,
-  'DFG direct read bypasses a refusing/jscgated sys.memmove');
+ok(tfDfg2.ok === true && tfDfg2.kern === '0x93e78adcded4d3d5' &&
+   wDfg2.calls.length === 1,
+  'DFG direct read falls back when sys.memmove refuses');
 
 /* 1d. DFG signature mismatch still fails closed. */
 const wDfgBad = makeWorld({ dfg: true, sig: 0n });
@@ -273,6 +283,46 @@ ok(dbad.ok === true && dbad.osVersion === '27' && dbad.osBuild === '' &&
    dbad.deviceModel === '' && dbad.chip === '' && dbad.deviceDisplay === '',
   'getDeviceInfo handles malformed BUILD gracefully', JSON.stringify({ os: dbad.osDisplay, build: dbad.osBuild, model: dbad.deviceModel }));
 
+/* 6e2. DFG metadata fallback: no BUILD, table key + __ncBuild + UA give
+ * OS/build/chip A20 Pro. */
+const wDfgMeta = makeWorld({
+  userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_2_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Brave/1 Mobile/15E148 Safari/604.1',
+  ncBuild: '24B156', tableKey: 'A20|24B156'
+});
+const ddfg = wDfgMeta.host.getDeviceInfo();
+ok(ddfg.ok === true && ddfg.osVersion === '27.2.1' &&
+   ddfg.osBuild === '24B156' && ddfg.osDisplay === '27.2.1 (24B156)' &&
+   ddfg.chip === 'A20 Pro' && ddfg.deviceDisplay === 'A20 Pro',
+  'getDeviceInfo DFG fallback derives OS/build + A20 Pro chip from table key',
+  JSON.stringify({ os: ddfg.osDisplay, build: ddfg.osBuild, chip: ddfg.chip, dev: ddfg.deviceDisplay }));
+
+/* 6e3. Safari 27.2.1 Version token may omit patch; CPU OS token or known build
+ * recovers the full 27.2.1 version. */
+const wSaf271 = makeWorld({
+  userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_2_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Mobile/15E148 Safari/604.1',
+  ncBuild: '24B156', tableKey: 'A20|24B156'
+});
+const d271 = wSaf271.host.getDeviceInfo();
+ok(d271.ok === true && d271.osVersion === '27.2.1' && d271.osDisplay === '27.2.1 (24B156)',
+  'getDeviceInfo refines Version/27.2 with CPU OS 27_2_1 to 27.2.1',
+  JSON.stringify({ os: d271.osDisplay, v: d271.osVersion }));
+const wSafFrozen = makeWorld({
+  userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.2 Mobile/15E148 Safari/604.1',
+  ncBuild: '24B156', tableKey: 'A20|24B156'
+});
+const dFrozen = wSafFrozen.host.getDeviceInfo();
+ok(dFrozen.ok === true && dFrozen.osVersion === '27.2.1' && dFrozen.osDisplay === '27.2.1 (24B156)',
+  'getDeviceInfo recovers 27.2.1 from known 24B156 build when UA only has Version/27.2',
+  JSON.stringify({ os: dFrozen.osDisplay, v: dFrozen.osVersion }));
+const wSaf270 = makeWorld({
+  userAgent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 18_7 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/27.0 Mobile/15E148 Safari/604.1',
+  ncBuild: '24A437', tableKey: 'A19 Pro|24A437'
+});
+const d270 = wSaf270.host.getDeviceInfo();
+ok(d270.ok === true && d270.osVersion === '27.0' && d270.osDisplay === '27.0 (24A437)',
+  'getDeviceInfo keeps Version/27.0 over frozen CPU OS 18_7',
+  JSON.stringify({ os: d270.osDisplay, v: d270.osVersion }));
+
 /* 6f. Halfboard CoreIPC host adapter: whitelist only, file: refused. */
 const coreCalls = [];
 const fakeCore = {
@@ -299,6 +349,46 @@ const fakeCore = {
   sendRaw: function (msg, opts) {
     coreCalls.push({ m: 'sendRaw', msg: msg, opts: opts });
     return { ok: true, name: '0x0baf', delivered: true, sendAttempts: 1, wake: { ok: true } };
+  },
+  armActivation: function () {
+    coreCalls.push({ m: 'armActivation', args: Array.prototype.slice.call(arguments) });
+    return { ok: true, active: true, build: '24A437' };
+  },
+  fullscreen: function (sel) {
+    coreCalls.push({ m: 'fullscreen', args: Array.prototype.slice.call(arguments) });
+    return { ok: true, fullscreenElement: true, sel: sel };
+  },
+  audio: function () {
+    coreCalls.push({ m: 'audio', args: Array.prototype.slice.call(arguments) });
+    return { ok: true, state: 'running', sampleRate: 48000 };
+  },
+  sleepDisabler: function (on, reason) {
+    coreCalls.push({ m: 'sleepDisabler', args: Array.prototype.slice.call(arguments) });
+    return { ok: true, id: '0xabc', active: on === 'on', reason: reason || null };
+  },
+  haptic: function () {
+    coreCalls.push({ m: 'haptic', args: Array.prototype.slice.call(arguments) });
+    return { ok: true, name: '0x0bfb', delivered: true };
+  },
+  allowMotion: function () {
+    coreCalls.push({ m: 'allowMotion', args: Array.prototype.slice.call(arguments) });
+    return { ok: true, oldState: 2 };
+  },
+  motionEnable: function () {
+    coreCalls.push({ m: 'motionEnable', args: Array.prototype.slice.call(arguments) });
+    return { ok: true, listening: true, events: 0 };
+  },
+  motionStatus: function () {
+    coreCalls.push({ m: 'motionStatus', args: Array.prototype.slice.call(arguments) });
+    return { ok: true, listening: true, events: 0 };
+  },
+  fpsProbe: function () {
+    coreCalls.push({ m: 'fpsProbe', args: Array.prototype.slice.call(arguments) });
+    return { ok: true, nominalFPS: 60, engaged: 1 };
+  },
+  fpsSet: function (n) {
+    coreCalls.push({ m: 'fpsSet', args: Array.prototype.slice.call(arguments) });
+    return { ok: true, fps: n, experimental: true };
   }
 };
 const wc = makeWorld({ coreipc: fakeCore });
@@ -341,6 +431,52 @@ ok(rawSend.ok === true && rawSend.name === '0x0baf' && rawSendRaw.ok === true &&
    coreCalls[5].m === 'sendRaw' && coreCalls[5].msg.body === '0x0000baf0000000027000000000000000' &&
    coreCalls[5].opts.connection === 'net',
   'coreipcCall forwards send/sendRaw raw message objects + safe options', JSON.stringify({ s: coreCalls[4], sr: coreCalls[5] }));
+const nfBase = coreCalls.length;
+const nfArm = wc.host.coreipcCall('armActivation', []);
+const nfFs = wc.host.coreipcCall('fullscreen', ['body']);
+const nfAu = wc.host.coreipcCall('audio', []);
+const nfSlOn = wc.host.coreipcCall('sleepDisabler', ['on', 'game']);
+const nfSlOff = wc.host.coreipcCall('sleepDisabler', ['off']);
+const nfHap = wc.host.coreipcCall('haptic', []);
+const nfAm = wc.host.coreipcCall('allowMotion', []);
+const nfMe = wc.host.coreipcCall('motionEnable', []);
+const nfMs = wc.host.coreipcCall('motionStatus', []);
+const nfFp = wc.host.coreipcCall('fpsProbe', []);
+const nfFset = wc.host.coreipcCall('fpsSet', ['0x78']);
+ok(nfArm.ok === true && nfFs.ok === true && nfFs.sel === 'body' &&
+   nfAu.ok === true && nfSlOn.ok === true && nfSlOn.reason === 'game' &&
+   nfSlOff.ok === true && nfHap.ok === true && nfAm.ok === true &&
+   nfMe.ok === true && nfMs.ok === true && nfFp.ok === true &&
+   nfFset.ok === true && nfFset.fps === 120 &&
+   coreCalls.length === nfBase + 11 &&
+   coreCalls[nfBase].m === 'armActivation' && coreCalls[nfBase].args.length === 0 &&
+   coreCalls[nfBase + 1].m === 'fullscreen' && coreCalls[nfBase + 1].args[0] === 'body' &&
+   coreCalls[nfBase + 2].m === 'audio' &&
+   coreCalls[nfBase + 3].m === 'sleepDisabler' && coreCalls[nfBase + 3].args[0] === 'on' &&
+   coreCalls[nfBase + 3].args[1] === 'game' &&
+   coreCalls[nfBase + 4].m === 'sleepDisabler' && coreCalls[nfBase + 4].args[0] === 'off' &&
+   coreCalls[nfBase + 5].m === 'haptic' && coreCalls[nfBase + 6].m === 'allowMotion' &&
+   coreCalls[nfBase + 7].m === 'motionEnable' && coreCalls[nfBase + 8].m === 'motionStatus' &&
+   coreCalls[nfBase + 9].m === 'fpsProbe' &&
+   coreCalls[nfBase + 10].m === 'fpsSet' && coreCalls[nfBase + 10].args[0] === 120,
+  'coreipcCall forwards whitelisted native-feel helpers (fpsSet parses 0x78 -> 120)',
+  JSON.stringify(coreCalls.slice(nfBase)));
+const nfBadBase = coreCalls.length;
+const nfBadFs = wc.host.coreipcCall('fullscreen', [123]);
+const nfBadSl = wc.host.coreipcCall('sleepDisabler', ['maybe']);
+const nfBadSlR = wc.host.coreipcCall('sleepDisabler', ['on']);
+const nfBadFps = wc.host.coreipcCall('fpsSet', [999]);
+const nfBadFpsS = wc.host.coreipcCall('fpsSet', ['nope']);
+const nfBadArm = wc.host.coreipcCall('armActivation', ['x']);
+ok(nfBadFs.ok === false && nfBadFs.e === 'args' &&
+   nfBadSl.ok === false && nfBadSl.e === 'args' &&
+   nfBadSlR.ok === false && nfBadSlR.e === 'args' &&
+   nfBadFps.ok === false && nfBadFps.e === 'args' &&
+   nfBadFpsS.ok === false && nfBadFpsS.e === 'args' &&
+   nfBadArm.ok === false && nfBadArm.e === 'args' &&
+   coreCalls.length === nfBadBase,
+  'coreipcCall rejects invalid native-feel args without calling helpers',
+  JSON.stringify([nfBadFs, nfBadSl, nfBadSlR, nfBadFps, nfBadFpsS, nfBadArm]));
 const wNoCore = makeWorld({});
 const noCore = wNoCore.host.coreipcCall('title', ['x']);
 ok(noCore.ok === false && noCore.e === 'unsupported' && /inject/i.test(String(noCore.note)) &&
@@ -435,7 +571,7 @@ ok(/<button class="app" type="button" data-app="coreipc" aria-label="CoreIPC" ti
 ok(/function renderCoreIPC\(\)/.test(html) && /function afterCoreIPC\(\)/.test(html) &&
    /else if \(id === "coreipc"\) renderCoreIPC\(\);/.test(html) &&
    /else if \(id === "coreipc"\) afterCoreIPC\(\);/.test(html) &&
-   /id="cipcUrl"[^>]*value="https:\/\/example\.com\/"/.test(html) &&
+   /id="cipcUrl"[^>]*value="https:\/\/sl0p\.ra1n"/.test(html) &&
    /id="cipcSendUrl"/.test(html) && /id="cipcSendTitle"/.test(html) &&
    /id="cipcSendClipStr"/.test(html) && /id="cipcSendClipUrl"/.test(html) &&
    /id="cipcResult"/.test(html) && /id="cipcBadge"/.test(html) &&
@@ -463,7 +599,7 @@ ok(/function cipcValidateUrl\(raw, label\)/.test(html) && /file-url-refused/.tes
    /Standalone demo — no held page/.test(html) &&
    /window\.sys\.coreipc<\/span> is absent\. Inject/.test(html),
   'CoreIPC app validates URLs, refuses file: in UI, calls whitelisted host adapter, honest standalone/absent states');
-ok(/var HB_COREIPC_ALLOWED = \{ title: 1, urlbar: 1, clipboardString: 1, clipboardURL: 2, send: 2, sendRaw: 2 \};/.test(injSrc) &&
+ok(/var HB_COREIPC_ALLOWED = \{[\s\S]*?title: 1[\s\S]*?armActivation: 0[\s\S]*?fullscreen: 1[\s\S]*?sleepDisabler: 2[\s\S]*?fpsSet: 1[\s\S]*?send: 2, sendRaw: 2[\s\S]*?\};/.test(injSrc) &&
    /function hbCoreIpcCall\(method, args\)/.test(injSrc) &&
    /Object\.prototype\.hasOwnProperty\.call\(HB_COREIPC_ALLOWED, method\)/.test(injSrc) &&
    /coreipcCall: hbCoreIpcCall/.test(injSrc) &&
@@ -544,6 +680,9 @@ ok(/function refreshConnectionUI\(st\)[\s\S]*?hostCall\("getLinkState", null\)[\
   'chain status badge reflects live WebSocket connected/offline and ticks');
 ok(/Link \(WS eval\)/.test(html) && /lk\.connected \? "connected"/.test(html),
   'settings shows WS eval link state row');
+ok(/out\.chainKind = isDfg \? "dfg" : "css\+brotli"/.test(injSrc) &&
+   /var chainLabel = st\.chainKind && st\.chainKind !== "—" \? st\.chainKind : st\.stage/.test(html),
+  'status widget foot labels chain kind dfg / css+brotli');
 ok(/getLinkState: hbGetLinkState/.test(injSrc) &&
    /function hbGetLinkState\(\)[\s\S]*?__w18LiveState[\s\S]*?connected === true/.test(injSrc) &&
    /out\.link = hbGetLinkState\(\);/.test(injSrc),
@@ -654,12 +793,56 @@ ok(/function refreshClockDeviceInfo\(/.test(html) && /hostCall\("getDeviceInfo",
    /out\.chip = "A19 Pro"/.test(html) && /devKv\("OS \/ build", deviceOsDisplay\(d\)/.test(html) &&
    /devKv\("Device \/ chip", deviceRowDetail\(d\)/.test(html),
   'clock header refreshes from getDeviceInfo/fallback and Settings shows OS/build + Device/chip');
-ok(/var HB_CHIP_BY_MODEL = \{ "iPhone18,4": "A19 Pro" \};/.test(injSrc) &&
+ok(/var HB_CHIP_BY_MODEL = \{[\s\S]*?"iPhone18,4": "A19 Pro"[\s\S]*?"iPhone19,3": "A20 Pro"[\s\S]*?\};/.test(injSrc) &&
    /function hbParseBuildInfo\(\)[\s\S]*?typeof BUILD !== "undefined"/.test(injSrc) &&
+   /window\.__ncBuild/.test(injSrc) && /window\.__ncTableKey/.test(injSrc) &&
+   /HB_CHIP_BY_TABLE/.test(injSrc) &&
    /function hbGetDeviceInfo\(\)[\s\S]*?Version\\\/\(/.test(injSrc) &&
    /osDisplay = osVersion \+ " \(" \+ osBuild \+ "\)"/.test(injSrc) &&
    /out\.deviceDisplay = deviceDisplay/.test(injSrc),
-  'injector getDeviceInfo extracts BUILD/UA OS + device/chip fields defensively');
+  'injector getDeviceInfo extracts BUILD/table-key/UA OS + device/chip fields defensively');
+
+const STAGE = fs.readFileSync(path.join(ROOT, 'dfg-stage.html'), 'utf8');
+const FB = fs.readFileSync(path.join(ROOT, 'tools', 'filebrowser.html'), 'utf8');
+ok(html.includes('function kaslrUiModeSupported(id)') &&
+   html.includes('Number(m[2]) >= 2))) return false;') &&
+   html.includes("'<option value=\"lzbitmap\" disabled>LZBITMAP") &&
+   html.includes('if (!kaslrUiModeSupported(kaslrMode))'),
+  'KASLR UI disables LZBITMAP on iOS 27.2+ and keeps LZFSE default');
+ok(/universalAccess toggle\/restore OK/.test(html) &&
+   /fetch does not complete/.test(html),
+  'Browser diagnostics distinguish universalAccess toggle/restore from fetch/network failure');
+ok(/function browserIsBrave\(\)/.test(html) &&
+   /function braveCoreIpcNoteHtml\(\)/.test(html) &&
+   /id="cipcBraveNote"/.test(html) &&
+   /Does not work in Brave/.test(html) &&
+   /filters cross-origin same-document URL changes/.test(html) &&
+   /Set Title and clipboard still work/.test(html) &&
+   /footBase = fparts\.join\(" · "\)/.test(html),
+  'Halfboard adds dynamic Brave URL-bar warning and preserves footer separator after KASLR mode');
+ok(/function autoCoreIpcUrlEnabled\(\)/.test(html) &&
+   /if \(autoCoreIpcUrlEnabled\(\)\) setTimeout\(autoCoreIpcUrl/.test(html) &&
+   /autourl=1/.test(html) && /AUTO_COREIPC_DELAY_MS = 5000/.test(html) &&
+   /autoUrlEnabled: autoCoreIpcUrlEnabled/.test(html),
+  'CoreIPC auto URL timer is opt-in (disabled by default) after 27.2.1 Crash');
+ok(/function resolveLiveTmp\(\)/.test(STAGE) &&
+   /s\.kaslr\.containerPath\(\)/.test(STAGE) && /__ncTmpRoot = tmpRoot/.test(STAGE) &&
+   /body\{padding-top:var\(--nc-fb-top\)!important;\}/.test(STAGE) &&
+   /refitFbFrame\(\)/.test(STAGE) && /orientationchange/.test(STAGE) &&
+   /window\.__ncBuild=parent\.__ncBuild/.test(STAGE),
+  'DFG stage derives live container tmp, matches old body padding, and refits on resize');
+ok(/fbHtmlCache/.test(STAGE) && /function fetchBrowserHtml\(\)/.test(STAGE) &&
+   /cache: 'no-cache'/.test(STAGE) && /function prefetchBrowserHtml\(\)/.test(STAGE) &&
+   /setTimeout\(prefetchBrowserHtml, 800\)/.test(STAGE) &&
+   /__ncPrefetchBrowser = prefetchBrowserHtml/.test(STAGE),
+  'DFG stage caches/prefetches filebrowser HTML for fast reopen');
+ok(/function legacyGrantUnsupported\(\)/.test(FB) && /legacyGrantNote\(\)/.test(FB) &&
+   /function coreipcBlobAvailable\(\) \{\s*if \(legacyGrantUnsupported\(\)\) return false;/.test(FB) &&
+   /async function autoGrantSandboxPath[\s\S]*?legacyGrantUnsupported\(\)/.test(FB) &&
+   /fixed in iOS 27\.2\+/.test(FB) &&
+   /if \(!legacyUnsup\) \{\s*add\(\{ label: 'Grant Read Extension/.test(FB) &&
+   /els\.blobReadBtn\.hidden = legacyUnsup/.test(FB),
+  'Filebrowser disables/hides iOS<=27.0-only blob/grant paths and skips grant polling on 27.2+');
 
 console.log('test_halfboard_asb: ' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail ? 1 : 0);

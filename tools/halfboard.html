@@ -299,6 +299,34 @@
   }
   input[type="text"]:focus { border-color: rgba(100, 210, 255, 0.65); outline: none; box-shadow: 0 0 0 3px rgba(10, 132, 255, 0.2); }
 
+  /* iOS-style slider switch used by Keep screen awake / Dry run rows. */
+  .switch-row {
+    display: flex; align-items: center; justify-content: space-between; gap: 12px;
+    margin: 12px 0 0; padding: 10px 12px; border-radius: 12px;
+    background: rgba(0, 0, 0, 0.24); border: 1px solid rgba(255, 255, 255, 0.1);
+    font-size: 13px; font-weight: 600; color: var(--ink); cursor: pointer;
+    user-select: none; -webkit-user-select: none;
+  }
+  .switch-row input[type="checkbox"] {
+    position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none;
+  }
+  .switch-row .switch {
+    position: relative; flex: 0 0 auto; width: 51px; height: 31px; border-radius: 16px;
+    background: rgba(120, 120, 128, 0.42);
+    box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.08);
+    transition: background 180ms ease;
+  }
+  .switch-row .switch::after {
+    content: ""; position: absolute; top: 2px; left: 2px; width: 27px; height: 27px;
+    border-radius: 50%; background: #fff;
+    box-shadow: 0 2px 5px rgba(0, 0, 0, 0.35), 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+    transition: transform 180ms cubic-bezier(0.22, 0.61, 0.36, 1);
+  }
+  .switch-row input[type="checkbox"]:checked + .switch { background: var(--green); }
+  .switch-row input[type="checkbox"]:checked + .switch::after { transform: translateX(20px); }
+  .switch-row input[type="checkbox"]:disabled + .switch { opacity: 0.45; }
+  .switch-row input[type="checkbox"]:disabled ~ span:last-child { opacity: 0.55; }
+
   .btnrow { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
   .btn {
     appearance: none; -webkit-appearance: none; border: 0; border-radius: 12px;
@@ -923,6 +951,7 @@ function normalizeLive(r) {
     chainReady: !!r.chainReady,
     chainStatus: r.chainStatus || "—",
     stage: r.stage || "—",
+    chainKind: r.chainKind || (r.dfg ? "dfg" : "—"),
     complete: !!r.complete,
     completeSignal: r.completeSignal || "",
     autoShown: !!r.autoShown,
@@ -1299,8 +1328,9 @@ function refreshStatusUI() {
   refreshBootUI();
   var tf = refreshTargetFlagsUI();
   if (footEl) {
+    var chainLabel = st.chainKind && st.chainKind !== "—" ? st.chainKind : st.stage;
     var foot = st.live
-      ? ((st.chainStatus || "held") + (st.stage ? " · " + st.stage : "") + " · " + st.sysMethodCount + " calls")
+      ? ((st.chainStatus || "held") + (chainLabel ? " · " + chainLabel : "") + " · " + st.sysMethodCount + " calls")
       : "sample data · standalone demo";
     if (isHosted() && tf && !tf.ok && tf.note) foot = "TF: " + tf.note;
     footEl.setAttribute("data-base-foot", foot);
@@ -1329,6 +1359,7 @@ function stopAppTimers() {
   if (openTimer) { try { clearTimeout(openTimer); } catch (e) {} openTimer = null; }
   if (logTimer) { try { clearInterval(logTimer); } catch (e) {} logTimer = null; }
   if (beaconTimer) { try { clearInterval(beaconTimer); } catch (e) {} beaconTimer = null; }
+  if (typeof cipcStopMotionLive === "function") cipcStopMotionLive();
   if (browserState && browserState.loadTimer) {
     try { clearTimeout(browserState.loadTimer); } catch (e) {}
     browserState.loadTimer = null;
@@ -2275,6 +2306,20 @@ var KASLR_UI_MODES = {
     desc: "LZBITMAP inline (type 13) · 370-byte xattr · no plaintext prefix (period-0 self-copy)"
   }
 };
+function heldOsVersionForUi() {
+  var d = clockDeviceCache || (isHosted() ? hostCall("getDeviceInfo", null) : null);
+  var v = d && d.osVersion ? String(d.osVersion) : "";
+  if (!v) v = deviceOsDisplay(collectLocalDeviceInfo());
+  return v;
+}
+function kaslrUiModeSupported(id) {
+  if (id === "lzbitmap") {
+    var m = /^(\d+)\.(\d+)/.exec(heldOsVersionForUi());
+    if (m && (Number(m[1]) > 27 ||
+              (Number(m[1]) === 27 && Number(m[2]) >= 2))) return false;
+  }
+  return true;
+}
 function normKaslrUiMode(v) {
   if (v == null || v === "") return "lzfse";
   var s = String(v).trim().toLowerCase().replace(/[-_]/g, "");
@@ -2287,12 +2332,22 @@ function kaslrUiModeInfo(v) {
 function updateKaslrModeUI() {
   var m = kaslrUiModeInfo(kaslrMode);
   var el = $("kaslrModeDesc");
-  if (el) el.textContent = m.desc;
+  if (el) el.textContent = m.desc + (kaslrUiModeSupported(m.id) ? "" :
+    " · fixed in iOS 27.2+ — unavailable on this build");
 }
 function doKaslrModeChange() {
   var el = $("kaslrMode");
   var id = normKaslrUiMode(el && el.value);
   if (!id) return;
+  if (!kaslrUiModeSupported(id)) {
+    kaslrMode = "lzfse";
+    if (el) el.value = "lzfse";
+    updateKaslrModeUI();
+    out("kaslrOut", "LZBITMAP (CVE-2026-113910) was fixed in iOS 27.2; " +
+      "on " + heldOsVersionForUi() + " only LZFSE (CVE-2026-132470) applies. " +
+      "Reset to LZFSE.");
+    return;
+  }
   kaslrMode = id;
   updateKaslrModeUI();
   var m = kaslrUiModeInfo(id);
@@ -2360,7 +2415,12 @@ function kbStatBox(id, label) {
 }
 function renderKernel() {
   var hosted = isHosted();
-  var cheat = KASLR_CONSOLE_SNIPPETS.join("\n");
+  var lzbitmapOk = kaslrUiModeSupported("lzbitmap");
+  var snippets = KASLR_CONSOLE_SNIPPETS;
+  if (!lzbitmapOk) snippets = snippets.filter(function (line) {
+    return line.indexOf("lzbitmap") < 0;
+  });
+  var cheat = snippets.join("\n");
   $("appContent").innerHTML =
     '<div class="card" id="kaslrCard">' +
       '<div class="row between"><h2 style="margin:0">Kernel · decmpfs leak lab</h2><span class="pill demo" id="kaslrBadge">…</span></div>' +
@@ -2383,10 +2443,13 @@ function renderKernel() {
           '<label for="kaslrMode">Bug / decoder</label>' +
           '<select id="kaslrMode" aria-label="decmpfs bug">' +
             '<option value="lzfse" selected>LZFSE (CVE-2026-132470)</option>' +
-            '<option value="lzbitmap">LZBITMAP (CVE-2026-113910)</option>' +
+            (lzbitmapOk
+              ? '<option value="lzbitmap">LZBITMAP (CVE-2026-113910)</option>'
+              : '<option value="lzbitmap" disabled>LZBITMAP — fixed in iOS 27.2+</option>') +
           '</select>' +
         '</div>' +
-        '<div id="kaslrModeDesc">LZFSE inline (type 11) · 58-byte xattr · 698-byte plaintext prefix</div>' +
+        '<div id="kaslrModeDesc">LZFSE inline (type 11) · 58-byte xattr · 698-byte plaintext prefix' +
+          (lzbitmapOk ? '' : ' · LZBITMAP (CVE-2026-113910) fixed in iOS 27.2+') + '</div>' +
         '<div class="btnrow">' +
           '<button class="btn gray" id="kaslrOne" type="button" title="sys.kaslr.one({mode: selection, unlink:true, returnBytes:true}) — one debug temp-file draw">Run one debug leak draw</button>' +
         '</div>' +
@@ -3198,7 +3261,7 @@ function refreshKaslrWidget() {
       if (m) {
         var fparts = footBase.split(" · ");
         if (fparts.length >= 2) fparts.shift();
-        footBase = fparts.join(" ");
+        footBase = fparts.join(" · ");
       }
       var modeVotes = "";
       if (m) {
@@ -3423,6 +3486,12 @@ async function doKaslrOne() {
   if (!k || typeof k.one !== "function") {
     outReset("kaslrOut", "sys.kaslr.one unavailable — inject native-call/sys_extras.js and re-open Kernel; nothing called.");
     return;
+  }
+  if (!kaslrUiModeSupported(kaslrMode)) {
+    kaslrMode = "lzfse";
+    var sel = $("kaslrMode"); if (sel) sel.value = "lzfse";
+    updateKaslrModeUI();
+    out("kaslrOut", "LZBITMAP fixed in iOS 27.2+ — switched debug draw back to LZFSE.");
   }
   kaslrBusy = true; refreshKaslrStatus();
   var lm = kaslrUiModeInfo(kaslrMode);
@@ -4449,16 +4518,58 @@ function coreIpcStatusInfo() {
     available: st.ok === true || st.available === true,
     sysPresent: !!st.sysPresent,
     methods: Array.isArray(st.methods) ? st.methods : [],
+    build: st.build != null ? String(st.build) : "",
+    tableKey: st.tableKey != null ? String(st.tableKey) : "",
+    messages: (st.messages && typeof st.messages === "object") ? st.messages : null,
     note: st.note || (st.ok ? "window.sys.coreipc present" :
       "window.sys.coreipc absent: inject native-call/sys_extras.js (no reload) via tools/sys_extras_inject.js or WebInspector eval")
   };
+}
+function cipcMsgIds() {
+  var info = coreIpcStatusInfo();
+  var m = info.messages || null;
+  var b = String(info.build || "") + " " + String(info.tableKey || "");
+  var isB156 = /24B156/.test(b);
+  function hex4(n) {
+    var s = Number(n).toString(16);
+    while (s.length < 4) s = "0" + s;
+    return "0x" + s;
+  }
+  function pick(k, a, b156) {
+    if (m && typeof m[k] === "number" && m[k] >= 0 && m[k] <= 0xffff)
+      return hex4(m[k]);
+    return isB156 ? b156 : a;
+  }
+  return {
+    haptic: pick("haptic", "0x0bfb", "0x0c03"),
+    sleepCreate: pick("sleepCreate", "0x0b8c", "0x0b94"),
+    sleepDestroy: pick("sleepDestroy", "0x0b90", "0x0b98"),
+    fps: pick("fps", "0x0771", "0x0778")
+  };
+}
+function browserIsBrave() {
+  var ua = "";
+  try { ua = String((typeof navigator !== "undefined" && navigator && navigator.userAgent) || ""); } catch (e) {}
+  if (!/Brave\//i.test(ua) && isHosted()) {
+    try {
+      var d = hostCall("getDeviceInfo", null);
+      if (d && d.userAgent) ua = String(d.userAgent);
+    } catch (e2) {}
+  }
+  return /\bBrave\//i.test(ua) || /\bBrave\b/i.test(ua);
+}
+function braveCoreIpcNoteHtml() {
+  if (!browserIsBrave()) return "";
+  return '<div class="tiny" id="cipcBraveNote" role="alert" style="margin:8px 0 4px;padding:8px 10px;border:1px solid rgba(255,159,10,.45);border-radius:10px;background:rgba(255,159,10,.12);line-height:1.35">' +
+    '<b>❗ Does not work in Brave.</b> Brave’s visible URL bar filters cross-origin same-document URL changes (same-origin guard), so Set URL is delivered and WebKit’s raw URL state changes, but Brave hides the address-bar change. Set Title and clipboard still work; use Safari for the visible URL-bar spoof.' +
+    '</div>';
 }
 function coreIpcStatusHtml(info) {
   if (!info.hosted) {
     return 'Standalone demo — no held page. Open Halfboard on the held page with <span class="mono">native-call/sys_extras.js</span> injected so <span class="mono">window.sys.coreipc</span> exists; sends are disabled here and nothing is sent.';
   }
   if (info.available) {
-    return 'Available — <span class="mono">window.sys.coreipc</span> is present. Only the whitelisted helpers <span class="mono">title</span>, <span class="mono">urlbar</span>, <span class="mono">clipboardString</span> and <span class="mono">clipboardURL</span> can be called; messages are sent only when you press a button.';
+    return 'Available — <span class="mono">window.sys.coreipc</span> is present. Whitelisted helpers: <span class="mono">title</span>, <span class="mono">urlbar</span>, <span class="mono">clipboardString</span>, <span class="mono">clipboardURL</span>, <span class="mono">haptic</span>, <span class="mono">sleepDisabler</span>, <span class="mono">fullscreen</span>, <span class="mono">audio</span>, <span class="mono">motionEnable</span>, <span class="mono">motionStatus</span>, <span class="mono">fpsProbe</span>, <span class="mono">fpsSet</span>, plus raw <span class="mono">send</span>/<span class="mono">sendRaw</span>; messages are sent only when you press a button.';
   }
   return 'Unavailable — <span class="mono">window.sys.coreipc</span> is absent. Inject <span class="mono">native-call/sys_extras.js</span> (no reload) via <span class="mono">tools/sys_extras_inject.js</span> or WebInspector eval, then tap Refresh status. Sends are disabled.';
 }
@@ -4529,15 +4640,41 @@ function cipcNormalizeHex(raw, label) {
   if (s.length > 8192) return { e: "validation", note: label + " too long (max 4096 bytes)" };
   return { value: "0x" + s.toLowerCase(), bytes: s.length / 2 };
 }
-function cipcShowError(e, note, extra) {
+function cipcSetInline(id, text, ok) {
+  if (!id) return;
+  var el = $(id);
+  if (!el) return;
+  el.textContent = text || "";
+  el.style.color = ok === false ? "#ff6b6b" : (ok === true ? "#7bd88f" : "");
+}
+function cipcInlineExtra(res) {
+  if (!res || typeof res !== "object") return "";
+  var p = [];
+  if (res.active !== undefined) p.push("active=" + res.active);
+  if (res.events !== undefined) p.push("events=" + res.events);
+  if (res.listening !== undefined) p.push("listening=" + res.listening);
+  if (res.permission !== undefined && res.permission !== null) p.push("permission=" + res.permission);
+  if (res.state !== undefined) p.push("state=" + res.state);
+  if (res.sampleRate !== undefined) p.push("sampleRate=" + res.sampleRate);
+  if (res.fullscreenElement !== undefined) p.push("fullscreen=" + res.fullscreenElement);
+  if (res.fps !== undefined) p.push("fps=" + res.fps);
+  if (res.nominalFPS !== undefined) p.push("nominalFPS=" + res.nominalFPS);
+  if (res.near60 !== undefined && res.near60 !== null) p.push("near60=" + res.near60);
+  if (res.rateLimited) p.push("rateLimited");
+  if (res.last && typeof res.last === "object")
+    p.push("last=" + [res.last.x, res.last.y, res.last.z].join(","));
+  return p.length ? " · " + p.join(" · ") : "";
+}
+function cipcShowError(e, note, extra, inlineId) {
   var o = { ok: false, e: e, note: note };
   if (extra) for (var k in extra) if (Object.prototype.hasOwnProperty.call(extra, k)) o[k] = extra[k];
   var last = $("cipcLast"), pre = $("cipcResult"), badge = $("cipcResultBadge");
   if (last) { last.textContent = "Refused: " + note; last.className = "cipc-last bad"; }
   if (pre) pre.textContent = cipcPretty(o);
   if (badge) { badge.textContent = "ERROR"; badge.className = "pill demo"; }
+  if (inlineId) cipcSetInline(inlineId, "Refused: " + note, false);
 }
-function cipcShowResult(label, msgName, res) {
+function cipcShowResult(label, msgName, res, inlineId) {
   var ok = !!(res && res.ok === true);
   var delivered = !!(res && res.delivered === true);
   var err = res && res.e != null ? String(res.e) : "";
@@ -4551,6 +4688,11 @@ function cipcShowResult(label, msgName, res) {
     badge.textContent = ok ? (delivered ? "DELIVERED" : "OK") : "ERROR";
     badge.className = "pill " + (ok ? "live" : "demo");
   }
+  if (inlineId) {
+    cipcSetInline(inlineId,
+      (ok ? "OK" : "FAILED") + (delivered ? " · delivered" : "") +
+      (err ? " · e=" + err : "") + cipcInlineExtra(res), ok);
+  }
 }
 function cipcCall(method, args) {
   if (!isHosted()) return { ok: false, e: "demo", note: "Standalone demo — no held page; no message sent." };
@@ -4562,19 +4704,54 @@ function cipcCall(method, args) {
   if (r && typeof r === "object") return r;
   return { ok: false, e: "bad-result", method: method, result: r };
 }
-function cipcSend(method, args, label, msgName) {
+function cipcSend(method, args, label, msgName, inlineId) {
   var info = coreIpcStatusInfo();
   if (!info.available) {
     cipcShowError(!info.hosted ? "demo" : "unsupported",
       !info.hosted ? "Standalone demo — no held page; no message sent."
-                   : "window.sys.coreipc is unavailable — inject native-call/sys_extras.js and refresh status.");
+                   : "window.sys.coreipc is unavailable — inject native-call/sys_extras.js and refresh status.",
+      null, inlineId);
     return;
   }
   var res = cipcCall(method, args);
-  cipcShowResult(label, msgName, res);
+  if (res && typeof res.then === "function") {
+    var last = $("cipcLast"), badge = $("cipcResultBadge");
+    if (last) { last.textContent = "Pending: " + label + " (" + msgName + ") …"; last.className = "cipc-last"; }
+    if (badge) { badge.textContent = "PENDING"; badge.className = "pill demo"; }
+    if (inlineId) cipcSetInline(inlineId, "Pending…", null);
+    try {
+      return res.then(function (r) {
+        cipcShowResult(label, msgName, r, inlineId);
+        return r;
+      }, function (e) {
+        var r = { ok: false, e: "throw", m: String(e && e.message || e) };
+        cipcShowResult(label, msgName, r, inlineId);
+        return r;
+      });
+    } catch (eT) {
+      var rT = { ok: false, e: "throw", m: String(eT && eT.message || eT) };
+      cipcShowResult(label, msgName, rT, inlineId);
+      return rT;
+    }
+  }
+  cipcShowResult(label, msgName, res, inlineId);
+  return res;
 }
 var AUTO_COREIPC_URL = "https://sl0p.ra1n";
 var AUTO_COREIPC_DELAY_MS = 5000;
+/* Auto Set URL is OFF by default: on iOS 27.2.1 / 24B156 sending 0x0bb3
+ * immediately after boot can tear down/refresh the held page.  Keep the
+ * manual CoreIPC app button and expose autoCoreIpcUrl for opt-in testing:
+ * add ?autourl=1 or set window.__autoCoreIpcUrlEnabled=true. */
+function autoCoreIpcUrlEnabled() {
+  try {
+    if (window.__autoCoreIpcUrlEnabled === true) return true;
+    if (window.parent && window.parent !== window &&
+        window.parent.__autoCoreIpcUrlEnabled === true) return true;
+    if (/(?:^|[?&])autourl=1(?:&|$)/.test(String(location.search || ""))) return true;
+  } catch (e) {}
+  return false;
+}
 function autoCoreIpcUrl() {
   if (!isHosted()) return { ok: false, e: "demo", skipped: true };
   var info = coreIpcStatusInfo();
@@ -4583,6 +4760,7 @@ function autoCoreIpcUrl() {
   if (v.e) return { ok: false, e: v.e, note: v.note, skipped: true };
   var res = cipcCall("urlbar", [v.value]);
   window.__autoCoreIpcUrl = { at: Date.now(), url: v.value, res: res };
+  try { cipcShowResult("Auto Set URL", "0x0bb3", res); } catch (eShow) {}
   return res;
 }
 function cipcDoUrl() {
@@ -4606,6 +4784,119 @@ function cipcDoClipUrl() {
   var t = cipcValidateText($("cipcClipTitle") ? $("cipcClipTitle").value : "", "Clipboard URL title", { allowEmpty: true, max: 1024 });
   if (t.e) { cipcShowError(t.e, t.note, { method: "clipboardURL", message: "0x0f40" }); return; }
   cipcSend("clipboardURL", [u.value, t.value], "Clipboard URL", "0x0f40");
+}
+function cipcParseFps(raw) {
+  var s = String(raw == null ? "" : raw).trim();
+  if (!s) return { e: "validation", note: "FPS is required" };
+  var n = null;
+  try {
+    if (/^0x[0-9a-f]+$/i.test(s)) n = Number(BigInt(s));
+    else if (/^\d+$/.test(s)) n = Number(s);
+  } catch (e) { n = null; }
+  if (n === null || !isFinite(n) || Math.floor(n) !== n || n < 1 || n > 240)
+    return { e: "validation", note: "FPS must be an integer 1..240" };
+  return { value: n };
+}
+function cipcDoHaptic() {
+  var ids = cipcMsgIds();
+  cipcSend("haptic", [], "Haptic", ids.haptic, "cipcHapticStatus");
+}
+function cipcDoSleepToggle() {
+  var cb = $("cipcSleepToggle");
+  var on = !!(cb && cb.checked);
+  var ids = cipcMsgIds();
+  var res;
+  if (on) {
+    var v = cipcValidateText($("cipcSleepReason") ? $("cipcSleepReason").value : "",
+      "Sleep disabler reason", { max: 256 });
+    if (v.e) {
+      if (cb) cb.checked = false;
+      cipcShowError(v.e, v.note, { method: "sleepDisabler", message: ids.sleepCreate }, "cipcSleepStatus");
+      return;
+    }
+    res = cipcSend("sleepDisabler", ["on", v.value], "Keep awake", ids.sleepCreate, "cipcSleepStatus");
+  } else {
+    res = cipcSend("sleepDisabler", ["off"], "Release awake", ids.sleepDestroy, "cipcSleepStatus");
+  }
+  function revertIfFailed(r) {
+    if (r && r.ok === false && cb) cb.checked = !on;
+  }
+  if (res && typeof res.then === "function") res.then(revertIfFailed);
+  else revertIfFailed(res);
+}
+function cipcDoFullscreen() {
+  var v = cipcValidateText($("cipcFullscreenSel") ? $("cipcFullscreenSel").value : "",
+    "Fullscreen selector", { max: 256 });
+  if (v.e) {
+    cipcShowError(v.e, v.note, { method: "fullscreen", message: "requestFullscreen" }, "cipcFullscreenStatus");
+    return;
+  }
+  cipcSend("fullscreen", [v.value], "Fullscreen", "requestFullscreen", "cipcFullscreenStatus");
+}
+function cipcDoAudio() {
+  cipcSend("audio", [], "AudioContext", "AudioContext", "cipcAudioStatus");
+}
+var cipcMotionTimer = null;
+function cipcStopMotionLive() {
+  if (cipcMotionTimer) {
+    try { clearInterval(cipcMotionTimer); } catch (e) {}
+    cipcMotionTimer = null;
+  }
+}
+function cipcFormatMotion(r) {
+  if (!r || typeof r !== "object") return "Motion status unavailable";
+  var p = [];
+  if (r.ok === false) p.push("FAILED" + (r.e ? " · e=" + r.e : ""));
+  else p.push("Listening");
+  if (r.permission != null) p.push("permission=" + r.permission);
+  if (r.events != null) p.push("events=" + r.events);
+  if (r.last && typeof r.last === "object") {
+    var ax = r.last.x, ay = r.last.y, az = r.last.z;
+    if (ax != null) p.push("x=" + Number(ax).toFixed(2));
+    if (ay != null) p.push("y=" + Number(ay).toFixed(2));
+    if (az != null) p.push("z=" + Number(az).toFixed(2));
+  } else {
+    p.push("waiting for events…");
+  }
+  return p.join(" · ");
+}
+function cipcStartMotionLive() {
+  cipcStopMotionLive();
+  function tick() {
+    var line = $("cipcMotionStatusLine");
+    if (!line || activeApp !== "coreipc") { cipcStopMotionLive(); return; }
+    var r = cipcCall("motionStatus", []);
+    if (r && typeof r.then === "function") {
+      r.then(function (rr) {
+        if (rr && rr.ok && $("cipcMotionStatusLine"))
+          cipcSetInline("cipcMotionStatusLine", cipcFormatMotion(rr), true);
+      }, function () {});
+      return;
+    }
+    if (r && r.ok) cipcSetInline("cipcMotionStatusLine", cipcFormatMotion(r), true);
+  }
+  tick();
+  cipcMotionTimer = setInterval(tick, 200);
+}
+function cipcDoMotion() {
+  var res = cipcSend("motionEnable", [], "Enable motion", "devicemotion", "cipcMotionStatusLine");
+  function after(r) {
+    if (r && r.ok) cipcStartMotionLive();
+  }
+  if (res && typeof res.then === "function") res.then(after);
+  else after(res);
+}
+function cipcDoFpsProbe() {
+  cipcSend("fpsProbe", [], "FPS probe", "Page+0x12c", "cipcFpsStatus");
+}
+function cipcDoFpsSet() {
+  var ids = cipcMsgIds();
+  var v = cipcParseFps($("cipcFpsVal") ? $("cipcFpsVal").value : "120");
+  if (v.e) {
+    cipcShowError(v.e, v.note, { method: "fpsSet", message: ids.fps }, "cipcFpsStatus");
+    return;
+  }
+  cipcSend("fpsSet", [v.value], "FPS set (experimental)", ids.fps, "cipcFpsStatus");
 }
 function cipcDoRaw(method) {
   method = method === "sendRaw" ? "sendRaw" : "send";
@@ -4642,13 +4933,17 @@ function refreshCoreIpcStatus() {
   badge.textContent = !info.hosted ? "DEMO" : (info.available ? "LIVE" : "NO COREIPC");
   badge.className = "pill " + (info.available ? "live" : "demo");
   st.innerHTML = coreIpcStatusHtml(info);
-  var ids = ["cipcSendUrl", "cipcSendTitle", "cipcSendClipStr", "cipcSendClipUrl", "cipcSendRaw", "cipcSendMsg"];
+  var ids = ["cipcSendUrl", "cipcSendTitle", "cipcSendClipStr", "cipcSendClipUrl",
+             "cipcHaptic", "cipcSleepToggle", "cipcSleepReason", "cipcFullscreen",
+             "cipcFullscreenSel", "cipcAudio", "cipcMotion",
+             "cipcSendRaw", "cipcSendMsg"];
   for (var i = 0; i < ids.length; i++) {
     var b = $(ids[i]);
     if (b) b.disabled = !info.available;
   }
 }
 function renderCoreIPC() {
+  cipcStopMotionLive();
   var info = coreIpcStatusInfo();
   var avail = info.available;
   var dis = avail ? "" : " disabled";
@@ -4659,6 +4954,7 @@ function renderCoreIPC() {
     : (!avail
       ? "No message sent — window.sys.coreipc is unavailable. Inject native-call/sys_extras.js and refresh status."
       : "No message sent yet. Press a Send button to send one CoreIPC message (user-clicked only).");
+  var ids = cipcMsgIds();
   $("appContent").innerHTML =
     '<div class="card">' +
       '<div class="row between"><h2 style="margin:0">CoreIPC</h2><span class="pill ' + badgeCls + '" id="cipcBadge">' + badgeTxt + '</span></div>' +
@@ -4669,8 +4965,9 @@ function renderCoreIPC() {
     '<div class="card cipc-lead">' +
       '<h2>Set URL <span class="mono">0x0bb3</span></h2>' +
       '<p class="tiny">Updates the held Safari tab’s <b>address-bar display</b> (<span class="mono">DidSameDocumentNavigationForFrame</span>). This is a UI URL-bar spoof/side effect — it does <b>not</b> navigate or load the URL. <span class="mono">file:</span> URLs are refused (they kill the sender).</p>' +
+      braveCoreIpcNoteHtml() +
       '<label for="cipcUrl">URL (http:// or https://)</label>' +
-      '<input id="cipcUrl" type="text" value="https://example.com/" placeholder="https://example.com/" autocapitalize="off" autocomplete="off" spellcheck="false">' +
+      '<input id="cipcUrl" type="text" value="https://sl0p.ra1n" placeholder="https://sl0p.ra1n" autocapitalize="off" autocomplete="off" spellcheck="false">' +
       '<div class="btnrow"><button class="btn purple" id="cipcSendUrl" type="button"' + dis + '>Send Set URL (0x0bb3)</button></div>' +
     '</div>' +
     '<div class="card">' +
@@ -4692,6 +4989,54 @@ function renderCoreIPC() {
       '<input id="cipcClipTitle" type="text" value="Example" autocapitalize="off" autocomplete="off" spellcheck="false">' +
       '<div class="btnrow"><button class="btn" id="cipcSendClipUrl" type="button"' + dis + '>Send Clipboard URL (0x0f40)</button></div>' +
     '</div>' +
+    '<div class="card">' +
+      '<h2>Haptic</h2>' +
+      '<p class="tiny"><span class="mono">WebPageProxy::PerformSwitchHapticFeedback</span> — empty payload, message <span class="mono">' + ids.haptic + '</span> on this page. Produces a light UIImpactFeedbackGenerator tick; the helper rate-limits repeats to ~100 ms.</p>' +
+      '<div class="btnrow"><button class="btn" id="cipcHaptic" type="button"' + dis + '>Trigger haptic (' + ids.haptic + ')</button></div>' +
+      '<div class="tiny" id="cipcHapticStatus" style="margin-top:4px"></div>' +
+    '</div>' +
+    '<div class="card">' +
+      '<h2>Keep screen awake</h2>' +
+      '<p class="tiny">Sleep disabler via <span class="mono">WebPageProxy::DidCreateSleepDisabler</span> (<span class="mono">' + ids.sleepCreate + '</span>) and <span class="mono">DidDestroySleepDisabler</span> (<span class="mono">' + ids.sleepDestroy + '</span>) on this page. Switch on to keep the screen awake with the reason below; switch off to release the same disabler id.</p>' +
+      '<label for="cipcSleepReason">Reason</label>' +
+      '<input id="cipcSleepReason" type="text" value="WebGPU game active" autocapitalize="off" autocomplete="off" spellcheck="false"' + dis + '>' +
+      '<label class="switch-row" for="cipcSleepToggle"><span>Keep screen awake</span><input type="checkbox" id="cipcSleepToggle"' + dis + '><span class="switch" aria-hidden="true"></span></label>' +
+      '<div class="tiny" id="cipcSleepStatus" style="margin-top:4px"></div>' +
+    '</div>' +
+    '<div class="card">' +
+      '<h2>Fullscreen</h2>' +
+      '<p class="tiny">Arms transient activation in the held page, then calls <span class="mono">requestFullscreen()</span> on the selected held-page element (default <span class="mono">body</span>).</p>' +
+      '<label for="cipcFullscreenSel">Element selector (held page)</label>' +
+      '<input id="cipcFullscreenSel" type="text" value="body" autocapitalize="off" autocomplete="off" spellcheck="false"' + dis + '>' +
+      '<div class="btnrow"><button class="btn" id="cipcFullscreen" type="button"' + dis + '>Request fullscreen</button></div>' +
+      '<div class="tiny" id="cipcFullscreenStatus" style="margin-top:4px"></div>' +
+    '</div>' +
+    '<div class="card">' +
+      '<h2>AudioContext</h2>' +
+      '<p class="tiny">Arms transient activation, constructs an <span class="mono">AudioContext</span>, calls <span class="mono">resume()</span>, and reports state + sampleRate.</p>' +
+      '<div class="btnrow"><button class="btn" id="cipcAudio" type="button"' + dis + '>Start AudioContext</button></div>' +
+      '<div class="tiny" id="cipcAudioStatus" style="margin-top:4px"></div>' +
+    '</div>' +
+    '<div class="card">' +
+      '<h2>Device motion</h2>' +
+      '<p class="tiny">Sets the held document’s motion access state to Granted (<span class="mono">DocumentLoader+0xe08</span>), attaches a <span class="mono">devicemotion</span> listener, and calls <span class="mono">requestPermission()</span> when available. Once enabled, accelerometer values stream live below.</p>' +
+      '<div class="btnrow">' +
+        '<button class="btn" id="cipcMotion" type="button"' + dis + '>Enable motion + listen</button>' +
+      '</div>' +
+      '<div class="tiny mono" id="cipcMotionStatusLine" style="margin-top:4px"></div>' +
+    '</div>' +
+    '<!-- 120 Hz section commented out: SetPreferredFramesPerSecond has no effect because WebContent DisplayRefreshMonitorIOS hardcodes a 60 Hz CADisplayLink. Helper commands remain available on sys.coreipc (fpsProbe/fpsSet). -->' +
+    '<!-- <div class="card">' +
+      '<h2>120 Hz <span class="mono">(experimental)</span></h2>' +
+      '<p class="tiny">Probe reads <span class="mono">Page</span> display ID / nominal FPS / near-60 setting. Set sends <span class="mono">RemoteLayerTreeDrawingAreaProxy_SetPreferredFramesPerSecond</span> (<span class="mono">' + ids.fps + '</span>) to the DrawingAreaIdentifier. 120 Hz is blocked by WebContent <span class="mono">DisplayRefreshMonitorIOS</span>’s 60 Hz CADisplayLink.</p>' +
+      '<label for="cipcFpsVal">Preferred FPS (1–240)</label>' +
+      '<input id="cipcFpsVal" type="text" value="120" autocapitalize="off" autocomplete="off" spellcheck="false"' + dis + '>' +
+      '<div class="btnrow">' +
+        '<button class="btn" id="cipcFpsProbe" type="button"' + dis + '>Probe FPS fields</button>' +
+        '<button class="btn" id="cipcFpsSet" type="button"' + dis + '>Send preferred FPS (' + ids.fps + ')</button>' +
+      '</div>' +
+      '<div class="tiny" id="cipcFpsStatus" style="margin-top:4px"></div>' +
+    '</div> -->' +
     '<div class="card cipc-raw">' +
       '<h2>Raw message <span class="mono">send</span> / <span class="mono">sendRaw</span></h2>' +
       '<p class="tiny">Arbitrary CoreIPC message through <span class="mono">sys.coreipc.send</span> / <span class="mono">sendRaw</span>. <b>Dangerous:</b> a wrong name, destination, or body can kill the sender. Validation is only hex/range/header checks.</p>' +
@@ -4705,7 +5050,7 @@ function renderCoreIPC() {
       '<textarea id="cipcRawHex" class="mono" rows="3" placeholder="0x..." spellcheck="false" autocapitalize="off" autocomplete="off"></textarea>' +
       '<label for="cipcRawConn">Connection</label>' +
       '<select id="cipcRawConn"><option value="parent">parent</option><option value="net">net</option></select>' +
-      '<label class="switch-row" for="cipcRawDry"><input type="checkbox" id="cipcRawDry"><span class="switch" aria-hidden="true"></span><span>Dry run (no write/wake; build/validate only)</span></label>' +
+      '<label class="switch-row" for="cipcRawDry"><span>Dry run (no write/wake; build/validate only)</span><input type="checkbox" id="cipcRawDry"><span class="switch" aria-hidden="true"></span></label>' +
       '<div class="btnrow"><button class="btn danger" id="cipcSendRaw" type="button"' + dis + '>Send raw (sendRaw)</button>' +
       '<button class="btn" id="cipcSendMsg" type="button"' + dis + '>Send (send)</button></div>' +
     '</div>' +
@@ -4717,11 +5062,18 @@ function renderCoreIPC() {
   var rb = $("cipcRefresh");
   if (rb) rb.addEventListener("click", function () { refreshCoreIpcStatus(); toast("CoreIPC status refreshed"); });
   var bUrl = $("cipcSendUrl"), bTitle = $("cipcSendTitle"), bStr = $("cipcSendClipStr"), bClipUrl = $("cipcSendClipUrl");
+  var bHaptic = $("cipcHaptic"), bSleepToggle = $("cipcSleepToggle");
+  var bFullscreen = $("cipcFullscreen"), bAudio = $("cipcAudio"), bMotion = $("cipcMotion");
   var bRaw = $("cipcSendRaw"), bMsg = $("cipcSendMsg");
   if (bUrl) bUrl.addEventListener("click", cipcDoUrl);
   if (bTitle) bTitle.addEventListener("click", cipcDoTitle);
   if (bStr) bStr.addEventListener("click", cipcDoClipStr);
   if (bClipUrl) bClipUrl.addEventListener("click", cipcDoClipUrl);
+  if (bHaptic) bHaptic.addEventListener("click", cipcDoHaptic);
+  if (bSleepToggle) bSleepToggle.addEventListener("change", cipcDoSleepToggle);
+  if (bFullscreen) bFullscreen.addEventListener("click", cipcDoFullscreen);
+  if (bAudio) bAudio.addEventListener("click", cipcDoAudio);
+  if (bMotion) bMotion.addEventListener("click", cipcDoMotion);
   if (bRaw) bRaw.addEventListener("click", function () { cipcDoRaw("sendRaw"); });
   if (bMsg) bMsg.addEventListener("click", function () { cipcDoRaw("send"); });
 }
@@ -6361,7 +6713,8 @@ function browserLoadCrossOriginFetched(resolved, seq) {
     if (seq !== browserState.loadSeq) return;
     browserState.loadTimer = null;
     var info = { ok: false, stage: "timeout", error: "fetch timed out after 12s", url: resolved, ua: ua };
-    browserLoadCrossOriginFallback(resolved, seq, "fetch failed: timeout after 12s · universalAccess on -> restored", info);
+    browserLoadCrossOriginFallback(resolved, seq,
+      "fetch failed: timeout after 12s · universalAccess toggle/restore OK (on -> restored) · network/CORS fetch does not complete", info);
   }, 12000);
   browserState.loadTimer = timer;
   Promise.resolve(ua.result).then(function (resp) {
@@ -6417,8 +6770,11 @@ function browserLoadCrossOriginFetched(resolved, seq) {
     if (seq !== browserState.loadSeq) return;
     clearBrowserLoadTimer();
     var msg = String(err && err.message || err);
+    var uaTxt = (ua.ok && ua.restored)
+      ? "universalAccess toggle/restore OK (on -> restored; readback matches)"
+      : "universalAccess toggle/restore FAILED: " + String(ua.error || "unknown");
     var info = { ok: false, stage: "fetch", error: msg, url: resolved, ua: { enabled: ua.enabled, restored: ua.restored, pointerHex: ua.pointerHex, oldQ: ua.oldQ, newQ: ua.newQ, validation: ua.validation } };
-    browserLoadCrossOriginFallback(resolved, seq, "fetch failed: " + msg + " · universalAccess on -> restored", info);
+    browserLoadCrossOriginFallback(resolved, seq, "fetch failed: " + msg + " · " + uaTxt, info);
   });
 }
 function doBrowserPreview(urlOverride) {
@@ -8595,7 +8951,7 @@ function boot() {
   updateClock();
   refreshStatusUI();
   refreshClockDeviceInfo();
-  setTimeout(autoCoreIpcUrl, AUTO_COREIPC_DELAY_MS);
+  if (autoCoreIpcUrlEnabled()) setTimeout(autoCoreIpcUrl, AUTO_COREIPC_DELAY_MS);
   setInterval(updateClock, 1000);
   /* small read-only hooks for validation and host integration */
   window.__halfState = {
@@ -8661,8 +9017,11 @@ function boot() {
     },
     coreipc: {
       status: coreIpcStatusInfo,
+      msgIds: cipcMsgIds,
       validateUrl: function (u) { return cipcValidateUrl(u, "URL"); },
+      browserIsBrave: browserIsBrave,
       autoUrl: autoCoreIpcUrl,
+      autoUrlEnabled: autoCoreIpcUrlEnabled,
       autoUrlTarget: AUTO_COREIPC_URL,
       autoUrlDelayMs: AUTO_COREIPC_DELAY_MS
     },

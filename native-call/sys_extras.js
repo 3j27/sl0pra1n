@@ -90,6 +90,81 @@
   var XS = "a! ";
   for (var xi = 0; xi < 199; xi++) XS += "a! ";
 
+  /* ---- CoreIPC message IDs (per WebKit build) --------------------------
+     Message IDs are wire values in IPC::Detail::messageDescriptions and move
+     between builds.  24A437/24A446/A19/A20 share the original table; 24B156
+     shifts WebPageProxy/WebPasteboardProxy/Extension IDs and removed the old
+     PropagateDragAndDrop (0x0c01) message; A19|24A94425 shifts pasteboard. */
+  var COREIPC_MSG_24A437 = {
+    title: 0x0baf, urlbar: 0x0bb3, sameDocViaJS: 0x0bb4,
+    grantPaths: 0x0c01,
+    clipboardString: 0x0f3f, clipboardURL: 0x0f40,
+    webExtGetBackgroundPage: 0x0a24, webExtActionGetTitle: 0x09d4,
+    webExtStorageGet: 0x0a41,
+    registerBlob: 0x026d, registerBlobURL: 0x0269,
+    pasteboardChangeCount: 0x11b3,
+    pasteboardStringForType: 0x11b7,
+    pasteboardReadBuffer: 0x11bc,
+    pasteboardAllItemInfo: 0x11ae,
+    pasteboardTypes: 0x11b9,
+    haptic: 0x0bfb,
+    sleepCreate: 0x0b8c, sleepDestroy: 0x0b90,
+    motionRequest: 0x0c49,
+    fps: 0x0771
+  };
+  var COREIPC_MSG_24B156 = {
+    title: 0x0bb7, urlbar: 0x0bbb, sameDocViaJS: 0x0bbc,
+    grantPaths: null,
+    clipboardString: 0x0f45, clipboardURL: 0x0f46,
+    webExtGetBackgroundPage: 0x0a2b, webExtActionGetTitle: 0x09db,
+    webExtStorageGet: 0x0a48,
+    registerBlob: 0x026f, registerBlobURL: 0x026b,
+    pasteboardChangeCount: 0x11bf,
+    pasteboardStringForType: 0x11c3,
+    pasteboardReadBuffer: 0x11c8,
+    pasteboardAllItemInfo: 0x11ba,
+    pasteboardTypes: 0x11c5,
+    haptic: 0x0c03,
+    sleepCreate: 0x0b94, sleepDestroy: 0x0b98,
+    motionRequest: 0x0c4f,
+    fps: 0x0778
+  };
+  var COREIPC_MSG_24A94425 = {
+    clipboardString: 0x0f42, clipboardURL: 0x0f43,
+    pasteboardChangeCount: 0x11b6,
+    pasteboardStringForType: 0x11ba,
+    pasteboardReadBuffer: 0x11bf,
+    pasteboardAllItemInfo: 0x11b1,
+    pasteboardTypes: 0x11bc
+  };
+
+  /* ---- per-build WebCore field offsets for native-feel helpers ----------
+     24A437 offsets were derived from tmp/eden-re/437/WebCore; 24B156 offsets
+     were derived from tmp/audit-2721/b156/WebCore (same field layouts).
+     Builds without an entry here fail closed for ARW helpers. */
+  var NATIVE_FEEL_24A437 = {
+    build: "24A437",
+    winActivationTs: 0x320, winSticky: 0x340,
+    /* JSPerformance wrapper +0x18 points 0x20 into WebCore::Performance, so
+       Performance::m_timeOrigin (+0xa0 from the object base) is +0x80 here. */
+    perfTimeOrigin: 0x80,
+    frameLoader: 0xd8, frameDoc: 0xe8,
+    loaderFromFrame: 0x60, loaderMotionState: 0xe08,
+    pageDisplayId: 0x128, pageNominalFps: 0x12c, pageEngagedFps: 0x130,
+    pageSettings: 0x90, settingsPrefs: 0x2d8, settingsNear60Bit: 18,
+    webPageDrawingArea: 0x48, drawingAreaId: 0x20
+  };
+  var NATIVE_FEEL_24B156 = {
+    build: "24B156",
+    winActivationTs: 0x320, winSticky: 0x340,
+    perfTimeOrigin: 0x80,
+    frameLoader: 0xd8, frameDoc: 0xe8,
+    loaderFromFrame: 0x60, loaderMotionState: 0xe08,
+    pageDisplayId: 0x128, pageNominalFps: 0x12c, pageEngagedFps: 0x130,
+    pageSettings: 0x90, settingsPrefs: 0x2d8, settingsNear60Bit: 18,
+    webPageDrawingArea: 0x48, drawingAreaId: 0x20
+  };
+
   /* ---- build-specific static address tables ---------------------------
      One entry per device build.  Every slot, target, gate, static data
      address and libsystem offset used by sys_extras belongs inside its
@@ -266,7 +341,8 @@
         name: "ftruncate", slot: 0x1e84fc338n, target: 0x237eff354n,
         gates: [[0n, 0xd4001001d2801930n]]
       },
-      WEBPROCESS_GLOBAL: 0x1e49e7610n
+      WEBPROCESS_GLOBAL: 0x1e49e7610n,
+      NATIVE_FEEL: NATIVE_FEEL_24A437
   };
   /* A19_PRO_24A437_1801 -- iPhone18,1 cache; verified identical on iPhone18,2 24A437 cache
    * Derived from dyld shared cache 24A437__iPhone18,1.
@@ -320,7 +396,8 @@
     },
     ERRNO_ADDR: 0x2702346c8n,
     FTRUNCATE: { name: "ftruncate", slot: 0x1e84fc338n, target: 0x237eff354n, gates: [[0x0n, 0xd4001001d2801930n]] },
-    WEBPROCESS_GLOBAL: 0x1e49e7610n
+    WEBPROCESS_GLOBAL: 0x1e49e7610n,
+    NATIVE_FEEL: NATIVE_FEEL_24A437,
   };
 
   /* A19_PRO_24A446_1801 -- iPhone18,1 cache; verified identical on iPhone18,2 24A446 cache
@@ -595,7 +672,8 @@
     },
     ERRNO_ADDR: 0x2702346c8n,
     FTRUNCATE: { name: "ftruncate", slot: 0x1e84fc338n, target: 0x237eff354n, gates: [[0x0n, 0xd4001001d2801930n]] },
-    WEBPROCESS_GLOBAL: 0x1e49e7610n
+    WEBPROCESS_GLOBAL: 0x1e49e7610n,
+    NATIVE_FEEL: NATIVE_FEEL_24A437,
   };
 
   /* A19_24B156_1805 -- iPhone18,5 cache
@@ -650,7 +728,9 @@
     },
     ERRNO_ADDR: 0x2758e06c8n,
     FTRUNCATE: { name: "ftruncate", slot: 0x1ef4062f8n, target: 0x23c546354n, gates: [[0x0n, 0xd4001001d2801930n]] },
-    WEBPROCESS_GLOBAL: 0x1ebab1fd0n
+    WEBPROCESS_GLOBAL: 0x1ebab1fd0n,
+    NATIVE_FEEL: NATIVE_FEEL_24B156,
+    COREIPC_MSG: COREIPC_MSG_24B156
   };
 
   /* A20_24A437_1903 -- iPhone19,3 cache; iPhone19,2 alias per offsets table
@@ -705,7 +785,8 @@
     },
     ERRNO_ADDR: 0x27066c6c8n,
     FTRUNCATE: { name: "ftruncate", slot: 0x1e8738338n, target: 0x235d4c1b0n, gates: [[0x0n, 0xd4001001d2801930n]] },
-    WEBPROCESS_GLOBAL: 0x1e4a6aaa0n
+    WEBPROCESS_GLOBAL: 0x1e4a6aaa0n,
+    NATIVE_FEEL: NATIVE_FEEL_24A437,
   };
 
   /* A20_24A446_1903 -- iPhone19,3 cache; verified identical on iPhone19,2 and iPhone19,7
@@ -815,7 +896,8 @@
     },
     ERRNO_ADDR: 0x2706d46c8n,
     FTRUNCATE: { name: "ftruncate", slot: 0x1e86cfe78n, target: 0x23665a1b0n, gates: [[0x0n, 0xd4001001d2801930n]] },
-    WEBPROCESS_GLOBAL: 0x1e4a6db50n
+    WEBPROCESS_GLOBAL: 0x1e4a6db50n,
+    COREIPC_MSG: COREIPC_MSG_24A94425
   };
 
   /* A20_24B156_1903 -- iPhone19,3 cache; shared A20 24B156 restore image (models 19,2/19,3/19,7)
@@ -870,7 +952,9 @@
     },
     ERRNO_ADDR: 0x2761346c8n,
     FTRUNCATE: { name: "ftruncate", slot: 0x1ef77e278n, target: 0x239aee1b0n, gates: [[0x0n, 0xd4001001d2801930n]] },
-    WEBPROCESS_GLOBAL: 0x1ebc0f140n
+    WEBPROCESS_GLOBAL: 0x1ebc0f140n,
+    NATIVE_FEEL: NATIVE_FEEL_24B156,
+    COREIPC_MSG: COREIPC_MSG_24B156
   };
 
   /* A19_PRO_24A437 -- table keyed by platform|build, with read-only variant probe.
@@ -887,6 +971,7 @@
     ERRNO_ADDR: AIR_24A437.ERRNO_ADDR,
     FTRUNCATE: AIR_24A437.FTRUNCATE,
     WEBPROCESS_GLOBAL: AIR_24A437.WEBPROCESS_GLOBAL,
+    NATIVE_FEEL: AIR_24A437.NATIVE_FEEL,
     variants: [
       { slot: 0x271421e58n, target: 0x2c34ec560n, table: A19_PRO_24A437_1801 },
       { slot: 0x271421e58n, target: 0x2c34a7560n, table: AIR_24A437 }
@@ -3183,19 +3268,7 @@
   }
 
   /* ---- CoreIPC API ------------------------------------------------------ */
-  var COREIPC_NAMES = {
-    title: 0x0baf, urlbar: 0x0bb3, grantPaths: 0x0c01,
-    clipboardString: 0x0f3f, clipboardURL: 0x0f40,
-    webExtGetBackgroundPage: 0x0a24, webExtActionGetTitle: 0x09d4,
-    webExtStorageGet: 0x0a41,
-    registerBlob: 0x026d,
-    registerBlobURL: 0x0269,
-    pasteboardChangeCount: 0x11b3,
-    pasteboardStringForType: 0x11b7,
-    pasteboardReadBuffer: 0x11bc,
-    pasteboardAllItemInfo: 0x11ae,
-    pasteboardTypes: 0x11b9
-  };
+  var COREIPC_NAMES = COREIPC_MSG_24A437;
 
   function Enc() { this.b = []; }
   Enc.prototype.grow = function (align, bytes) {
@@ -3236,20 +3309,21 @@
     e.header(name, dest, flags);
     return e.bytes();
   }
+  function rid(mid, fallback) { return mid == null ? fallback : mid; }
   var recipes = {
-    title: function (P, F, title) {
-      var e = new Enc(); e.header(0x0baf, P); e.u64(F); e.string(title);
+    title: function (P, F, title, mid) {
+      var e = new Enc(); e.header(rid(mid, 0x0baf), P); e.u64(F); e.string(title);
       e.bool(false); return e.bytes();
     },
-    urlbar: function (P, F, url, navType) {
-      var e = new Enc(); e.header(0x0bb3, P); e.u64(F); e.bool(false);
+    urlbar: function (P, F, url, navType, mid) {
+      var e = new Enc(); e.header(rid(mid, 0x0bb3), P); e.u64(F); e.bool(false);
       e.u8(navType == null ? 0 : navType); e.string(url); e.bool(false);
       return e.bytes();
     },
-    grantPaths: function (P, F, paths, dragStorage) {
+    grantPaths: function (P, F, paths, dragStorage, mid) {
       var ps = Array.isArray(paths) ? paths : [paths];
       var ds = dragStorage == null ? "general" : String(dragStorage);
-      var e = new Enc(); e.header(0x0c01, P);
+      var e = new Enc(); e.header(rid(mid, 0x0c01), P);
       e.u64(F);
       e.bool(false);
       e.u64(0);
@@ -3262,26 +3336,26 @@
       e.u8(0x3f); e.u8(0x00); e.u8(0x07); e.bool(false);
       return e.bytes();
     },
-    clipboardString: function (dest, ptype, text, name) {
-      var e = new Enc(); e.header(0x0f3f, dest);
+    clipboardString: function (dest, ptype, text, name, mid) {
+      var e = new Enc(); e.header(rid(mid, 0x0f3f), dest);
       e.string(ptype); e.string(text); e.string(name); e.bool(false);
       return e.bytes();
     },
-    clipboardURL: function (dest, url, title, name) {
-      var e = new Enc(); e.header(0x0f40, dest);
+    clipboardURL: function (dest, url, title, name, mid) {
+      var e = new Enc(); e.header(rid(mid, 0x0f40), dest);
       e.string(url); e.string(title); e.string(name); e.bool(false);
       return e.bytes();
     },
-    webExtGetBackgroundPage: function (dest, replyId) {
-      var e = new Enc(); e.header(0x0a24, dest); e.u64(replyId);
+    webExtGetBackgroundPage: function (dest, replyId, mid) {
+      var e = new Enc(); e.header(rid(mid, 0x0a24), dest); e.u64(replyId);
       return e.bytes();
     },
-    webExtActionGetTitle: function (dest, replyId) {
-      var e = new Enc(); e.header(0x09d4, dest); e.bool(false);
+    webExtActionGetTitle: function (dest, replyId, mid) {
+      var e = new Enc(); e.header(rid(mid, 0x09d4), dest); e.bool(false);
       e.bool(false); e.u64(replyId); return e.bytes();
     },
-    webExtStorageGet: function (dest, pageProxy, dataType, keys, replyId) {
-      var e = new Enc(); e.header(0x0a41, dest); e.u64(pageProxy);
+    webExtStorageGet: function (dest, pageProxy, dataType, keys, replyId, mid) {
+      var e = new Enc(); e.header(rid(mid, 0x0a41), dest); e.u64(pageProxy);
       e.u8(dataType == null ? 1 : dataType);
       var ks = Array.isArray(keys) ? keys : [];
       e.u64(ks.length);
@@ -3291,8 +3365,8 @@
     /* 0x026d NetworkConnectionToWebProcess::RegisterInternalBlobURLOptionallyFileBacked:
      * URL url, URL srcURL, String fileBackedPath, String contentType.  Plain
      * async (no optional/reply/attachments), destination 0 on the Net connection. */
-    registerBlob: function (url, srcURL, path, contentType) {
-      var e = new Enc(); e.header(0x026d, 0);
+    registerBlob: function (url, srcURL, path, contentType, mid) {
+      var e = new Enc(); e.header(rid(mid, 0x026d), 0);
       e.string(url); e.string(srcURL); e.string(path);
       e.string(contentType == null ? "text/plain" : String(contentType));
       return e.bytes();
@@ -3300,8 +3374,8 @@
     /* 0x0269 NetworkConnectionToWebProcess::RegisterBlobURL:
      * URL url, URL srcURL, PolicyContainer + topOrigin tail captured from a
      * genuine page URL.createObjectURL.  Plain async, destination 0. */
-    registerBlobURL: function (url, srcURL, tail, pad) {
-      var e = new Enc(); e.header(0x0269, 0);
+    registerBlobURL: function (url, srcURL, tail, pad, mid) {
+      var e = new Enc(); e.header(rid(mid, 0x0269), 0);
       e.string(url); e.string(srcURL);
       var head = e.bytes(), t = bytesOf(tail), p = bytesOf(pad);
       var aligned = alignUpVal(head.length, 8);
@@ -3315,36 +3389,52 @@
     },
     /* Pasteboard sync reads: SyncRequestID u64 at body+0x10 before args,
      * destination 0, optional<PageIdentifier> disengaged by default. */
-    pasteboardChangeCount: function (S, name) {
-      var e = new Enc(); e.header(0x11b3, 0); e.u64(S);
+    pasteboardChangeCount: function (S, name, mid) {
+      var e = new Enc(); e.header(rid(mid, 0x11b3), 0); e.u64(S);
       e.string(name == null ? "general" : String(name)); e.bool(false);
       return e.bytes();
     },
-    pasteboardStringForType: function (S, type, name) {
-      var e = new Enc(); e.header(0x11b7, 0); e.u64(S);
+    pasteboardStringForType: function (S, type, name, mid) {
+      var e = new Enc(); e.header(rid(mid, 0x11b7), 0); e.u64(S);
       e.string(name == null ? "general" : String(name));
       e.string(type == null ? "public.plain-text" : String(type));
       e.bool(false); return e.bytes();
     },
-    pasteboardReadBuffer: function (S, index, type, name) {
-      var e = new Enc(); e.header(0x11bc, 0); e.u64(S);
+    pasteboardReadBuffer: function (S, index, type, name, mid) {
+      var e = new Enc(); e.header(rid(mid, 0x11bc), 0); e.u64(S);
       if (index == null) e.bool(false);
       else { e.bool(true); e.u64(index); }
       e.string(type == null ? "public.utf8-plain-text" : String(type));
       e.string(name == null ? "general" : String(name));
       e.bool(false); return e.bytes();
     },
-    pasteboardAllItemInfo: function (S, changeCount, name, pageID) {
-      var e = new Enc(); e.header(0x11ae, 0); e.u64(S);
+    pasteboardAllItemInfo: function (S, changeCount, name, pageID, mid) {
+      var e = new Enc(); e.header(rid(mid, 0x11ae), 0); e.u64(S);
       e.string(name == null ? "general" : String(name));
       e.u64(changeCount == null ? 0n : changeCount);
       if (pageID == null) e.bool(false);
       else { e.bool(true); e.u64(pageID); }
       return e.bytes();
     },
-    pasteboardTypes: function (S, name) {
-      var e = new Enc(); e.header(0x11b9, 0); e.u64(S);
+    pasteboardTypes: function (S, name, mid) {
+      var e = new Enc(); e.header(rid(mid, 0x11b9), 0); e.u64(S);
       e.string(name == null ? "general" : String(name)); e.bool(false);
+      return e.bytes();
+    },
+    /* Native-feel IPC payloads (message IDs are per-build via msgId). */
+    haptic: function (P, mid) {
+      var e = new Enc(); e.header(rid(mid, 0x0bfb), P); return e.bytes();
+    },
+    sleepCreate: function (P, id, reason, display, mid) {
+      var e = new Enc(); e.header(rid(mid, 0x0b8c), P);
+      e.u64(id); e.string(reason); e.bool(!!display); return e.bytes();
+    },
+    sleepDestroy: function (P, id, mid) {
+      var e = new Enc(); e.header(rid(mid, 0x0b90), P); e.u64(id);
+      return e.bytes();
+    },
+    fps: function (dest, n, mid) {
+      var e = new Enc(); e.header(rid(mid, 0x0771), dest); e.u32(n);
       return e.bytes();
     }
   };
@@ -3399,10 +3489,20 @@
     var TB = tableForWin(win) || ACTIVE;
     var B2_LAYOUT = TB.B2_LAYOUT, COREIPC_ADDR = TB.COREIPC_ADDR,
         WEBPROCESS_GLOBAL = TB.WEBPROCESS_GLOBAL;
+    var MSG = {};
+    for (var mk in COREIPC_NAMES) MSG[mk] = COREIPC_NAMES[mk];
+    if (TB && TB.COREIPC_MSG) {
+      for (var mko in TB.COREIPC_MSG) MSG[mko] = TB.COREIPC_MSG[mko];
+    }
+    var NF = (TB && TB.NATIVE_FEEL) ? TB.NATIVE_FEEL : null;
     function fail(e, extra) {
       var o = { ok: false, e: e };
       if (extra) for (var k in extra) if (extra[k] !== undefined) o[k] = extra[k];
       return o;
+    }
+    function msgId(key) {
+      var v = MSG && MSG[key];
+      return (typeof v === "number" && v >= 0 && v <= 0xffff) ? v : null;
     }
     function readQ(env, mem, a) {
       return readQAny(env, mem, a);
@@ -3764,6 +3864,14 @@
           return fail("header-mismatch",
             { name: hx(name), bodyName: hx(bName),
               dest: hx(destB), bodyDest: hx(bDest) });
+        var targetDestB = null;
+        if (opts && opts.targetDest != null) {
+          targetDestB = coerceU64(opts.targetDest);
+          if (targetDestB === null) return fail("targetDest");
+          if (targetDestB !== destB)
+            return fail("targetDest-mismatch",
+              { targetDest: hx(targetDestB), dest: hx(destB) });
+        }
         if (body[0] > 0x0f) return fail("flags", { flags: body[0] });
         var isNet = (opts.connection === "net" || opts.connection === "Net");
         if (isNet && opts.connection !== "net") {
@@ -3789,6 +3897,7 @@
           paddedLen: paddedLen, bodyHex: bodyHex,
           message: { name: hx(name), dest: hx(destB), bodyLen: need },
           frameID: hx(frameID), pageID: hx(pageID),
+          targetDest: targetDestB != null ? hx(targetDestB) : null,
           connection: isNet ? "net" : "parent",
           anchor: { conn: hx(conn), webPage: isNet ? null : hx(a._webPage),
                     netObj: isNet ? hx(a._netObj) : null }
@@ -3944,19 +4053,39 @@
           }
         }
         var pick = null;
-        for (var cj = cands.length - 1; cj >= 0; cj--) {
-          if (cands[cj].meta.name === 0xbb4) { pick = cands[cj]; break; }
+        var prefName = null;
+        if (!isNet) {
+          if (opts.expectedQueuedName != null) {
+            var eqn = Number(opts.expectedQueuedName);
+            if (eqn >= 0 && eqn <= 0xffff) prefName = eqn;
+          } else if (opts.requireViaJS !== false) {
+            prefName = msgId("sameDocViaJS");
+          }
         }
-        if (!pick && cands.length) {
+        if (prefName !== null) {
+          for (var cj = cands.length - 1; cj >= 0; cj--) {
+            if (cands[cj].meta.name === prefName) { pick = cands[cj]; break; }
+          }
+        }
+        /* Net connection triggers queue unrelated Net messages; parent
+           connections must pick the history/ViaJS encoder.  A wrong-name
+           candidate is left frozen-clean and reported, never patched. */
+        if (!pick && isNet && cands.length) {
           pick = cands[0];
           for (var ck = 1; ck < cands.length; ck++)
             if (cands[ck].meta.bodyCap >= pick.meta.bodyCap) pick = cands[ck];
+        }
+        if (!pick && !isNet && opts.requireViaJS === false && cands.length) {
+          pick = cands[0];
+          for (var ck2 = 1; ck2 < cands.length; ck2++)
+            if (cands[ck2].meta.bodyCap >= pick.meta.bodyCap) pick = cands[ck2];
         }
         if (!pick) {
           var fix2 = mem.setBytes(conn + 0x48n, s0.connected, 1);
           if (!fix2.ok) {
             var sp2f = snapConn(mem, conn);
             return fail("candidate", { trig: trig, depth: depth, names: names,
+              want: prefName !== null ? hx(prefName) : null,
               fix: fix2, note: "STAY_FROZEN_NO_WAKE",
               postErr: idleCheck(sp2f), conn: brief(sp2f), base: baseOut });
           }
@@ -3964,6 +4093,7 @@
           var wk2 = wake(opts);
           var sp2 = snapConn(mem, conn);
           return fail("candidate", { trig: trig, depth: depth, names: names,
+            want: prefName !== null ? hx(prefName) : null,
             fix: fix2, wake: wk2, postErr: idleCheck(sp2),
             conn: brief(sp2), base: baseOut });
         }
@@ -4183,18 +4313,22 @@
     }
     function title(text, opts) {
       opts = opts || {};
+      var mid = msgId("title");
+      if (mid === null) return fail("unsupported-message", { key: "title" });
       var t = text == null ? "" : String(text);
       if (t.length > 0x3e00) return fail("len");
       var na = needAnchorEnv();
       if (na.e) return fail(na.e, na);
       var fr = opts.frameID != null ? coerceU64(opts.frameID) : na.a._frameID;
       if (fr === null) return fail("frameID");
-      var body = recipes.title(na.a._pageID, fr, t);
+      var body = recipes.title(na.a._pageID, fr, t, mid);
       if (body.length > 0x1000) return fail("len");
-      return send({ name: 0x0baf, dest: na.a._pageID, body: body }, opts);
+      return send({ name: mid, dest: na.a._pageID, body: body }, opts);
     }
     function urlbar(url, opts) {
       opts = opts || {};
+      var mid = msgId("urlbar");
+      if (mid === null) return fail("unsupported-message", { key: "urlbar" });
       var u = String(url == null ? "" : url);
       if (!u.length) return fail("url");
       if (/^file:/i.test(u)) return fail("file-url-refused",
@@ -4205,12 +4339,18 @@
       var fr = opts.frameID != null ? coerceU64(opts.frameID) : na.a._frameID;
       if (fr === null) return fail("frameID");
       var body = recipes.urlbar(na.a._pageID, fr, u,
-        opts.navType == null ? 0 : opts.navType);
+        opts.navType == null ? 0 : opts.navType, mid);
       if (body.length > 0x1000) return fail("len");
-      return send({ name: 0x0bb3, dest: na.a._pageID, body: body }, opts);
+      return send({ name: mid, dest: na.a._pageID, body: body }, opts);
     }
     function grantPaths(paths, opts) {
       opts = opts || {};
+      var mid = msgId("grantPaths");
+      if (mid === null)
+        return fail("unsupported-message", {
+          key: "grantPaths",
+          note: "PropagateDragAndDrop is absent from this WebKit message table"
+        });
       var ps;
       if (Array.isArray(paths)) ps = paths.slice();
       else if (paths == null || paths === "") return fail("paths");
@@ -4227,12 +4367,12 @@
       if (na.e) return fail(na.e, na);
       var fr = opts.frameID != null ? coerceU64(opts.frameID) : na.a._frameID;
       if (fr === null) return fail("frameID");
-      var body = recipes.grantPaths(na.a._pageID, fr, ps, ds);
+      var body = recipes.grantPaths(na.a._pageID, fr, ps, ds, mid);
       if (body.length > 0x1000) return fail("len");
-      var r = send({ name: 0x0c01, dest: na.a._pageID, body: body }, opts);
+      var r = send({ name: mid, dest: na.a._pageID, body: body }, opts);
       if (r && typeof r === "object") {
         r.paths = ps; r.dragStorage = ds;
-        r.grant = { name: "0x0c01", dest: hx(na.a._pageID),
+        r.grant = { name: hx(mid), dest: hx(na.a._pageID),
                     frameID: hx(fr), paths: ps, dragStorage: ds,
                     readOnlyExtension: ps.length > 0 ? true : undefined,
                     typesAndData: ps.length === 0 ? true : undefined,
@@ -4249,18 +4389,22 @@
     }
     function clipboardString(text, opts) {
       opts = opts || {};
+      var mid = msgId("clipboardString");
+      if (mid === null) return fail("unsupported-message", { key: "clipboardString" });
       var t = text == null ? "" : String(text);
       if (t.indexOf("\0") >= 0) return fail("text");
       var ptype = opts.ptype || "public.utf8-plain-text";
       var pname = opts.name || "general";
       var dest = opts.dest != null ? coerceU64(opts.dest) : 0n;
       if (dest === null) return fail("dest");
-      var body = recipes.clipboardString(dest, ptype, t, pname);
+      var body = recipes.clipboardString(dest, ptype, t, pname, mid);
       if (body.length > 0x1000) return fail("len");
-      return send({ name: 0x0f3f, dest: dest, body: body }, opts);
+      return send({ name: mid, dest: dest, body: body }, opts);
     }
     function clipboardURL(url, titleText, opts) {
       opts = opts || {};
+      var mid = msgId("clipboardURL");
+      if (mid === null) return fail("unsupported-message", { key: "clipboardURL" });
       var u = url == null ? "" : String(url);
       var tt = titleText == null ? "" : String(titleText);
       if (!u.length || u.indexOf("\0") >= 0 || tt.indexOf("\0") >= 0)
@@ -4268,27 +4412,33 @@
       var pname = opts.name || "general";
       var dest = opts.dest != null ? coerceU64(opts.dest) : 0n;
       if (dest === null) return fail("dest");
-      var body = recipes.clipboardURL(dest, u, tt, pname);
+      var body = recipes.clipboardURL(dest, u, tt, pname, mid);
       if (body.length > 0x1000) return fail("len");
-      return send({ name: 0x0f40, dest: dest, body: body }, opts);
+      return send({ name: mid, dest: dest, body: body }, opts);
     }
     function webExtGetBackgroundPage(dest, replyId, opts) {
+      var mid = msgId("webExtGetBackgroundPage");
+      if (mid === null) return fail("unsupported-message", { key: "webExtGetBackgroundPage" });
       var d = coerceU64(dest), r = coerceU64(replyId);
       if (d === null || r === null) return fail("arg");
-      var body = recipes.webExtGetBackgroundPage(d, r);
-      return send({ name: 0x0a24, dest: d, body: body }, opts || {});
+      var body = recipes.webExtGetBackgroundPage(d, r, mid);
+      return send({ name: mid, dest: d, body: body }, opts || {});
     }
     function webExtActionGetTitle(dest, replyId, opts) {
+      var mid = msgId("webExtActionGetTitle");
+      if (mid === null) return fail("unsupported-message", { key: "webExtActionGetTitle" });
       var d = coerceU64(dest), r = coerceU64(replyId);
       if (d === null || r === null) return fail("arg");
-      var body = recipes.webExtActionGetTitle(d, r);
-      return send({ name: 0x09d4, dest: d, body: body }, opts || {});
+      var body = recipes.webExtActionGetTitle(d, r, mid);
+      return send({ name: mid, dest: d, body: body }, opts || {});
     }
     function webExtStorageGet(dest, pageProxy, dataType, keys, replyId, opts) {
+      var mid = msgId("webExtStorageGet");
+      if (mid === null) return fail("unsupported-message", { key: "webExtStorageGet" });
       var d = coerceU64(dest), pp = coerceU64(pageProxy), r = coerceU64(replyId);
       if (d === null || pp === null || r === null) return fail("arg");
-      var body = recipes.webExtStorageGet(d, pp, dataType, keys, r);
-      return send({ name: 0x0a41, dest: d, body: body }, opts || {});
+      var body = recipes.webExtStorageGet(d, pp, dataType, keys, r, mid);
+      return send({ name: mid, dest: d, body: body }, opts || {});
     }
     function consumeSandboxExtension(token, opts) {
       opts = opts || {};
@@ -4807,7 +4957,7 @@
     }
     function parseSyncReplyPayload(name, b) {
       try {
-        if (name === 0x11b3) {
+        if (name === MSG.pasteboardChangeCount) {
           if (b.length < 8) return { ok: false, e: "short" };
           var q = u64le(b, 0);
           var signed = (q >= 0x8000000000000000n) ? q - 0x10000000000000000n : q;
@@ -4815,22 +4965,22 @@
                    changeCount: signed <= 0x1fffffffffffffn ? Number(signed) : String(signed),
                    signedHex: hx(signed) };
         }
-        if (name === 0x11b7) {
+        if (name === MSG.pasteboardStringForType) {
           var s = decodeStringAt(b, 0);
           if (!s.ok) return { ok: false, e: s.e, detail: s };
           return { ok: true, kind: "String", value: s.value,
                    isNull: s.isNull, next: s.next };
         }
-        if (name === 0x11b9) {
+        if (name === MSG.pasteboardTypes) {
           var v = decodeVectorStringsAt(b, 0);
           if (!v.ok) return { ok: false, e: v.e, detail: v };
           return { ok: true, kind: "Vector<String>", value: v.value, next: v.next };
         }
-        if (name === 0x11bc) {
+        if (name === MSG.pasteboardReadBuffer) {
           return { ok: true, kind: "SharedBuffer-raw", rawHex: hexOf(b),
                    rawLen: b.length, note: "raw payload framing captured; parse offline" };
         }
-        if (name === 0x11ae) {
+        if (name === MSG.pasteboardAllItemInfo) {
           if (b.length < 1) return { ok: false, e: "short" };
           if (!b[0]) return { ok: true, kind: "optional<Vector<PasteboardItemInfo>>",
                               present: false, value: null, next: 1 };
@@ -5065,41 +5215,51 @@
     }
     function pasteboardChangeCount(opts) {
       opts = opts || {};
+      var mid = msgId("pasteboardChangeCount");
+      if (mid === null) return fail("unsupported-message", { key: "pasteboardChangeCount" });
       var S = opts.syncRequestID != null ? opts.syncRequestID : 0x5002n;
       var nm = opts.name == null ? "general" : String(opts.name);
-      var body = recipes.pasteboardChangeCount(S, nm);
-      return sendSyncRead({ name: 0x11b3, body: body, syncRequestID: S }, opts);
+      var body = recipes.pasteboardChangeCount(S, nm, mid);
+      return sendSyncRead({ name: mid, body: body, syncRequestID: S }, opts);
     }
     function pasteboardReadString(type, opts) {
       opts = opts || {};
+      var mid = msgId("pasteboardStringForType");
+      if (mid === null) return fail("unsupported-message", { key: "pasteboardStringForType" });
       var t = type == null ? "public.plain-text" : String(type);
       var S = opts.syncRequestID != null ? opts.syncRequestID : 0x5001n;
       var nm = opts.name == null ? "general" : String(opts.name);
-      var body = recipes.pasteboardStringForType(S, t, nm);
-      return sendSyncRead({ name: 0x11b7, body: body, syncRequestID: S }, opts);
+      var body = recipes.pasteboardStringForType(S, t, nm, mid);
+      return sendSyncRead({ name: mid, body: body, syncRequestID: S }, opts);
     }
     function pasteboardReadBuffer(type, opts) {
       opts = opts || {};
+      var mid = msgId("pasteboardReadBuffer");
+      if (mid === null) return fail("unsupported-message", { key: "pasteboardReadBuffer" });
       var t = type == null ? "public.utf8-plain-text" : String(type);
       var idx = opts.index == null ? 0n : opts.index;
       var S = opts.syncRequestID != null ? opts.syncRequestID : 0x5004n;
       var nm = opts.name == null ? "general" : String(opts.name);
-      var body = recipes.pasteboardReadBuffer(S, idx, t, nm);
-      return sendSyncRead({ name: 0x11bc, body: body, syncRequestID: S }, opts);
+      var body = recipes.pasteboardReadBuffer(S, idx, t, nm, mid);
+      return sendSyncRead({ name: mid, body: body, syncRequestID: S }, opts);
     }
     function pasteboardAllItemInfo(changeCount, opts) {
       opts = opts || {};
+      var mid = msgId("pasteboardAllItemInfo");
+      if (mid === null) return fail("unsupported-message", { key: "pasteboardAllItemInfo" });
       var S = opts.syncRequestID != null ? opts.syncRequestID : 0x5005n;
       var nm = opts.name == null ? "general" : String(opts.name);
-      var body = recipes.pasteboardAllItemInfo(S, changeCount, nm, opts.pageID);
-      return sendSyncRead({ name: 0x11ae, body: body, syncRequestID: S }, opts);
+      var body = recipes.pasteboardAllItemInfo(S, changeCount, nm, opts.pageID, mid);
+      return sendSyncRead({ name: mid, body: body, syncRequestID: S }, opts);
     }
     function pasteboardTypes(opts) {
       opts = opts || {};
+      var mid = msgId("pasteboardTypes");
+      if (mid === null) return fail("unsupported-message", { key: "pasteboardTypes" });
       var S = opts.syncRequestID != null ? opts.syncRequestID : 0x5003n;
       var nm = opts.name == null ? "general" : String(opts.name);
-      var body = recipes.pasteboardTypes(S, nm);
-      return sendSyncRead({ name: 0x11b9, body: body, syncRequestID: S }, opts);
+      var body = recipes.pasteboardTypes(S, nm, mid);
+      return sendSyncRead({ name: mid, body: body, syncRequestID: S }, opts);
     }
     function scanOutgoingForMessage(mem, conn, wantName, wantDest) {
       try {
@@ -5148,23 +5308,29 @@
     }
     function bindBlob(url, srcURL, tail, opts) {
       opts = opts || {};
+      var mid = msgId("registerBlobURL");
+      if (mid === null) return fail("unsupported-message", { key: "registerBlobURL" });
       var u = String(url == null ? "" : url);
       var su = String(srcURL == null ? "" : srcURL);
       var t = bytesOf(tail);
       if (!u.length || !su.length || !t || !t.length ||
           u.indexOf("\0") >= 0 || su.indexOf("\0") >= 0)
         return fail("arg");
-      var body = recipes.registerBlobURL(u, su, t, opts.pad);
+      var body = recipes.registerBlobURL(u, su, t, opts.pad, mid);
       if (body.length > 0x1000) return fail("len");
       var o = {};
       for (var k in opts) if (k !== "pad") o[k] = opts[k];
-      return sendNet({ name: 0x0269, dest: 0n, body: body }, o);
+      return sendNet({ name: mid, dest: 0n, body: body }, o);
     }
     /* One-call file exfil preparation: 0x026d internal file-backed blob +
        0x0269 public blob URL bound with the page's captured PolicyContainer
        /topOrigin tail.  Caller then page-fetch(result.blobURL). */
     function registerFileBlob(path, opts) {
       opts = opts || {};
+      var midBlob = msgId("registerBlob");
+      var midURL = msgId("registerBlobURL");
+      if (midBlob === null || midURL === null)
+        return fail("unsupported-message", { key: "registerBlob" });
       var p = String(path == null ? "" : path);
       if (!p.length || p.charAt(0) !== "/" || p.indexOf("\0") >= 0)
         return fail("arg");
@@ -5227,12 +5393,12 @@
           }
           if (cap.ctx && !cap.found)
             cap.found = scanOutgoingForMessage(cap.ctx.mem, cap.ctx.conn,
-                                               0x0269, 0n);
+                                               midURL, 0n);
         };
       }
-      var body026d = recipes.registerBlob(internalURL, srcURL, p, ct);
+      var body026d = recipes.registerBlob(internalURL, srcURL, p, ct, midBlob);
       if (body026d.length > 0x1000) return fail("len");
-      var rb = sendNet({ name: 0x026d, dest: 0n, body: body026d }, sendOpts);
+      var rb = sendNet({ name: midBlob, dest: 0n, body: body026d }, sendOpts);
       if (!rb || rb.ok !== true || rb.delivered !== true) {
         return { ok: false, path: p, internalURL: internalURL,
           srcURL: srcURL, publicURL: publicURL,
@@ -5255,7 +5421,7 @@
         }
       }
       var bindBody = recipes.registerBlobURL(publicURL, internalURL,
-                                              template.tail, template.pad);
+                                              template.tail, template.pad, midURL);
       if (bindBody.length > 0x1000) return fail("bind-len");
       var bindOpts = {};
       for (var k2 in opts) {
@@ -5272,7 +5438,7 @@
       } else if (typeof opts.trigger === "function") {
         bindOpts.trigger = opts.trigger;
       }
-      var bd = sendNet({ name: 0x0269, dest: 0n, body: bindBody }, bindOpts);
+      var bd = sendNet({ name: midURL, dest: 0n, body: bindBody }, bindOpts);
       var ok = !!(bd && bd.ok === true && bd.delivered === true);
       return {
         ok: ok, delivered: ok,
@@ -5300,6 +5466,8 @@
       return send(msg, o);
     }
     function registerBlob(url, srcURL, path, contentType, opts) {
+      var mid = msgId("registerBlob");
+      if (mid === null) return fail("unsupported-message", { key: "registerBlob" });
       var u = String(url == null ? "" : url);
       var su = String(srcURL == null ? "" : srcURL);
       var p = String(path == null ? "" : path);
@@ -5307,23 +5475,25 @@
       if (!u.length || !su.length || !p.length || p.charAt(0) !== "/" ||
           u.indexOf("\0") >= 0 || su.indexOf("\0") >= 0 ||
           p.indexOf("\0") >= 0) return fail("arg");
-      var body = recipes.registerBlob(u, su, p, ct);
+      var body = recipes.registerBlob(u, su, p, ct, mid);
       if (body.length > 0x1000) return fail("len");
-      return sendNet({ name: 0x026d, dest: 0n, body: body }, opts || {});
+      return sendNet({ name: mid, dest: 0n, body: body }, opts || {});
     }
     function registerBlobURL(url, srcURL, tail, opts) {
       opts = opts || {};
+      var mid = msgId("registerBlobURL");
+      if (mid === null) return fail("unsupported-message", { key: "registerBlobURL" });
       var u = String(url == null ? "" : url);
       var su = String(srcURL == null ? "" : srcURL);
       var t = bytesOf(tail);
       if (!u.length || !su.length || !t || !t.length ||
           u.indexOf("\0") >= 0 || su.indexOf("\0") >= 0)
         return fail("arg");
-      var body = recipes.registerBlobURL(u, su, t, opts.pad);
+      var body = recipes.registerBlobURL(u, su, t, opts.pad, mid);
       if (body.length > 0x1000) return fail("len");
       var o = {};
       for (var k in opts) if (k !== "pad") o[k] = opts[k];
-      return sendNet({ name: 0x0269, dest: 0n, body: body }, o);
+      return sendNet({ name: mid, dest: 0n, body: body }, o);
     }
     function consumeGrantedToken(index, opts) {
       var r = readGrantTokens(opts);
@@ -5339,6 +5509,549 @@
       c.tokenRawIndex = t.index;
       c.source = t.source || r.source;
       return c;
+    }
+    /* ---- Native-feel helpers (existing sys.coreipc surface) -----------
+       Data-only ARW helpers use the page read64Any/write64Any/addrof
+       primitives; IPC helpers reuse send/Enc/recipes above.  Every ARW
+       helper is gated by the per-build NATIVE_FEEL offset table (fail closed
+       on builds without one). */
+    function nfFail(why, extra) {
+      var o = { ok: false, e: why };
+      if (extra) for (var k in extra) if (extra[k] !== undefined) o[k] = extra[k];
+      return o;
+    }
+    function f64FromBits(bits) {
+      var buf = new ArrayBuffer(8);
+      new BigUint64Array(buf)[0] = BigInt(bits);
+      return new Float64Array(buf)[0];
+    }
+    function bitsFromF64(x) {
+      var buf = new ArrayBuffer(8);
+      new Float64Array(buf)[0] = x;
+      return new BigUint64Array(buf)[0];
+    }
+    function nfPrims() {
+      var R = null, W = null, A = null;
+      try { R = (typeof win.read64Any === "function") ? win.read64Any : win.__rr; } catch (eR) {}
+      try { W = win.write64Any; } catch (eW) {}
+      try { A = win.addrof; } catch (eA) {}
+      if (typeof R !== "function" || typeof W !== "function" || typeof A !== "function")
+        return null;
+      return { R: R, W: W, A: A };
+    }
+    function nfR64(P, a) {
+      if (!P) return null;
+      try {
+        var v = P.R(BigInt(a));
+        return (v === null || v === undefined) ? null : BigInt(v);
+      } catch (e) { return null; }
+    }
+    function nfA64(P, o) {
+      if (!P) return null;
+      try {
+        var v = P.A(o);
+        return (v === null || v === undefined) ? null : BigInt(v);
+      } catch (e) { return null; }
+    }
+    function nfW64(P, a, v) {
+      if (!P) return false;
+      try {
+        var r = P.W(BigInt(a), BigInt(v));
+        return r !== false;
+      } catch (e) { return false; }
+    }
+    function nfPtr(q) {
+      if (q === null || q === undefined) return null;
+      var p = normPtr(q);
+      return isAddr(p) ? p : null;
+    }
+    function nfCheckTsBits(q) {
+      if (q === null || q === undefined) return false;
+      var exp = Number((q >> 52n) & 0x7ffn);
+      var frac = q & 0xfffffffffffffn;
+      if (exp === 0x7ff) return frac === 0n;
+      return exp > 0 && exp < 0x7ff;
+    }
+    function nfFindWindow(P, nf) {
+      var navUA = null;
+      try { navUA = win.navigator && win.navigator.userActivation; } catch (eU) {}
+      if (!navUA) return { e: "no-useractivation" };
+      var uaWrap = nfA64(P, navUA);
+      if (uaWrap === null) return { e: "addrof-ua" };
+      var ua = nfPtr(nfR64(P, uaWrap + 0x18n));
+      if (!ua) return { e: "ua-wrap" };
+      var navImpl = nfPtr(nfR64(P, ua + 0x8n));
+      if (!navImpl) return { e: "ua-impl" };
+      var nav = nfPtr(nfR64(P, navImpl + 0x8n));
+      if (!nav) return { e: "navigator" };
+      var winImpl = nfPtr(nfR64(P, nav + 0x40n));
+      if (!winImpl) return { e: "nav-winimpl" };
+      var winPtr = nfPtr(nfR64(P, winImpl + 0x8n));
+      if (!winPtr) return { e: "window" };
+      var ts = nfR64(P, winPtr + BigInt(nf.winActivationTs));
+      if (!nfCheckTsBits(ts)) return { e: "win-ts-shape", win: hx(winPtr), ts: ts === null ? null : hx(ts) };
+      return { ok: true, winPtr: winPtr, nav: nav, ts: ts };
+    }
+    function nfMonotonicNow(P, nf) {
+      var perfObj = null;
+      try { perfObj = win.performance; } catch (eP) {}
+      if (!perfObj) return { e: "no-performance" };
+      var perfWrap = nfA64(P, perfObj);
+      if (perfWrap === null) return { e: "addrof-performance" };
+      var perf = nfPtr(nfR64(P, perfWrap + 0x18n));
+      if (!perf) return { e: "performance-wrap" };
+      var originQ = nfR64(P, perf + BigInt(nf.perfTimeOrigin));
+      if (originQ === null) return { e: "read-time-origin" };
+      var origin = f64FromBits(originQ);
+      if (!(origin > 0 && origin < 1e9)) return { e: "bad-time-origin", origin: origin };
+      var ms = null;
+      try { if (typeof perfObj.now === "function") ms = Number(perfObj.now()); } catch (eN) {}
+      if (ms === null || !(ms >= 0 && ms < 1e9)) return { e: "bad-performance-now", ms: ms };
+      var sec = origin + ms / 1000;
+      if (!(sec > 0 && sec < 1e9)) return { e: "bad-monotonic-now", sec: sec };
+      return { ok: true, sec: sec, perf: perf, origin: origin };
+    }
+    function armActivation() {
+      try {
+        if (!NF) return nfFail("unsupported-build",
+          { note: "no native-feel offset table for this build" });
+        var P = nfPrims();
+        if (!P) return nfFail("no-prims");
+        var w = nfFindWindow(P, NF);
+        if (w.e) return nfFail(w.e, w);
+        var now = nfMonotonicNow(P, NF);
+        if (now.e) return nfFail(now.e, now);
+        var tsAddr = w.winPtr + BigInt(NF.winActivationTs);
+        var stAddr = w.winPtr + BigInt(NF.winSticky);
+        var oldTs = nfR64(P, tsAddr);
+        var oldSticky = nfR64(P, stAddr);
+        if (oldTs === null || oldSticky === null) return nfFail("read");
+        var newTs = bitsFromF64(now.sec);
+        var newSticky = (oldSticky & ~0xffffn) | 0x0101n;
+        var okTs = nfW64(P, tsAddr, newTs);
+        var okSt = nfW64(P, stAddr, newSticky);
+        var rbTs = nfR64(P, tsAddr);
+        var rbSt = nfR64(P, stAddr);
+        if (!okTs || !okSt || rbTs !== newTs || rbSt !== newSticky) {
+          nfW64(P, tsAddr, oldTs);
+          if (oldSticky !== 0n) nfW64(P, stAddr, oldSticky);
+          return nfFail("write", {
+            win: hx(w.winPtr), oldTs: hx(oldTs), newTs: hx(newTs),
+            rbTs: rbTs === null ? null : hx(rbTs),
+            oldSticky: hx(oldSticky), newSticky: hx(newSticky),
+            rbSticky: rbSt === null ? null : hx(rbSt)
+          });
+        }
+        var active = false;
+        try {
+          active = !!(win.navigator && win.navigator.userActivation &&
+                      win.navigator.userActivation.isActive);
+        } catch (eA) {}
+        if (!active) {
+          nfW64(P, tsAddr, oldTs);
+          if (oldSticky !== 0n) nfW64(P, stAddr, oldSticky);
+          else {
+            try {
+              var naR = needAnchorEnv();
+              if (!naR.e) naR.mem.setBytes(stAddr, 0, 8);
+            } catch (eZ) {}
+          }
+          return nfFail("activation-oracle-false",
+            { win: hx(w.winPtr), oldTs: hx(oldTs), newTs: hx(newTs) });
+        }
+        return {
+          ok: true, active: true, build: NF.build, win: hx(w.winPtr),
+          oldTs: hx(oldTs), newTs: hx(newTs),
+          oldSticky: hx(oldSticky), newSticky: hx(newSticky)
+        };
+      } catch (e) {
+        return nfFail("throw", { m: String(e && e.message || e).slice(0, 160) });
+      }
+    }
+    function fullscreen(sel) {
+      try {
+        var el = sel;
+        if (typeof el === "string") {
+          var s = el.trim();
+          if (!s) el = null;
+          else {
+            try { el = win.document.querySelector(s); }
+            catch (eQ) {
+              return nfFail("selector",
+                { selector: s, error: String(eQ && eQ.message || eQ).slice(0, 120) });
+            }
+            if (!el) return nfFail("not-found", { selector: s });
+          }
+        }
+        if (!el) el = win.document.documentElement;
+        if (!el)
+          return nfFail("no-requestFullscreen", { hasRequestFullscreen: false });
+        var reqFn = (typeof el.requestFullscreen === "function") ? el.requestFullscreen :
+                    ((typeof el.webkitRequestFullscreen === "function") ? el.webkitRequestFullscreen : null);
+        if (!reqFn)
+          return nfFail("no-requestFullscreen",
+            { hasRequestFullscreen: false, tag: String(el.tagName || "") });
+        var armed = armActivation();
+        if (!armed.ok) return nfFail("arm", { arm: armed });
+        var ret;
+        try { ret = reqFn.call(el); }
+        catch (eR) {
+          return nfFail("requestFullscreen",
+            { error: String(eR && eR.message || eR).slice(0, 160), arm: armed });
+        }
+        if (ret && typeof ret.then === "function") {
+          return ret.then(function () {
+            return { ok: true, fullscreenElement: !!(win.document && win.document.fullscreenElement), arm: armed };
+          }, function (eR2) {
+            return nfFail("requestFullscreen",
+              { error: String(eR2 && eR2.message || eR2).slice(0, 160), arm: armed });
+          });
+        }
+        return { ok: true, fullscreenElement: !!(win.document && win.document.fullscreenElement), arm: armed };
+      } catch (e) {
+        return nfFail("throw", { m: String(e && e.message || e).slice(0, 160) });
+      }
+    }
+    var lastAudioCtx = null;
+    function audio(opts) {
+      try {
+        var armed = armActivation();
+        if (!armed.ok) return nfFail("arm", { arm: armed });
+        var AC = win.AudioContext || win.webkitAudioContext;
+        if (typeof AC !== "function") return nfFail("no-audiocontext");
+        var ctx;
+        try {
+          ctx = new AC((opts && typeof opts === "object") ? opts : { latencyHint: "interactive" });
+        } catch (eC) {
+          return nfFail("construct",
+            { error: String(eC && eC.message || eC).slice(0, 160), arm: armed });
+        }
+        lastAudioCtx = ctx;
+        function done() {
+          var st = "";
+          try { st = String(ctx.state || ""); } catch (eS) {}
+          return { ok: st === "running", state: st, sampleRate: ctx.sampleRate,
+                   arm: armed, ctx: ctx };
+        }
+        if (typeof ctx.resume !== "function") return done();
+        var p;
+        try { p = ctx.resume(); }
+        catch (eR) {
+          return nfFail("resume",
+            { error: String(eR && eR.message || eR).slice(0, 160), state: ctx.state, arm: armed });
+        }
+        if (p && typeof p.then === "function") {
+          return p.then(function () { return done(); }, function (eR2) {
+            return nfFail("resume",
+              { error: String(eR2 && eR2.message || eR2).slice(0, 160), state: ctx.state, arm: armed });
+          });
+        }
+        return done();
+      } catch (e) {
+        return nfFail("throw", { m: String(e && e.message || e).slice(0, 160) });
+      }
+    }
+    var lastHapticAt = 0;
+    function haptic(opts) {
+      try {
+        var mid = msgId("haptic");
+        if (mid === null) return fail("unsupported-message", { key: "haptic" });
+        var now = Date.now();
+        if (lastHapticAt && now - lastHapticAt < 100) {
+          return { ok: true, skipped: true, rateLimited: true,
+                   waitMs: 100 - (now - lastHapticAt), name: hx(mid) };
+        }
+        lastHapticAt = now;
+        var na = needAnchorEnv();
+        if (na.e) return fail(na.e, na);
+        var body = recipes.haptic(na.a._pageID, mid);
+        var r = send({ name: mid, dest: na.a._pageID, body: body },
+          (opts && typeof opts === "object") ? opts : {});
+        return { ok: !!(r && r.ok === true), name: hx(mid), r: r };
+      } catch (e) {
+        return fail("throw", { m: String(e && e.message || e).slice(0, 160) });
+      }
+    }
+    var sleepId = null, sleepSeq = 0, sleepHookInstalled = false;
+    function sleepIsOn(v) {
+      if (v === true || v === 1) return true;
+      if (v === false || v === 0) return false;
+      if (typeof v === "string") {
+        var s = v.toLowerCase();
+        if (s === "on" || s === "true" || s === "1" || s === "awake") return true;
+        if (s === "off" || s === "false" || s === "0" || s === "release") return false;
+      }
+      return null;
+    }
+    function installSleepReleaseHook() {
+      if (sleepHookInstalled) return;
+      sleepHookInstalled = true;
+      try {
+        if (typeof win.addEventListener === "function") {
+          win.addEventListener("pagehide", function () {
+            try { if (sleepId !== null) sleepDisabler("off"); } catch (e1) {}
+          });
+          win.addEventListener("visibilitychange", function () {
+            try {
+              if (sleepId !== null && win.document &&
+                  win.document.visibilityState === "hidden") sleepDisabler("off");
+            } catch (e2) {}
+          });
+        }
+      } catch (e0) {}
+    }
+    function sleepDisabler(on, reason, opts) {
+      try {
+        var flag = sleepIsOn(on);
+        if (flag === null) return fail("arg", { note: "expected on/off or boolean" });
+        if (!flag) {
+          if (sleepId === null)
+            return { ok: true, id: null, active: false, note: "not active" };
+          var midD = msgId("sleepDestroy");
+          if (midD === null) return fail("unsupported-message", { key: "sleepDestroy" });
+          var naD = needAnchorEnv();
+          if (naD.e) return fail(naD.e, naD);
+          var bodyD = recipes.sleepDestroy(naD.a._pageID, sleepId, midD);
+          var rD = send({ name: midD, dest: naD.a._pageID, body: bodyD },
+            (opts && typeof opts === "object") ? opts : {});
+          var okD = !!(rD && rD.ok === true);
+          var idWas = sleepId;
+          if (okD) sleepId = null;
+          return { ok: okD, id: hx(idWas), active: sleepId !== null,
+                   name: hx(midD), r: rD };
+        }
+        if (sleepId !== null) {
+          return { ok: true, id: hx(sleepId), active: true, already: true,
+                   note: "sleep disabler already active" };
+        }
+        var midC = msgId("sleepCreate");
+        if (midC === null) return fail("unsupported-message", { key: "sleepCreate" });
+        var rs = reason == null ? "WebGPU game active" : String(reason);
+        if (!rs.length || rs.indexOf("\0") >= 0 || rs.length > 256)
+          return fail("reason");
+        var naC = needAnchorEnv();
+        if (naC.e) return fail(naC.e, naC);
+        sleepSeq = (sleepSeq + 1) & 0xffff;
+        var id = (BigInt(Date.now()) << 16n) | BigInt(sleepSeq || 1);
+        if (id === 0n) id = 1n;
+        var bodyC = recipes.sleepCreate(naC.a._pageID, id, rs, true, midC);
+        var rC = send({ name: midC, dest: naC.a._pageID, body: bodyC },
+          (opts && typeof opts === "object") ? opts : {});
+        var okC = !!(rC && rC.ok === true);
+        if (okC) {
+          sleepId = id;
+          installSleepReleaseHook();
+        }
+        return { ok: okC, id: hx(id), active: okC, name: hx(midC),
+                 reason: rs, r: rC };
+      } catch (e) {
+        return fail("throw", { m: String(e && e.message || e).slice(0, 160) });
+      }
+    }
+    var motionState = {
+      allowed: false, attached: false, events: 0, last: null,
+      permission: null, docLoader: null, oldState: null
+    };
+    function allowMotion() {
+      try {
+        if (!NF) return fail("unsupported-build",
+          { note: "no native-feel offset table for this build" });
+        var na = needAnchorEnv();
+        if (na.e) return fail(na.e, na);
+        var env = na.env, mem = na.mem, a = na.a;
+        var doc = a._doc, frame = a._frame;
+        if (!doc || !frame) return fail("anchor-doc");
+        var frameDoc = readQ(env, mem, frame + BigInt(NF.frameDoc));
+        if (frameDoc == null || normPtr(frameDoc) !== doc)
+          return fail("frame-doc-mismatch",
+            { frameDoc: frameDoc == null ? null : hx(frameDoc), doc: hx(doc) });
+        var cframe = readPtr(env, mem, frame + BigInt(NF.frameLoader));
+        var docLoader = cframe ? readPtr(env, mem, cframe + BigInt(NF.loaderFromFrame)) : null;
+        if (!docLoader)
+          return fail("no-docloader", { frame: hx(frame), cframe: cframe ? hx(cframe) : null });
+        var addr = docLoader + BigInt(NF.loaderMotionState);
+        var old = readQ(env, mem, addr);
+        if (old == null) return fail("read");
+        var cur = Number(old & 0xffn);
+        if (cur > 2)
+          return fail("bad-state-byte",
+            { cur: cur, old: hx(old), docLoader: hx(docLoader) });
+        if (cur === 0) {
+          motionState.allowed = true;
+          motionState.docLoader = hx(docLoader);
+          motionState.oldState = cur;
+          return { ok: true, alreadyGranted: true, oldState: cur, state: 0,
+                   docLoader: hx(docLoader), addr: hx(addr) };
+        }
+        var newQ = old & ~0xffn;
+        var wrote = false;
+        if (newQ !== 0n) wrote = nfW64(nfPrims(), addr, newQ);
+        if (!wrote) {
+          var wr = mem.setBytes(addr, 0, 1);
+          wrote = !!(wr && wr.ok);
+        }
+        var gotQ = readQ(env, mem, addr);
+        if (!wrote || gotQ == null || (gotQ & 0xffn) !== 0n) {
+          try { mem.setBytes(addr, cur, 1); } catch (eR) {}
+          return fail("readback", {
+            cur: cur, got: gotQ == null ? null : Number(gotQ & 0xffn),
+            old: hx(old)
+          });
+        }
+        motionState.allowed = true;
+        motionState.docLoader = hx(docLoader);
+        motionState.oldState = cur;
+        return { ok: true, oldState: cur, state: 0, docLoader: hx(docLoader),
+                 addr: hx(addr), oldQ: hx(old), newQ: hx(gotQ) };
+      } catch (e) {
+        return fail("throw", { m: String(e && e.message || e).slice(0, 160) });
+      }
+    }
+    function motionEnable() {
+      try {
+        var am = allowMotion();
+        if (!am.ok) return fail("allow", { allow: am });
+        if (!motionState.attached) {
+          try {
+            if (typeof win.addEventListener === "function") {
+              win.addEventListener("devicemotion", function (ev) {
+                motionState.events++;
+                try {
+                  var acc = ev && ev.accelerationIncludingGravity;
+                  motionState.last = {
+                    at: Date.now(),
+                    x: (acc && acc.x != null) ? Number(acc.x) : null,
+                    y: (acc && acc.y != null) ? Number(acc.y) : null,
+                    z: (acc && acc.z != null) ? Number(acc.z) : null,
+                    interval: (ev && ev.interval != null) ? Number(ev.interval) : null
+                  };
+                } catch (eL) {}
+              });
+              motionState.attached = true;
+            }
+          } catch (eAdd) {}
+        }
+        try {
+          var DM = win.DeviceMotionEvent;
+          if (DM && typeof DM.requestPermission === "function") {
+            motionState.permission = "pending";
+            var pr = DM.requestPermission();
+            if (pr && typeof pr.then === "function") {
+              pr.then(function (s) { motionState.permission = String(s); },
+                function (eP) {
+                  motionState.permission = "error:" + String(eP && eP.message || eP).slice(0, 80);
+                });
+            } else {
+              motionState.permission = String(pr);
+            }
+          } else if (motionState.permission == null) {
+            motionState.permission = "not-required";
+          }
+        } catch (ePerm) {
+          motionState.permission = "error:" + String(ePerm && ePerm.message || ePerm).slice(0, 80);
+        }
+        return { ok: true, listening: motionState.attached, events: motionState.events,
+                 allowed: am, permission: motionState.permission,
+                 oldState: am.oldState, docLoader: am.docLoader };
+      } catch (e) {
+        return fail("throw", { m: String(e && e.message || e).slice(0, 160) });
+      }
+    }
+    function motionStatus() {
+      return { ok: true, listening: motionState.attached,
+               events: motionState.events, allowed: motionState.allowed,
+               permission: motionState.permission, last: motionState.last,
+               oldState: motionState.oldState, docLoader: motionState.docLoader };
+    }
+    function fpsProbe() {
+      try {
+        if (!NF) return fail("unsupported-build",
+          { note: "no native-feel offset table for this build" });
+        var na = needAnchorEnv();
+        if (na.e) return fail(na.e, na);
+        var env = na.env, mem = na.mem, page = na.a._page;
+        var rb = mem.readBytes(page + BigInt(NF.pageDisplayId), 12);
+        if (!rb || !rb.ok) return fail("read", { detail: rb });
+        var b = rb.bytes;
+        var displayID = u32le(b, 0);
+        var nominalFPS = u32le(b, 4);
+        var engaged = b[8] ? 1 : 0;
+        var settings = readPtr(env, mem, page + BigInt(NF.pageSettings));
+        var prefs = settings ? readQ(env, mem, settings + BigInt(NF.settingsPrefs)) : null;
+        var near60 = prefs == null ? null :
+          !!(prefs & (1n << BigInt(NF.settingsNear60Bit)));
+        return { ok: true, build: NF.build, page: hx(page),
+                 displayID: displayID, nominalFPS: nominalFPS, engaged: engaged,
+                 settings: settings ? hx(settings) : null,
+                 settingsPrefs: prefs == null ? null : hx(prefs),
+                 near60: near60, near60Bit: NF.settingsNear60Bit,
+                 note: "120Hz blocked by WebContent DisplayRefreshMonitorIOS 60Hz CADisplayLink" };
+      } catch (e) {
+        return fail("throw", { m: String(e && e.message || e).slice(0, 160) });
+      }
+    }
+    function fpsSet(n, opts) {
+      try {
+        if (!NF) return fail("unsupported-build",
+          { note: "no native-feel offset table for this build" });
+        var v = Number(n);
+        if (!(v >= 1 && v <= 240 && Math.floor(v) === v))
+          return fail("arg", { note: "fps must be integer 1..240" });
+        var mid = msgId("fps");
+        if (mid === null) return fail("unsupported-message", { key: "fps" });
+        var na = needAnchorEnv();
+        if (na.e) return fail(na.e, na);
+        var env = na.env, mem = na.mem;
+        var webPage = na.a._webPage;
+        var da = readPtr(env, mem, webPage + BigInt(NF.webPageDrawingArea));
+        if (!da) return fail("no-drawingarea", { webPage: hx(webPage) });
+        var daID = readQ(env, mem, da + BigInt(NF.drawingAreaId));
+        if (daID == null || daID === 0n || daID === 0xffffffffffffffffn)
+          return fail("bad-drawingarea-id",
+            { da: hx(da), daID: daID == null ? null : hx(daID) });
+        var body = recipes.fps(daID, v, mid);
+        var o = (opts && typeof opts === "object") ? opts : {};
+        var so = {};
+        for (var k in o) so[k] = o[k];
+        so.targetDest = daID;
+        var r = send({ name: mid, dest: daID, body: body }, so);
+        var out = {
+          ok: !!(r && r.ok === true), build: NF.build, fps: v,
+          drawingArea: hx(da), drawingAreaID: hx(daID), name: hx(mid),
+          r: r, experimental: true,
+          note: "0x0771 to DrawingAreaIdentifier; WebContent rAF CADisplayLink stays 60 Hz"
+        };
+        if (o.patchPage === true && out.ok) {
+          var page = na.a._page;
+          var fpsBytes = mem.readBytes(page + BigInt(NF.pageNominalFps), 8);
+          var settings = readPtr(env, mem, page + BigInt(NF.pageSettings));
+          var prefs = settings ? readQ(env, mem, settings + BigInt(NF.settingsPrefs)) : null;
+          if (!fpsBytes || !fpsBytes.ok || prefs == null)
+            return fail("patchPage-read", { ok: true, r: r, detail: fpsBytes });
+          var oldFps = new Uint8Array(fpsBytes.bytes);
+          var newFps = new Uint8Array(oldFps);
+          newFps[0] = v & 0xff; newFps[1] = (v >> 8) & 0xff;
+          newFps[2] = (v >> 16) & 0xff; newFps[3] = (v >> 24) & 0xff;
+          newFps[4] = 1;
+          var newPrefs = prefs & ~(1n << BigInt(NF.settingsNear60Bit));
+          var wf = mem.writeBytes(page + BigInt(NF.pageNominalFps), newFps);
+          var wp = mem.writeBytes(settings + BigInt(NF.settingsPrefs), le64(newPrefs));
+          var rbF = mem.readBytes(page + BigInt(NF.pageNominalFps), 8);
+          var rbP = readQ(env, mem, settings + BigInt(NF.settingsPrefs));
+          var okP = !!(wf && wf.ok && wp && wp.ok && rbF && rbF.ok &&
+            rbF.bytes[0] === newFps[0] && rbF.bytes[4] === 1 &&
+            rbP === newPrefs);
+          out.patchPage = {
+            ok: okP,
+            oldFpsHex: hexOf(oldFps), newFpsHex: hexOf(newFps),
+            oldPrefs: hx(prefs), newPrefs: hx(newPrefs)
+          };
+          if (!okP) out.ok = false;
+        }
+        return out;
+      } catch (e) {
+        return fail("throw", { m: String(e && e.message || e).slice(0, 160) });
+      }
     }
     return {
       VERSION: VERSION,
@@ -5370,6 +6083,16 @@
       clipboardURL: clipboardURL,
       clipboardWriteString: clipboardString,
       clipboardWriteURL: clipboardURL,
+      armActivation: armActivation,
+      fullscreen: fullscreen,
+      audio: audio,
+      sleepDisabler: sleepDisabler,
+      haptic: haptic,
+      allowMotion: allowMotion,
+      motionEnable: motionEnable,
+      motionStatus: motionStatus,
+      fpsProbe: fpsProbe,
+      fpsSet: fpsSet,
       webExtGetBackgroundPage: webExtGetBackgroundPage,
       webExtActionGetTitle: webExtActionGetTitle,
       webExtStorageGet: webExtStorageGet,
@@ -5381,7 +6104,7 @@
       buildHeader: buildHeader,
       Enc: Enc,
       recipes: recipes,
-      names: COREIPC_NAMES,
+      names: MSG,
       ADDR: COREIPC_ADDR
     };
   }
@@ -5448,7 +6171,7 @@
                 hp.mmap = "sys.mmap(optsOrPositional) -- alias of sys.b2.mmap, full six-argument _mmap wrapper (addr,len,prot,flags,fd,off); safe validation; legacy fixed anonymous page wrapper remains at sys.mmapLegacy/sys.mapPage/sys.mmapFixed";
                 hp.errno = "sys.errno() / sys.errnoName(n) -- read the 24A437 static libsystem _errno (0x2702346c8+S) after a failed B2 syscall call to distinguish ENOSPC/EACCES/EPERM/EINVAL/etc; returns {ok,value,name,addr,S}; KASLR file-primitive failures also include numeric errno";
                 hp.kaslr = "sys.kaslr.{gates,containerPath,openFile,mkstempFile,openSession,sampleOn,setXattr,setCompressed,fstat,readOnce,closeFd,closeFds,ftruncateFd,truncatePath,unlinkPath,analyze,one,run} -- decmpfs freed-page KASLR leak building blocks; opts.mode=\"lzfse\" (CVE-2026-132470, default: 58-byte bvxn xattr, plain=698) or \"lzbitmap\" (CVE-2026-113910: 370-byte ZBM period-0 xattr, plain=0), same fsetattrlist UF_COMPRESSED + 64 KiB pread + foreign-page/frame-chain stats; ftruncateFd/truncatePath shrink pressure temp files to 1 byte because unlink is sandbox-denied";
-                hp.coreipc = "sys.coreipc.{gates,anchor,netAnchor,wake,netWake,send,sendNet,pumpIncoming,sendSyncRead,title,urlbar,grantPaths,grantPasteboard,registerBlob,registerBlobURL,bindBlob,registerFileBlob,pasteboardChangeCount,pasteboardReadString,pasteboardReadBuffer,pasteboardAllItemInfo,pasteboardTypes,clipboardString,clipboardURL,readGrantTokens,consumeSandboxExtension,consumeGrantedToken,issueSandboxExtension,parseSandboxToken} -- A1 Connection+0x48 freeze/patch/wake CoreIPC sender (parent+Net), bounded incoming pump, fake PendingSyncReply pasteboard reads, blob 0x026d/0x0269 exfil and sandbox extension helpers";
+                hp.coreipc = "sys.coreipc.{gates,anchor,netAnchor,wake,netWake,send,sendNet,pumpIncoming,sendSyncRead,title,urlbar,grantPaths,grantPasteboard,registerBlob,registerBlobURL,bindBlob,registerFileBlob,pasteboardChangeCount,pasteboardReadString,pasteboardReadBuffer,pasteboardAllItemInfo,pasteboardTypes,clipboardString,clipboardURL,armActivation,fullscreen,audio,sleepDisabler,haptic,allowMotion,motionEnable,motionStatus,fpsProbe,fpsSet,readGrantTokens,consumeSandboxExtension,consumeGrantedToken,issueSandboxExtension,parseSandboxToken} -- A1 Connection+0x48 freeze/patch/wake CoreIPC sender (parent+Net), bounded incoming pump, fake PendingSyncReply pasteboard reads, blob 0x026d/0x0269 exfil, sandbox extension helpers, and build-aware native-feel helpers (activation timestamp, fullscreen/AudioContext, sleep disabler, haptic, motion auto-allow, experimental FPS probe/set)";
               }
             }
           } catch (eH) {}

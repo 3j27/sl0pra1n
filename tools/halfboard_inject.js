@@ -270,6 +270,7 @@
         if (!out.chainStatus && isDfg) out.chainStatus = "ready";
         out.info = hbSanitizeInfo(info);
         out.stage = (info && info.stage != null) ? String(info.stage) : (isDfg ? "dfg" : "");
+        out.chainKind = isDfg ? "dfg" : "css+brotli";
         try { out.pageTitle = document.title || ""; } catch (e) { out.pageTitle = ""; }
         try { out.href = location.href || ""; } catch (e) { out.href = ""; }
         out.helpers = {
@@ -495,24 +496,20 @@
     }
 
     function hbReadCommpage() {
-      var out = { ok: false, sig: null, user: null, addrUser: null,
-                  kern: null, addrKern: null, method: null, note: null };
-      if (hbIsDfgPage()) {
+      var sys = null;
+      try { sys = window.sys || window.NCSYS || null; } catch (e) { sys = null; }
+      var hasMemmove = !!(sys && typeof sys.memmove === "function");
+      if (hasMemmove) {
+        var leg = hbReadCommpageLegacy(null);
+        if (leg.ok || !hbIsDfgPage()) return leg;
+        /* DFG fallback only when the native memmove path refuses. */
         var dr = hbReadCommpageDirect();
         if (dr.ok) return dr;
-        /* Keep the legacy native path as a fallback, but report why the
-         * direct DFG read failed if both refuse. */
-        var directNote = dr.note;
-        var sysD = null;
-        try { sysD = window.sys || window.NCSYS || null; } catch (e) { sysD = null; }
-        if (!sysD || typeof sysD.memmove !== "function") {
-          out.note = "read64Any commpage read failed: " + String(directNote || "unknown") +
-                     " (sys.memmove unavailable)";
-          return out;
-        }
-        var fallback = hbReadCommpageLegacy(directNote);
-        return fallback;
+        leg.note = (leg.note ? leg.note + "; " : "") +
+                   "read64Any fallback: " + String(dr.note || "unknown");
+        return leg;
       }
+      if (hbIsDfgPage()) return hbReadCommpageDirect();
       return hbReadCommpageLegacy(null);
     }
 
@@ -929,9 +926,31 @@
       return hbPostUrl(url, JSON.stringify(obj == null ? {} : obj),
                        "application/json", false, headers);
     }
-    var HB_CHIP_BY_MODEL = { "iPhone18,4": "A19 Pro" };
+    var HB_CHIP_BY_MODEL = {
+      "iPhone18,4": "A19 Pro",
+      "iPhone19,2": "A20 Pro",
+      "iPhone19,3": "A20 Pro",
+      "iPhone19,7": "A20 Pro",
+      "iPhone19,4": "A20 Pro"
+    };
+    var HB_CHIP_BY_TABLE = {
+      "A20": "A20 Pro",
+      "A19 Pro": "A19 Pro",
+      "A19": "A19",
+      "vPhone Lemon": "A19 Pro",
+      "vPhone Guava": "A19 Pro",
+      "vPhone Olive": "A19"
+    };
+    var HB_OS_BY_BUILD = {
+      "23G83": "26.6.1",
+      "24A437": "27.0",
+      "24A446": "27.0.1",
+      "24A94425": "27.1",
+      "24B156": "27.2.1"
+    };
     function hbParseBuildInfo() {
-      var info = { osVersion: "", osBuild: "", deviceModel: "" };
+      var info = { osVersion: "", osBuild: "", deviceModel: "",
+                   tableKey: "", tableChip: "" };
       var build = null;
       try {
         if (typeof BUILD !== "undefined" && BUILD && typeof BUILD === "object") build = BUILD;
@@ -941,21 +960,38 @@
           if (window.BUILD && typeof window.BUILD === "object") build = window.BUILD;
         } catch (e) {}
       }
-      if (!build) return info;
-      var key = "", source = "", profileKey = "";
-      try { if (build.key != null) key = String(build.key).trim(); } catch (e) {}
+      if (build) {
+        var key = "", source = "", profileKey = "";
+        try { if (build.key != null) key = String(build.key).trim(); } catch (e) {}
+        try {
+          if (build.profile && typeof build.profile === "object" && build.profile.source != null) {
+            source = String(build.profile.source).trim();
+          }
+        } catch (e) {}
+        try { if (build.profileKey != null) profileKey = String(build.profileKey).trim(); } catch (e) {}
+        info.osVersion = key;
+        var hay = source + " " + profileKey;
+        var mb = /\b(\d+[A-Z]\d+[a-z]?)\b/.exec(hay);
+        if (mb) info.osBuild = mb[1];
+        var mm = /\b([A-Za-z]+\d+,\d+)\b/.exec(hay);
+        if (mm) info.deviceModel = mm[1];
+      }
+      /* The DFG stage page has no BUILD object: the same metadata arrives
+         as __ncBuild / __ncTableKey from the native-call glue. */
       try {
-        if (build.profile && typeof build.profile === "object" && build.profile.source != null) {
-          source = String(build.profile.source).trim();
+        if (!info.osBuild && window.__ncBuild != null && String(window.__ncBuild).trim())
+          info.osBuild = String(window.__ncBuild).trim();
+      } catch (eB) {}
+      try {
+        if (window.__ncTableKey != null && String(window.__ncTableKey).trim()) {
+          info.tableKey = String(window.__ncTableKey).trim();
+          var tp = info.tableKey.split("|");
+          if (tp.length === 2) {
+            info.tableChip = tp[0].trim();
+            if (!info.osBuild && tp[1].trim()) info.osBuild = tp[1].trim();
+          }
         }
-      } catch (e) {}
-      try { if (build.profileKey != null) profileKey = String(build.profileKey).trim(); } catch (e) {}
-      info.osVersion = key;
-      var hay = source + " " + profileKey;
-      var mb = /\b(\d+[A-Z]\d+[a-z]?)\b/.exec(source || hay);
-      if (mb) info.osBuild = mb[1];
-      var mm = /\b([A-Za-z]+\d+,\d+)\b/.exec(hay);
-      if (mm) info.deviceModel = mm[1];
+      } catch (eT) {}
       return info;
     }
     function hbGetDeviceInfo() {
@@ -1002,17 +1038,33 @@
           var bi = hbParseBuildInfo();
           var ua = out.userAgent || "";
           var osVersion = bi.osVersion;
-          if (!osVersion) {
-            var mv = /Version\/([0-9]+(?:[._][0-9]+)*)/.exec(ua);
-            if (!mv) mv = /(?:CPU (?:iPhone )?OS|OS)\s+([0-9]+(?:[._][0-9]+)*)/.exec(ua);
-            if (mv) osVersion = mv[1].replace(/_/g, ".");
+          var mv = /Version\/([0-9]+(?:[._][0-9]+)*)/.exec(ua);
+          var mo = /(?:CPU (?:iPhone )?OS|OS)\s+([0-9]+(?:[._][0-9]+)*)/.exec(ua);
+          var verTok = mv ? mv[1].replace(/_/g, ".") : "";
+          var osTok = mo ? mo[1].replace(/_/g, ".") : "";
+          if (!osVersion) osVersion = verTok || osTok;
+          if (verTok && osVersion && verTok.indexOf(osVersion + ".") === 0) osVersion = verTok;
+          if (osTok && osVersion) {
+            var vp = osVersion.split("."), op = osTok.split(".");
+            if (op.length > vp.length && op[0] === vp[0]) osVersion = osTok;
           }
           var osBuild = bi.osBuild;
+          try {
+            var mappedOs = osBuild && Object.prototype.hasOwnProperty.call(HB_OS_BY_BUILD, osBuild)
+              ? HB_OS_BY_BUILD[osBuild] : "";
+            if (mappedOs && (!osVersion || (mappedOs.indexOf(osVersion + ".") === 0 &&
+                mappedOs.split(".").length > osVersion.split(".").length))) {
+              osVersion = mappedOs;
+            }
+          } catch (eOs) {}
           var deviceModel = bi.deviceModel;
           var chip = "";
           try {
             if (deviceModel && Object.prototype.hasOwnProperty.call(HB_CHIP_BY_MODEL, deviceModel)) {
               chip = HB_CHIP_BY_MODEL[deviceModel];
+            } else if (bi.tableChip) {
+              chip = Object.prototype.hasOwnProperty.call(HB_CHIP_BY_TABLE, bi.tableChip)
+                ? HB_CHIP_BY_TABLE[bi.tableChip] : bi.tableChip;
             }
           } catch (e) { chip = ""; }
           var osDisplay = "";
@@ -1101,12 +1153,23 @@
       var s = hbSys(), c = hbCoreIpc();
       var methods = [];
       if (c) { try { methods = Object.keys(c); } catch (e) {} }
+      var build = "", tableKey = "";
+      try { build = String(window.__ncBuild || ""); } catch (eB) {}
+      try { tableKey = String(window.__ncTableKey || ""); } catch (eT) {}
+      var msg = null;
+      if (c && c.names && typeof c.names === "object") {
+        msg = {};
+        var mkeys = ["haptic", "sleepCreate", "sleepDestroy", "fps", "motionRequest"];
+        for (var mi = 0; mi < mkeys.length; mi++) {
+          var mv = c.names[mkeys[mi]];
+          if (typeof mv === "number" && mv >= 0 && mv <= 0xffff) msg[mkeys[mi]] = mv;
+        }
+      }
       if (!hbSysExtrasBuildOk()) {
-        var b = "";
-        try { b = String(window.__ncBuild || ""); } catch (e) {}
         return {
           ok: false, available: false, sysPresent: !!s,
-          methods: [], supported: false, build: b,
+          methods: [], supported: false, build: build, tableKey: tableKey,
+          messages: msg,
           injector: "/tools/sys_extras_inject.js",
           module: "/native-call/sys_extras.js",
           note: hbSysExtrasBuildNote()
@@ -1114,21 +1177,28 @@
       }
       return {
         ok: !!c, available: !!c, sysPresent: !!s,
-        methods: methods,
+        methods: methods, build: build, tableKey: tableKey, messages: msg,
         injector: "/tools/sys_extras_inject.js",
         module: "/native-call/sys_extras.js",
-        note: c ? "window.sys.coreipc present" :
+        note: c ? "window.sys.coreipc present — title/urlbar/clipboard/raw + helpers (armActivation, fullscreen, audio, sleepDisabler, haptic, allowMotion, motionEnable, motionStatus, fpsProbe, fpsSet)" :
           "window.sys.coreipc absent: inject native-call/sys_extras.js (no reload) via tools/sys_extras_inject.js or WebInspector eval"
       };
     }
     /* Whitelisted CoreIPC app helpers. send/sendRaw are explicitly exposed
-       as dangerous raw message sends; no memory writes are exposed here. */
-    var HB_COREIPC_ALLOWED = { title: 1, urlbar: 1, clipboardString: 1, clipboardURL: 2, send: 2, sendRaw: 2 };
+       as dangerous raw message sends; no arbitrary addresses/destinations
+       are accepted by the native-feel helpers (their offsets live in the
+       build table inside sys.coreipc). */
+    var HB_COREIPC_ALLOWED = {
+      title: 1, urlbar: 1, clipboardString: 1, clipboardURL: 2,
+      armActivation: 0, fullscreen: 1, audio: 0, sleepDisabler: 2, haptic: 0,
+      allowMotion: 0, motionEnable: 0, motionStatus: 0, fpsProbe: 0, fpsSet: 1,
+      send: 2, sendRaw: 2
+    };
     function hbCoreIpcCall(method, args) {
       method = String(method == null ? "" : method);
       if (!Object.prototype.hasOwnProperty.call(HB_COREIPC_ALLOWED, method))
         return { ok: false, e: "unsupported-method", method: method,
-                 note: "CoreIPC app allows only title, urlbar, clipboardString, clipboardURL, send, sendRaw" };
+                 note: "CoreIPC app allows only title, urlbar, clipboardString, clipboardURL, armActivation, fullscreen, audio, sleepDisabler, haptic, allowMotion, motionEnable, motionStatus, fpsProbe, fpsSet, send, sendRaw" };
       var maxArgs = HB_COREIPC_ALLOWED[method];
       var a = args == null ? [] : (Array.isArray(args) ? args.slice() : [args]);
       if (a.length > maxArgs)
@@ -1168,10 +1238,58 @@
           return { ok: false, e: "throw", method: method, m: String(eR && eR.message || eR) };
         }
       }
-      for (var i = 0; i < a.length; i++) {
-        if (typeof a[i] !== "string")
+      if (method === "fullscreen") {
+        if (a.length) {
+          if (typeof a[0] !== "string")
+            return { ok: false, e: "args", method: method,
+                     note: "fullscreen selector must be a string" };
+          var sel = a[0].trim();
+          if (!sel.length || sel.indexOf("\0") >= 0 || sel.length > 256)
+            return { ok: false, e: "args", method: method,
+                     note: "fullscreen selector must be a non-empty string without NUL (max 256)" };
+          a[0] = sel;
+        }
+      } else if (method === "sleepDisabler") {
+        var on = a.length ? String(a[0]) : "";
+        if (on !== "on" && on !== "off")
           return { ok: false, e: "args", method: method,
-                   note: "argument " + (i + 1) + " must be a string" };
+                   note: "sleepDisabler argument 1 must be \"on\" or \"off\"" };
+        a[0] = on;
+        if (a.length > 1) {
+          if (typeof a[1] !== "string")
+            return { ok: false, e: "args", method: method,
+                     note: "sleepDisabler reason must be a string" };
+          if (a[1].indexOf("\0") >= 0 || a[1].length > 256)
+            return { ok: false, e: "args", method: method,
+                     note: "sleepDisabler reason must be <= 256 chars without NUL" };
+          if (on === "on" && !a[1].trim())
+            return { ok: false, e: "args", method: method,
+                     note: "sleepDisabler reason is required when on" };
+        } else if (on === "on") {
+          return { ok: false, e: "args", method: method,
+                   note: "sleepDisabler reason is required when on" };
+        }
+      } else if (method === "fpsSet") {
+        if (!a.length)
+          return { ok: false, e: "args", method: method,
+                   note: "fpsSet requires an integer 1..240" };
+        var rawN = a[0], n = null;
+        if (typeof rawN === "number") n = rawN;
+        else if (typeof rawN === "string") {
+          var sN = rawN.trim();
+          if (/^0x[0-9a-f]+$/i.test(sN)) n = Number(BigInt(sN));
+          else if (/^\d+$/.test(sN)) n = Number(sN);
+        }
+        if (n === null || !isFinite(n) || Math.floor(n) !== n || n < 1 || n > 240)
+          return { ok: false, e: "args", method: method,
+                   note: "fpsSet requires an integer 1..240" };
+        a[0] = n;
+      } else {
+        for (var i = 0; i < a.length; i++) {
+          if (typeof a[i] !== "string")
+            return { ok: false, e: "args", method: method,
+                     note: "argument " + (i + 1) + " must be a string" };
+        }
       }
       if (method === "urlbar") {
         var u = a.length ? a[0] : "";
@@ -1277,9 +1395,26 @@
       }
       return keys;
     }
+    function hbLegacyGrantUnsupported() {
+      try {
+        var b = String(window.__ncBuild || "");
+        var k = String(window.__ncTableKey || "");
+        if (/24B156/.test(b) || /\|?24B156/.test(k)) return true;
+        var ua = String((window.navigator && window.navigator.userAgent) || "");
+        var m = /(?:CPU (?:iPhone )?OS|OS)\s+([0-9]+)[._]([0-9]+)/.exec(ua);
+        if (m && (Number(m[1]) > 27 || (Number(m[1]) === 27 && Number(m[2]) >= 2))) return true;
+      } catch (e) {}
+      return false;
+    }
     function hbGrantSandboxExtension(paths, opts) {
       opts = opts || {};
       return new Promise(function (resolve) {
+        if (hbLegacyGrantUnsupported()) {
+          resolve({ ok: false, e: "unsupported-os", grant: null, tokens: null,
+                    consumed: [],
+                    note: "CVE-2026-113897 (CoreIPC 0x0c01 grant) is fixed in iOS 27.2+; requires iOS 27.0/27.0.1" });
+          return;
+        }
         var c = hbCoreIpc();
         if (!c || typeof c.grantPaths !== "function") {
           resolve({ ok: false, e: "unsupported", grant: null, tokens: null,

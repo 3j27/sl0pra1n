@@ -218,6 +218,13 @@ function makeWorld(opts) {
     }
   }
   const TBX = opts.table || (opts.tableKey ? MOD.BUILD_TABLES[opts.tableKey] : MOD);
+  const MSGX = Object.assign({
+    title: 0x0baf, urlbar: 0x0bb3, sameDocViaJS: 0x0bb4, grantPaths: 0x0c01,
+    clipboardString: 0x0f3f, clipboardURL: 0x0f40,
+    pasteboardChangeCount: 0x11b3, pasteboardStringForType: 0x11b7,
+    pasteboardReadBuffer: 0x11bc, pasteboardAllItemInfo: 0x11ae,
+    pasteboardTypes: 0x11b9
+  }, TBX.COREIPC_MSG || {});
   const B2X = TBX.B2_ADDR, CIX = TBX.COREIPC_ADDR;
   for (const k of Object.keys(B2X)) seedSpec(k, B2X[k]);
   for (const k of Object.keys(CIX)) {
@@ -462,7 +469,34 @@ function makeWorld(opts) {
   setQ(impl + 8n, wpBase);
   setQ(webPage + 0x30n, PAGE_ID);
   setQ(webPage + 0x38n, page);
-  setQ(0x1e49e7610n + S, wp);
+  /* native-feel field mocks (same offsets for 24A437/24B156) */
+  const nfDocLoader = 0x160013000n;
+  const nfSettings = 0x160014000n;
+  const nfDA = 0x160015000n;
+  const nfWinCell = 0x140001000n, nfUA = 0x140002000n,
+        nfNavImpl = 0x140003000n, nfNav = 0x140004000n,
+        nfWinImpl = 0x140005000n, nfWinObj = 0x140006000n,
+        nfPerfCell = 0x140007000n, nfPerf = 0x140008000n;
+  setQ(frame + 0xe8n, docPtr);
+  setQ(frame + 0xd8n, Cframe);
+  setQ(Cframe + 0x60n, nfDocLoader);
+  setQ(nfDocLoader + 0xe08n, 2n);
+  setQ(page + 0x90n, nfSettings);
+  setQ(nfSettings + 0x2d8n, 1n << 18n);
+  writeBytesRAM(page + 0x128n,
+    new Uint8Array([0x34, 0x12, 0, 0, 60, 0, 0, 0, 1, 0, 0, 0]));
+  setQ(webPage + 0x48n, nfDA);
+  setQ(nfDA + 0x20n, 0x9999n);
+  setQ(nfWinCell + 0x18n, nfUA);
+  setQ(nfUA + 0x8n, nfNavImpl);
+  setQ(nfNavImpl + 0x8n, nfNav);
+  setQ(nfNav + 0x40n, nfWinImpl);
+  setQ(nfWinImpl + 0x8n, nfWinObj);
+  setQ(nfWinObj + 0x320n, 0x7ff0000000000000n);
+  setQ(nfWinObj + 0x340n, 0n);
+  setQ(nfPerfCell + 0x18n, nfPerf);
+  setQ(nfPerf + 0x80n, bits(100.0));
+  setQ((TBX.WEBPROCESS_GLOBAL != null ? BigInt(TBX.WEBPROCESS_GLOBAL) : 0x1e49e7610n) + S, wp);
   setQ(wp + 0x28n, conn);
   setQ(conn + 8n, wp);
   setByte(conn + 0x21n, 1);
@@ -575,12 +609,13 @@ function makeWorld(opts) {
     bodyba3[2] = 0xa3; bodyba3[3] = 0x0b;
     const bulky = !!(opts && opts.bulkOol);
     const bodybb4 = new Uint8Array(bulky ? 0x26d0 : 0x656);
-    bodybb4[2] = 0xb4; bodybb4[3] = 0x0b;
+    const viaJS = MSGX.sameDocViaJS;
+    bodybb4[2] = viaJS & 0xff; bodybb4[3] = (viaJS >> 8) & 0xff;
     for (let i = 16; i < bodybb4.length; i++) bodybb4[i] = (i * 7) & 0xff;
     const pad = [0x91, 0x92, 0x93, 0x94, 0x95, 0x96];
     for (let i = 0; i < 3; i++) queueAppend(makeEncoder(0x985, PAGE_ID, body985, false, pad));
     queueAppend(makeEncoder(0xba3, PAGE_ID, bodyba3, false, pad));
-    queueAppend(makeEncoder(0xbb4, PAGE_ID, bodybb4, true, pad, bulky ? 0x26d0 : 0));
+    queueAppend(makeEncoder(viaJS, PAGE_ID, bodybb4, true, pad, bulky ? 0x26d0 : 0));
   }
 
   function drainNetQueue() {
@@ -662,21 +697,21 @@ function makeWorld(opts) {
   }
   function mockReplyPayload(name) {
     const pb = kernel.pasteboard || {};
-    if (name === 0x11b3) {
+    if (name === MSGX.pasteboardChangeCount) {
       const out = [];
       let v = BigInt(pb.changeCount || 0);
       for (let i = 0; i < 8; i++) { out.push(Number(v & 0xffn)); v >>= 8n; }
       return out;
     }
-    if (name === 0x11b7) { const out = []; pushMockString(out, pb.string == null ? '' : pb.string); return out; }
-    if (name === 0x11b9) { const out = []; pushMockVecStr(out, pb.types || []); return out; }
-    if (name === 0x11bc) {
+    if (name === MSGX.pasteboardStringForType) { const out = []; pushMockString(out, pb.string == null ? '' : pb.string); return out; }
+    if (name === MSGX.pasteboardTypes) { const out = []; pushMockVecStr(out, pb.types || []); return out; }
+    if (name === MSGX.pasteboardReadBuffer) {
       const h = String(pb.bufferHex || '');
       const out = [];
       for (let i = 0; i + 1 < h.length; i += 2) out.push(parseInt(h.substr(i, 2), 16));
       return out;
     }
-    if (name === 0x11ae) {
+    if (name === MSGX.pasteboardAllItemInfo) {
       const ii = pb.itemInfo || { present: false, items: [] };
       if (!ii.present) return [0];
       const out = [1];
@@ -744,6 +779,38 @@ function makeWorld(opts) {
     replaceState: function () { appendBenign(); },
     pushState: function () { appendBenign(); }
   };
+  const nfListeners = {};
+  const nfUserActivation = { __cell: nfWinCell };
+  Object.defineProperty(nfUserActivation, "isActive", {
+    get: function () {
+      const q = readQAny(nfWinObj + 0x320n);
+      return q !== 0x7ff0000000000000n && q !== 0xfff0000000000000n;
+    },
+    enumerable: true
+  });
+  const nfPerfObj = { __cell: nfPerfCell, now: function () { return 250; } };
+  const nfDocEl = {
+    requestFullscreen: function () {
+      document.fullscreenElement = nfDocEl;
+    }
+  };
+  const nfBodyEl = {
+    requestFullscreen: function () {
+      document.fullscreenElement = nfBodyEl;
+    }
+  };
+  document.querySelector = function (sel) {
+    return sel === 'body' ? nfBodyEl : (sel === 'html' ? nfDocEl : null);
+  };
+  document.documentElement = nfDocEl;
+  document.fullscreenElement = null;
+  document.visibilityState = 'visible';
+  function MockAudioContext(o) {
+    this.opts = o || {};
+    this.state = 'running';
+    this.sampleRate = 48000;
+    this.resume = function () { this.state = 'running'; };
+  }
   const win = {
     __pg: { g: 1, S: S, pf: PF, Tb: 0x1700100n, T: 0x1700200n },
     __rr: R, read64Any: R, write64Any: write64Any, addrof: addrof,
@@ -774,7 +841,14 @@ function makeWorld(opts) {
       }
     },
     fetch: function () { appendBenignNet(); return Promise.resolve({ ok: true }); },
-    navigator: { sendBeacon: function () { appendBenignNet(); return true; } },
+    navigator: {
+      sendBeacon: function () { appendBenignNet(); return true; },
+      userActivation: nfUserActivation
+    },
+    performance: nfPerfObj,
+    addEventListener: function (type, fn) { nfListeners[type] = fn; },
+    DeviceMotionEvent: { requestPermission: function () { return Promise.resolve('granted'); } },
+    AudioContext: MockAudioContext,
     XMLHttpRequest: function () {
       this.status = 200;
       this.open = function (method, url, asyncFlag) { this._async = asyncFlag !== false; };
@@ -837,6 +911,8 @@ function makeWorld(opts) {
     writeStr: writeStr, readStr: readStr,
     HB: HB, BUF: BUF, PAGE_ID: PAGE_ID, FRAME_ID: FRAME_ID,
     conn: conn, webPage: webPage, docPtr: docPtr,
+    nfWinObj: nfWinObj, nfDocLoader: nfDocLoader, nfListeners: nfListeners,
+    nfBodyEl: nfBodyEl, nfDocEl: nfDocEl,
     netObj: netObj, netConn: netConn, pendingBuf: pendingBuf,
     makeEncoder: makeEncoder, queueAppend: queueAppend,
     addIncoming: addIncoming, drainNetQueue: drainNetQueue,
@@ -1937,6 +2013,201 @@ function bytesOfHex(h) {
      MOD.buildChoice({ __ncTableKey: 'vPhone Lemon|24A446' }).ok === false &&
      MOD.buildChoice({ __ncTableKey: 'A20|24B156', __ncSysExtrasSupported: false }).ok === false,
      'unsupported keys and explicit unsupported flag fail closed');
+}
+
+/* ---- 26b. 24B156 CoreIPC message IDs + 24A94425 pasteboard IDs --------- */
+{
+  const w = makeWorld({ tableKey: 'A20|24B156' });
+  const n = w.sys.coreipc.names;
+  ok(n.title === 0x0bb7 && n.urlbar === 0x0bbb && n.sameDocViaJS === 0x0bbc &&
+     n.clipboardString === 0x0f45 && n.clipboardURL === 0x0f46 &&
+     n.grantPaths === null && n.pasteboardChangeCount === 0x11bf,
+     '24B156 CoreIPC names carry per-build message IDs', JSON.stringify(n));
+  const dryT = w.sys.coreipc.title('T', { dry: true });
+  ok(dryT.ok === true && dryT.dry === true && dryT.name === '0xbb7' &&
+     dryT.bodyHex === hex(MOD.recipes.title(0x43n, 0x200000005n, 'T', 0x0bb7)),
+     '24B156 title dry builds 0xbb7 body with per-build header');
+  const dryU = w.sys.coreipc.urlbar('https://sl0p.ra1n', { dry: true });
+  ok(dryU.ok === true && dryU.name === '0xbbb' &&
+     dryU.bodyHex === hex(MOD.recipes.urlbar(0x43n, 0x200000005n, 'https://sl0p.ra1n', 0, 0x0bbb)),
+     '24B156 urlbar dry builds 0xbbb body');
+  const expT = MOD.recipes.title(0x43n, 0x200000005n, 'T24', 0x0bb7);
+  const rt = w.sys.coreipc.title('T24', { preWake: false });
+  ok(rt.ok === true && rt.delivered === true && rt.patch.name === '0xbb7' &&
+     rt.candidate.origName === '0xbbc' &&
+     w.kernel.sent.some((m) => m.name === 0x0bb7 && m.size === expT.length &&
+       hex(m.body) === hex(expT)),
+     '24B156 title send patches the 0xbbc ViaJS encoder to 0xbb7',
+     JSON.stringify({ ok: rt.ok, e: rt.e, patch: rt.patch && rt.patch.name,
+       cand: rt.candidate && rt.candidate.origName }));
+  const w2 = makeWorld({ tableKey: 'A20|24B156' });
+  const expU = MOD.recipes.urlbar(0x43n, 0x200000005n, 'https://sl0p.ra1n', 0, 0x0bbb);
+  const ru = w2.sys.coreipc.urlbar('https://sl0p.ra1n', { preWake: false });
+  ok(ru.ok === true && ru.patch.name === '0xbbb' &&
+     w2.kernel.sent.some((m) => m.name === 0x0bbb && m.size === expU.length &&
+       hex(m.body) === hex(expU)),
+     '24B156 urlbar send patches ViaJS encoder to 0xbbb',
+     JSON.stringify({ ok: ru.ok, e: ru.e, patch: ru.patch && ru.patch.name }));
+  const w3 = makeWorld({ tableKey: 'A20|24B156' });
+  const expC = MOD.recipes.clipboardString(0n, 'public.utf8-plain-text', 'CLIP', 'general', 0x0f45);
+  const rc = w3.sys.coreipc.clipboardString('CLIP', { preWake: false });
+  ok(rc.ok === true && rc.patch.name === '0xf45' &&
+     w3.kernel.sent.some((m) => m.name === 0x0f45 && m.size === expC.length &&
+       hex(m.body) === hex(expC)),
+     '24B156 clipboardString uses 0x0f45',
+     JSON.stringify({ ok: rc.ok, e: rc.e, patch: rc.patch && rc.patch.name }));
+  const w4 = makeWorld({ tableKey: 'A20|24B156' });
+  const cu = w4.sys.coreipc.clipboardURL('https://sl0p.ra1n', 'sl0p', { preWake: false });
+  ok(cu.ok === true && cu.patch.name === '0xf46' &&
+     w4.kernel.sent.some((m) => m.name === 0x0f46 &&
+       hex(m.body) === hex(MOD.recipes.clipboardURL(0n, 'https://sl0p.ra1n', 'sl0p', 'general', 0x0f46))),
+     '24B156 clipboardURL uses 0x0f46',
+     JSON.stringify({ ok: cu.ok, e: cu.e, patch: cu.patch && cu.patch.name }));
+  const w5 = makeWorld({ tableKey: 'A20|24B156' });
+  const rg = w5.sys.coreipc.grantPaths(['/'], { preWake: false });
+  ok(rg.ok === false && rg.e === 'unsupported-message' && rg.key === 'grantPaths' &&
+     w5.kernel.wakes === 0 && w5.kernel.sent.length === 0 &&
+     w5.getByte(w5.conn + 0x48n) === 1,
+     '24B156 grantPaths fails closed (PropagateDragAndDrop removed)');
+  const w6 = makeWorld({ tableKey: 'A20|24B156' });
+  w6.win.history.replaceState = function () {
+    const body = new Uint8Array(16); body[2] = 0xb4; body[3] = 0x0b;
+    const enc = w6.makeEncoder(0xbb4, w6.PAGE_ID, body, false, [1, 2, 3, 4, 5, 6]);
+    w6.queueAppend(enc);
+  };
+  const rw = w6.sys.coreipc.title('WRONG', { preWake: false });
+  ok(rw.ok === false && rw.e === 'candidate' && rw.want === '0xbbc' &&
+     !w6.kernel.sent.some((m) => m.name === 0x0bb7) &&
+     w6.getByte(w6.conn + 0x48n) === 1,
+     '24B156 wrong queued message name fails before patch/wake',
+     JSON.stringify({ ok: rw.ok, e: rw.e, want: rw.want, names: rw.names }));
+  const w7 = makeWorld({ tableKey: 'A20|24A94425' });
+  const cu7 = w7.sys.coreipc.clipboardURL('https://sl0p.ra1n', 'sl0p', { preWake: false });
+  ok(w7.sys.coreipc.names.clipboardURL === 0x0f43 &&
+     cu7.ok === true && cu7.patch.name === '0xf43',
+     '24A94425 clipboardURL uses 0x0f43');
+  const w8 = makeWorld({ tableKey: 'A19|24B156' });
+  const ru8 = w8.sys.coreipc.urlbar('https://sl0p.ra1n', { preWake: false });
+  ok(w8.sys.coreipc.names.urlbar === 0x0bbb && ru8.ok === true &&
+     ru8.patch.name === '0xbbb', 'A19|24B156 also uses 24B156 urlbar 0xbbb');
+}
+
+/* ---- 26b. native-feel helpers (24A437 + 24B156) ------------------------- */
+{
+  const w = makeWorld();
+  const c = w.sys.coreipc;
+  ok(c.names.haptic === 0x0bfb && c.names.sleepCreate === 0x0b8c &&
+     c.names.sleepDestroy === 0x0b90 && c.names.fps === 0x0771 &&
+     typeof c.armActivation === 'function' && typeof c.fullscreen === 'function' &&
+     typeof c.audio === 'function' && typeof c.sleepDisabler === 'function' &&
+     typeof c.haptic === 'function' && typeof c.allowMotion === 'function' &&
+     typeof c.motionEnable === 'function' && typeof c.motionStatus === 'function' &&
+     typeof c.fpsProbe === 'function' && typeof c.fpsSet === 'function',
+     '24A437 native-feel methods + message IDs exposed on sys.coreipc');
+
+  const arm = c.armActivation();
+  const tsQ = w.getQ(w.nfWinObj + 0x320n);
+  ok(arm.ok === true && arm.active === true && arm.build === '24A437' &&
+     arm.oldTs === '0x7ff0000000000000' && tsQ !== 0x7ff0000000000000n &&
+     w.getQ(w.nfWinObj + 0x340n) === 0x0101n &&
+     w.win.navigator.userActivation.isActive === true,
+     'armActivation writes monotonic timestamp + sticky bytes and flips oracle',
+     JSON.stringify(arm));
+
+  const fs = c.fullscreen('body');
+  ok(fs && fs.ok === true && fs.fullscreenElement === true && fs.arm &&
+     fs.arm.ok === true && w.win.document.fullscreenElement === w.nfBodyEl,
+     'fullscreen(body) arms activation and requests fullscreen', JSON.stringify(fs));
+  const fsBad = c.fullscreen('#nope');
+  ok(fsBad && fsBad.ok === false && fsBad.e === 'not-found',
+     'fullscreen unknown selector fails closed', JSON.stringify(fsBad));
+
+  const au = c.audio();
+  ok(au && au.ok === true && au.state === 'running' && au.sampleRate === 48000,
+     'audio() arms activation and reports running AudioContext', JSON.stringify({ ok: au && au.ok, e: au && au.e, state: au && au.state }));
+
+  const hap1 = c.haptic({ preWake: false });
+  const hap2 = c.haptic({ preWake: false });
+  const hs = w.kernel.sent.find((m) => m.name === 0x0bfb);
+  ok(hap1.ok === true && !!hs && hs.dest === 0x43n && hs.size === 16 &&
+     hex(hs.body) === hex(MOD.recipes.haptic(0x43n, 0x0bfb)) &&
+     hap2.ok === true && hap2.rateLimited === true,
+     'haptic sends empty 0x0bfb to pageID and rate-limits repeats',
+     JSON.stringify({ h1: hap1.ok, e1: hap1.e, h2: hap2, hs: !!hs }));
+
+  const slOn = c.sleepDisabler('on', 'test reason', { preWake: false });
+  const slAgain = c.sleepDisabler('on', 'test reason', { preWake: false });
+  const slId = slOn.id ? BigInt(slOn.id) : 0n;
+  const sc = w.kernel.sent.find((m) => m.name === 0x0b8c);
+  const slOff = c.sleepDisabler('off', null, { preWake: false });
+  const sd = w.kernel.sent.find((m) => m.name === 0x0b90);
+  ok(slOn.ok === true && slOn.active === true && slId !== 0n &&
+     slAgain.ok === true && slAgain.already === true &&
+     !!sc && sc.dest === 0x43n &&
+     hex(sc.body) === hex(MOD.recipes.sleepCreate(0x43n, slId, 'test reason', true, 0x0b8c)) &&
+     slOff.ok === true && slOff.active === false &&
+     !!sd && hex(sd.body) === hex(MOD.recipes.sleepDestroy(0x43n, slId, 0x0b90)),
+     'sleepDisabler creates 0x0b8c with id/reason/display and destroys same id',
+     JSON.stringify({ on: slOn.ok, again: slAgain.already, off: slOff.ok, sc: !!sc, sd: !!sd }));
+
+  const am = c.allowMotion();
+  ok(am.ok === true && am.oldState === 2 && am.state === 0 &&
+     w.getByte(w.nfDocLoader + 0xe08n) === 0,
+     'allowMotion RMWs DocumentLoader+0xe08 byte to Granted(0)', JSON.stringify(am));
+  const me = c.motionEnable();
+  if (w.nfListeners.devicemotion)
+    w.nfListeners.devicemotion({ accelerationIncludingGravity: { x: 1, y: 2, z: 3 }, interval: 16 });
+  const ms = c.motionStatus();
+  ok(me.ok === true && me.listening === true && ms.ok === true &&
+     ms.events === 1 && ms.last && ms.last.x === 1 && ms.last.y === 2 && ms.last.z === 3,
+     'motionEnable attaches listener and motionStatus reports events', JSON.stringify({ me: me.ok, e: me.e, ms }));
+
+  const fp = c.fpsProbe();
+  ok(fp.ok === true && fp.build === '24A437' && fp.displayID === 0x1234 &&
+     fp.nominalFPS === 60 && fp.engaged === 1 && fp.near60 === true,
+     'fpsProbe reads Page displayID/nominal/engaged/settings near-60 bit', JSON.stringify(fp));
+  const fs120 = c.fpsSet(120, { preWake: false });
+  const fmsg = w.kernel.sent.find((m) => m.name === 0x0771);
+  ok(fs120.ok === true && fs120.drawingAreaID === '0x9999' && fs120.fps === 120 &&
+     !!fmsg && fmsg.dest === 0x9999n && fmsg.size === 20 &&
+     hex(fmsg.body) === hex(MOD.recipes.fps(0x9999n, 120, 0x0771)) &&
+     fs120.r && fs120.r.base && fs120.r.base.targetDest === '0x9999',
+     'fpsSet sends 0x0771 to DrawingAreaIdentifier via targetDest',
+     JSON.stringify({ ok: fs120.ok, e: fs120.e, da: fs120.drawingAreaID, fmsg: !!fmsg }));
+  const fsBadFps = c.fpsSet(999, { preWake: false });
+  ok(fsBadFps.ok === false && fsBadFps.e === 'arg', 'fpsSet rejects out-of-range fps');
+
+  const wb = makeWorld({ tableKey: 'A20|24B156' });
+  const cb = wb.sys.coreipc;
+  const hb = cb.haptic({ preWake: false });
+  const hbs = wb.kernel.sent.find((m) => m.name === 0x0c03);
+  const sbOn = cb.sleepDisabler('on', 'b156 reason', { preWake: false });
+  const sbId = sbOn.id ? BigInt(sbOn.id) : 0n;
+  const sbc = wb.kernel.sent.find((m) => m.name === 0x0b94);
+  const sbOff = cb.sleepDisabler('off', null, { preWake: false });
+  const sbd = wb.kernel.sent.find((m) => m.name === 0x0b98);
+  const fpb = cb.fpsProbe();
+  const fsb = cb.fpsSet(60, { preWake: false });
+  const fmb = wb.kernel.sent.find((m) => m.name === 0x0778);
+  ok(cb.names.haptic === 0x0c03 && cb.names.sleepCreate === 0x0b94 &&
+     cb.names.sleepDestroy === 0x0b98 && cb.names.fps === 0x0778 &&
+     hb.ok === true && !!hbs &&
+     hex(hbs.body) === hex(MOD.recipes.haptic(0x43n, 0x0c03)) &&
+     sbOn.ok === true && !!sbc &&
+     hex(sbc.body) === hex(MOD.recipes.sleepCreate(0x43n, sbId, 'b156 reason', true, 0x0b94)) &&
+     sbOff.ok === true && !!sbd &&
+     hex(sbd.body) === hex(MOD.recipes.sleepDestroy(0x43n, sbId, 0x0b98)) &&
+     fpb.ok === true && fpb.build === '24B156' &&
+     fsb.ok === true && !!fmb && fmb.dest === 0x9999n &&
+     hex(fmb.body) === hex(MOD.recipes.fps(0x9999n, 60, 0x0778)),
+     '24B156 uses shifted native-feel message IDs (0x0c03/0x0b94/0x0b98/0x0778)',
+     JSON.stringify({ names: cb.names, hb: hb.ok, sb: sbOn.ok, fsb: fsb.ok, e: fsb.e }));
+
+  const w446 = makeWorld({ tableKey: 'A20|24A446' });
+  const arm446 = w446.sys.coreipc.armActivation();
+  ok(arm446.ok === false && arm446.e === 'unsupported-build',
+     'build without NATIVE_FEEL offsets fails closed for ARW helpers',
+     JSON.stringify(arm446));
 }
 
 /* ---- 27. every registered table passes its own mock gates ---------------- */

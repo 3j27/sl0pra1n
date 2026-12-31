@@ -729,25 +729,61 @@ function standaloneHarness() {
         await closeApp();
 
         // CoreIPC app (standalone demo is honest/disabled, no auto-send)
+        var braveUaApplied = false;
+        try {
+          Object.defineProperty(iw.navigator, 'userAgent', {
+            value: 'Mozilla/5.0 (iPhone; CPU iPhone OS 27_2_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Brave/1 Mobile/15E148 Safari/604.1',
+            configurable: true
+          });
+          braveUaApplied = true;
+        } catch (eBraveUa) {}
         appBtn('coreipc').click(); await sleep(200);
         check(appOpen() && d.getElementById('appTitle').textContent === 'CoreIPC', 'coreipc opened');
+        check(braveUaApplied && !!d.getElementById('cipcBraveNote') &&
+              /Does not work in Brave/.test(d.getElementById('cipcBraveNote').textContent) &&
+              /filters cross-origin same-document URL changes/.test(d.getElementById('cipcBraveNote').textContent) &&
+              /Set Title and clipboard still work/.test(d.getElementById('cipcBraveNote').textContent),
+              'coreipc shows dynamic Brave URL-bar warning with reason and title/clipboard caveat',
+              d.getElementById('cipcBraveNote') && d.getElementById('cipcBraveNote').textContent);
+        try { delete iw.navigator.userAgent; } catch (eBraveDel) {}
+        var nfIdsStandalone = ['cipcHaptic','cipcSleepToggle','cipcFullscreen',
+          'cipcAudio','cipcMotion'];
+        var nfAllDisabled = nfIdsStandalone.every(function(id){
+          var b = d.getElementById(id); return !!b && b.disabled;
+        });
         check(d.getElementById('cipcBadge').textContent === 'DEMO' &&
               d.getElementById('cipcSendUrl').disabled && d.getElementById('cipcSendTitle').disabled &&
               d.getElementById('cipcSendClipStr').disabled && d.getElementById('cipcSendClipUrl').disabled &&
-              d.getElementById('cipcSendRaw').disabled && d.getElementById('cipcSendMsg').disabled,
-              'coreipc standalone demo disabled');
+              d.getElementById('cipcSendRaw').disabled && d.getElementById('cipcSendMsg').disabled &&
+              nfAllDisabled,
+              'coreipc standalone demo disabled (incl native-feel cards)');
         check(d.getElementById('cipcStatus').textContent.indexOf('Standalone demo') >= 0 &&
               d.getElementById('cipcStatus').textContent.indexOf('native-call/sys_extras.js') >= 0,
               'coreipc standalone hints sys_extras injection', d.getElementById('cipcStatus').textContent);
+        var styleTxt = iw.document.querySelector('style') ? iw.document.querySelector('style').textContent : '';
+        check(styleTxt.indexOf('.switch-row .switch::after') >= 0 &&
+              styleTxt.indexOf('input[type="checkbox"]:checked + .switch') >= 0 &&
+              !!d.getElementById('cipcSleepToggle'),
+              'coreipc Keep screen awake uses iOS-style slider switch CSS');
         check(/No message sent/.test(d.getElementById('cipcResult').textContent) &&
               /No message sent yet/.test(d.getElementById('cipcLast').textContent),
               'coreipc standalone honest no-send result');
-        check(d.getElementById('cipcUrl').value === 'https://example.com/' &&
+        var nfStandaloneText = d.getElementById('appContent').textContent;
+        check(d.getElementById('cipcUrl').value === 'https://sl0p.ra1n' &&
               d.getElementById('cipcSendUrl').textContent.indexOf('0x0bb3') >= 0 &&
               d.getElementById('cipcSendTitle').textContent.indexOf('0x0baf') >= 0 &&
               d.getElementById('cipcSendClipStr').textContent.indexOf('0x0f3f') >= 0 &&
-              d.getElementById('cipcSendClipUrl').textContent.indexOf('0x0f40') >= 0,
-              'coreipc lead Set URL default + button labels');
+              d.getElementById('cipcSendClipUrl').textContent.indexOf('0x0f40') >= 0 &&
+              d.getElementById('cipcHaptic').textContent.indexOf('0x0bfb') >= 0 &&
+              nfStandaloneText.indexOf('0x0bfb') >= 0 && nfStandaloneText.indexOf('0x0c03') < 0 &&
+              nfStandaloneText.indexOf('0x0b8c') >= 0 && nfStandaloneText.indexOf('0x0b94') < 0 &&
+              nfStandaloneText.indexOf('0x0b90') >= 0 && nfStandaloneText.indexOf('0x0b98') < 0 &&
+              nfStandaloneText.indexOf('0x0771') < 0 && nfStandaloneText.indexOf('0x0778') < 0 &&
+              !/120 Hz/.test(nfStandaloneText) &&
+              !d.getElementById('cipcFpsProbe') && !d.getElementById('cipcFpsSet') &&
+              nfStandaloneText.indexOf('Keep screen awake') >= 0 &&
+              !d.getElementById('cipcArm') && !d.getElementById('cipcSleepOn') && !d.getElementById('cipcSleepOff'),
+              'coreipc lead Set URL default + separate haptic/sleep sections, single actual IDs, 120 Hz section commented out');
         check(!/side effects, not navigation/i.test(d.getElementById('appContent').textContent) &&
               !/Nothing is sent until you press a button/i.test(d.getElementById('appContent').textContent),
               'coreipc omits the side-effects paragraph');
@@ -821,6 +857,7 @@ gate S=0x1b7a4000 = 73633792 (slide) Tb=0x1710e2ca8</div>
 <button id="nc8x-load-browser" style="display:inline-flex">Load Browser</button>
 <script>
 window.__log = ["PARSED prims-portable-15 stubs=0/37 status=ready", "build ok -- pool decode next", "pl/restored", "CHAIN COMPLETED"];
+window.__autoCoreIpcUrlEnabled = true; /* opt in to test the 5s auto URL timer */
 window.w18ready = true; window.w18status = "held";
 window.__w18LiveState = { available: true, state: "connected", connected: true, attempt: 0,
   stateSince: Date.now() - 5000, connectedSince: Date.now() - 5000, lastRxAt: Date.now(),
@@ -907,6 +944,7 @@ window.sys = {
 };
 window.__coreipcCalls = [];
 window.__coreipcFake = {
+  names: { haptic: 0x0bfb, sleepCreate: 0x0b8c, sleepDestroy: 0x0b90, fps: 0x0771, motionRequest: 0x0c49 },
   title: function(text){
     window.__coreipcCalls.push({ m: "title", args: Array.prototype.slice.call(arguments) });
     if (text === "FAILME") return { ok: false, e: "gate", note: "simulated gate closed", delivered: false };
@@ -931,6 +969,46 @@ window.__coreipcFake = {
   sendRaw: function(msg, opts){
     window.__coreipcCalls.push({ m: "sendRaw", args: Array.prototype.slice.call(arguments), msg: msg, opts: opts });
     return { ok: true, name: msg && msg.name || "raw", delivered: true, sendAttempts: 1, wake: { ok: true }, dry: !!(opts && opts.dry) };
+  },
+  armActivation: function(){
+    window.__coreipcCalls.push({ m: "armActivation", args: Array.prototype.slice.call(arguments) });
+    return { ok: true, active: true, build: "24A437", win: "0x140006000" };
+  },
+  fullscreen: function(sel){
+    window.__coreipcCalls.push({ m: "fullscreen", args: Array.prototype.slice.call(arguments) });
+    return Promise.resolve({ ok: true, fullscreenElement: true, sel: sel });
+  },
+  audio: function(){
+    window.__coreipcCalls.push({ m: "audio", args: Array.prototype.slice.call(arguments) });
+    return { ok: true, state: "running", sampleRate: 48000 };
+  },
+  sleepDisabler: function(on, reason){
+    window.__coreipcCalls.push({ m: "sleepDisabler", args: Array.prototype.slice.call(arguments) });
+    return { ok: true, id: "0xabc123", active: on === "on", reason: reason || null };
+  },
+  haptic: function(){
+    window.__coreipcCalls.push({ m: "haptic", args: Array.prototype.slice.call(arguments) });
+    return { ok: true, name: "0x0bfb", delivered: true };
+  },
+  allowMotion: function(){
+    window.__coreipcCalls.push({ m: "allowMotion", args: Array.prototype.slice.call(arguments) });
+    return { ok: true, oldState: 2 };
+  },
+  motionEnable: function(){
+    window.__coreipcCalls.push({ m: "motionEnable", args: Array.prototype.slice.call(arguments) });
+    return { ok: true, listening: true, events: 0, permission: "granted" };
+  },
+  motionStatus: function(){
+    window.__coreipcCalls.push({ m: "motionStatus", args: Array.prototype.slice.call(arguments) });
+    return { ok: true, listening: true, events: 2, permission: "granted", last: { x: 1, y: 2, z: 3 } };
+  },
+  fpsProbe: function(){
+    window.__coreipcCalls.push({ m: "fpsProbe", args: Array.prototype.slice.call(arguments) });
+    return { ok: true, build: "24A437", nominalFPS: 60, engaged: 1, near60: true };
+  },
+  fpsSet: function(n){
+    window.__coreipcCalls.push({ m: "fpsSet", args: Array.prototype.slice.call(arguments) });
+    return { ok: true, fps: n, experimental: true };
   }
 };
 Object.defineProperty(window.sys, "coreipc", { value: window.__coreipcFake, enumerable: false, configurable: true, writable: true });
@@ -1651,11 +1729,37 @@ document.execCommand = function(cmd){
       window.__coreipcCalls.length = 0;
       appBtn('coreipc').click(); await sleep(200);
       check(appOpen() && d.getElementById('appTitle').textContent === 'CoreIPC', 'coreipc live opened');
+      var nfIdsLive = ['cipcHaptic','cipcSleepToggle','cipcFullscreen',
+        'cipcAudio','cipcMotion'];
+      var nfAllEnabled = nfIdsLive.every(function(id){
+        var b = d.getElementById(id); return !!b && !b.disabled;
+      });
       check(d.getElementById('cipcBadge').textContent === 'LIVE' && !d.getElementById('cipcSendUrl').disabled &&
             !d.getElementById('cipcSendTitle').disabled && !d.getElementById('cipcSendClipStr').disabled &&
             !d.getElementById('cipcSendClipUrl').disabled && !d.getElementById('cipcSendRaw').disabled &&
-            !d.getElementById('cipcSendMsg').disabled, 'coreipc available badge + enabled buttons');
-      check(d.getElementById('cipcUrl').value === 'https://example.com/' &&
+            !d.getElementById('cipcSendMsg').disabled && nfAllEnabled,
+            'coreipc available badge + enabled buttons (incl separate feature sections)');
+      check(d.getElementById('cipcStatus').textContent.indexOf('haptic') >= 0 &&
+            d.getElementById('cipcStatus').textContent.indexOf('sleepDisabler') >= 0 &&
+            d.getElementById('cipcStatus').textContent.indexOf('fpsSet') >= 0,
+            'coreipc available status lists feature helpers', d.getElementById('cipcStatus').textContent);
+      var nfSections = d.getElementById('appContent').textContent;
+      check(/Haptic/.test(nfSections) && /Keep screen awake/.test(nfSections) &&
+            /Fullscreen/.test(nfSections) && /AudioContext/.test(nfSections) &&
+            /Device motion/.test(nfSections) && !/120 Hz/.test(nfSections) &&
+            nfSections.indexOf('0x0bfb') >= 0 && nfSections.indexOf('0x0c03') < 0 &&
+            nfSections.indexOf('0x0b8c') >= 0 && nfSections.indexOf('0x0b94') < 0 &&
+            nfSections.indexOf('0x0771') < 0 && nfSections.indexOf('0x0778') < 0 &&
+            d.getElementById('cipcHaptic').textContent.indexOf('0x0bfb') >= 0 &&
+            !d.getElementById('cipcFpsProbe') && !d.getElementById('cipcFpsSet') &&
+            !/Native feel/.test(nfSections) && !d.getElementById('cipcArm'),
+            'coreipc separates feature cards, omits arm button, 120 Hz section commented out, single actual IDs');
+      check(iw.__halfState && iw.__halfState.coreipc && typeof iw.__halfState.coreipc.msgIds === 'function' &&
+            iw.__halfState.coreipc.msgIds().haptic === '0x0bfb' &&
+            iw.__halfState.coreipc.msgIds().sleepCreate === '0x0b8c' &&
+            iw.__halfState.coreipc.msgIds().fps === '0x0771',
+            'coreipc msgIds resolves actual build message IDs from status');
+      check(d.getElementById('cipcUrl').value === 'https://sl0p.ra1n' &&
             d.getElementById('cipcTitle').value.length > 0 && d.getElementById('cipcClipStr').value.length > 0 &&
             d.getElementById('cipcClipUrl').value === 'https://example.com/',
             'coreipc defaults filled');
@@ -1756,6 +1860,80 @@ document.execCommand = function(cmd){
             /Message name must be/.test(d.getElementById('cipcLast').textContent) &&
             /hex/.test(d.getElementById('cipcLast').textContent),
             'coreipc raw UI validates message name', d.getElementById('cipcLast').textContent);
+      var nfBase = window.__coreipcCalls.length;
+      d.getElementById('cipcHaptic').click(); await sleep(20);
+      var cHap = window.__coreipcCalls[window.__coreipcCalls.length - 1];
+      check(cHap && cHap.m === 'haptic' && cHap.args.length === 0 &&
+            d.getElementById('cipcResult').textContent.indexOf('0x0bfb') >= 0 &&
+            d.getElementById('cipcLast').textContent.indexOf('0x0bfb') >= 0 &&
+            /delivered/.test(d.getElementById('cipcHapticStatus').textContent),
+            'coreipc Haptic calls haptic + inline status', JSON.stringify(cHap));
+      d.getElementById('cipcSleepReason').value = 'test reason';
+      var sleepToggle = d.getElementById('cipcSleepToggle');
+      sleepToggle.click(); await sleep(20);
+      var cSOn = window.__coreipcCalls[window.__coreipcCalls.length - 1];
+      check(sleepToggle.checked === true && cSOn && cSOn.m === 'sleepDisabler' &&
+            cSOn.args.length === 2 &&
+            cSOn.args[0] === 'on' && cSOn.args[1] === 'test reason' &&
+            d.getElementById('cipcResult').textContent.indexOf('"active": true') >= 0 &&
+            /active=true/.test(d.getElementById('cipcSleepStatus').textContent),
+            'coreipc Keep screen awake switch calls sleepDisabler on + reason + inline status', JSON.stringify(cSOn));
+      sleepToggle.click(); await sleep(20);
+      var cSOff = window.__coreipcCalls[window.__coreipcCalls.length - 1];
+      check(sleepToggle.checked === false && cSOff && cSOff.m === 'sleepDisabler' && cSOff.args.length === 1 &&
+            cSOff.args[0] === 'off' &&
+            d.getElementById('cipcResult').textContent.indexOf('"active": false') >= 0,
+            'coreipc Keep screen awake switch off calls sleepDisabler off', JSON.stringify(cSOff));
+      var nfCallsBefore = window.__coreipcCalls.length;
+      d.getElementById('cipcSleepReason').value = '   ';
+      sleepToggle.click(); await sleep(20);
+      check(sleepToggle.checked === false && window.__coreipcCalls.length === nfCallsBefore &&
+            /required/.test(d.getElementById('cipcLast').textContent),
+            'coreipc Keep screen awake switch validates empty reason and reverts');
+      d.getElementById('cipcSleepReason').value = 'test reason';
+      d.getElementById('cipcFullscreenSel').value = 'body';
+      d.getElementById('cipcFullscreen').click(); await sleep(40);
+      var cFs = window.__coreipcCalls[window.__coreipcCalls.length - 1];
+      check(cFs && cFs.m === 'fullscreen' && cFs.args.length === 1 &&
+            cFs.args[0] === 'body' &&
+            d.getElementById('cipcResult').textContent.indexOf('"fullscreenElement": true') >= 0 &&
+            d.getElementById('cipcResultBadge').textContent === 'OK',
+            'coreipc Fullscreen calls fullscreen and handles Promise result', JSON.stringify(cFs));
+      nfCallsBefore = window.__coreipcCalls.length;
+      d.getElementById('cipcFullscreenSel').value = '   ';
+      d.getElementById('cipcFullscreen').click(); await sleep(20);
+      check(window.__coreipcCalls.length === nfCallsBefore &&
+            /required/.test(d.getElementById('cipcLast').textContent),
+            'coreipc Fullscreen validates empty selector');
+      d.getElementById('cipcFullscreenSel').value = 'body';
+      d.getElementById('cipcAudio').click(); await sleep(20);
+      var cAu = window.__coreipcCalls[window.__coreipcCalls.length - 1];
+      check(cAu && cAu.m === 'audio' && cAu.args.length === 0 &&
+            d.getElementById('cipcResult').textContent.indexOf('"state": "running"') >= 0 &&
+            /state=running/.test(d.getElementById('cipcAudioStatus').textContent),
+            'coreipc AudioContext test calls audio + inline status', JSON.stringify(cAu));
+      d.getElementById('cipcMotion').click(); await sleep(350);
+      var cMo = window.__coreipcCalls.filter(function(c){ return c.m === 'motionEnable'; }).pop();
+      var cMs = window.__coreipcCalls.filter(function(c){ return c.m === 'motionStatus'; }).pop();
+      check(cMo && cMo.m === 'motionEnable' && cMo.args.length === 0 &&
+            d.getElementById('cipcResult').textContent.indexOf('"listening": true') >= 0 &&
+            cMs && cMs.m === 'motionStatus' && cMs.args.length === 0,
+            'coreipc Enable motion calls motionEnable and live-polls motionStatus', JSON.stringify(cMo));
+      check(/events=2/.test(d.getElementById('cipcMotionStatusLine').textContent) &&
+            /permission=granted/.test(d.getElementById('cipcMotionStatusLine').textContent) &&
+            /x=1\.00/.test(d.getElementById('cipcMotionStatusLine').textContent) &&
+            /z=3\.00/.test(d.getElementById('cipcMotionStatusLine').textContent) &&
+            !d.getElementById('cipcMotionStatus'),
+            'coreipc motion live line updates with events/accel and no Check status button',
+            d.getElementById('cipcMotionStatusLine').textContent);
+      var nfNames = window.__coreipcCalls.slice(nfBase).map(function(c){ return c.m; });
+      check(nfNames.length >= 7 &&
+            nfNames[0] === 'haptic' && nfNames[1] === 'sleepDisabler' &&
+            nfNames[2] === 'sleepDisabler' && nfNames[3] === 'fullscreen' &&
+            nfNames[4] === 'audio' && nfNames[5] === 'motionEnable' &&
+            nfNames.slice(6).every(function(n){ return n === 'motionStatus'; }),
+            'coreipc feature clicks called helpers and motion polling only',
+            JSON.stringify(nfNames));
       var callsBeforeErr = window.__coreipcCalls.length;
       d.getElementById('cipcTitle').value = 'FAILME';
       d.getElementById('cipcSendTitle').click(); await sleep(30);
@@ -1768,10 +1946,15 @@ document.execCommand = function(cmd){
       var savedCore = window.__coreipcFake;
       delete window.sys.coreipc;
       d.getElementById('cipcRefresh').click(); await sleep(30);
+      var nfMissingDisabled = nfIdsLive.every(function(id){
+        var b = d.getElementById(id); return !!b && b.disabled;
+      }) && d.getElementById('cipcSleepReason').disabled &&
+        d.getElementById('cipcFullscreenSel').disabled;
       check(d.getElementById('cipcBadge').textContent === 'NO COREIPC' &&
             d.getElementById('cipcSendUrl').disabled && d.getElementById('cipcSendTitle').disabled &&
-            d.getElementById('cipcSendClipStr').disabled && d.getElementById('cipcSendClipUrl').disabled,
-            'coreipc missing coreipc disables sends + NO COREIPC badge');
+            d.getElementById('cipcSendClipStr').disabled && d.getElementById('cipcSendClipUrl').disabled &&
+            nfMissingDisabled,
+            'coreipc missing coreipc disables sends + native-feel + NO COREIPC badge');
       check(d.getElementById('cipcStatus').textContent.indexOf('native-call/sys_extras.js') >= 0 &&
             d.getElementById('cipcStatus').textContent.indexOf('Inject') >= 0,
             'coreipc missing state gives sys_extras injection hint', d.getElementById('cipcStatus').textContent);
@@ -1780,7 +1963,8 @@ document.execCommand = function(cmd){
       check(window.__coreipcCalls.length === callsMissing, 'disabled coreipc button does not send');
       Object.defineProperty(window.sys, 'coreipc', { value: savedCore, enumerable: false, configurable: true, writable: true });
       d.getElementById('cipcRefresh').click(); await sleep(30);
-      check(d.getElementById('cipcBadge').textContent === 'LIVE' && !d.getElementById('cipcSendUrl').disabled,
+      check(d.getElementById('cipcBadge').textContent === 'LIVE' && !d.getElementById('cipcSendUrl').disabled &&
+            !d.getElementById('cipcHaptic').disabled && !d.getElementById('cipcAudio').disabled,
             'coreipc refresh recovers after coreipc returns');
       await closeApp();
 
