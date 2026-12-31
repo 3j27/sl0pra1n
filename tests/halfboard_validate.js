@@ -822,6 +822,9 @@ gate S=0x1b7a4000 = 73633792 (slide) Tb=0x1710e2ca8</div>
 <script>
 window.__log = ["PARSED prims-portable-15 stubs=0/37 status=ready", "build ok -- pool decode next", "pl/restored", "CHAIN COMPLETED"];
 window.w18ready = true; window.w18status = "held";
+window.__w18LiveState = { available: true, state: "connected", connected: true, attempt: 0,
+  stateSince: Date.now() - 5000, connectedSince: Date.now() - 5000, lastRxAt: Date.now(),
+  lastCloseAt: null, nextRetryAt: null, lastError: null, pings: 2, pongs: 2, drops: 0 };
 window.w18info = { version: "test", stage: "restored", status: "held", base: "0x10f25ba80" };
 window.__pg = { g: 1, S: 0x1b7a4000n, Tb: 0x1710e2ca8n, ut: 0x1710e2b90n, pf: 0x1710e2c80n };
 window.__ncTmpRoot = "/private/var/mobile/tmp";
@@ -1042,7 +1045,30 @@ document.execCommand = function(cmd){
             !!d.querySelector('.dock [data-app="settings"] .icon-settings') &&
             !d.querySelector('[data-app="device"], [data-app="sop"], [data-app="spy"], [data-app="clipboard"]'),
             'hosted grid 8 (CoreIPC before Settings) + dock 4, hidden/device apps absent');
-      check(d.getElementById('wBadge').textContent === 'LIVE', 'widget LIVE badge');
+      check(d.getElementById('wBadge').textContent === 'LIVE' &&
+            d.getElementById('wBadge').getAttribute('data-link-state') === 'connected' &&
+            d.getElementById('wBadge').getAttribute('data-connected') === '1',
+            'widget LIVE badge while WS connected');
+      window.__w18LiveState = { available: true, state: 'reconnecting', connected: false,
+        attempt: 2, stateSince: Date.now() - 1000, connectedSince: null, lastRxAt: Date.now() - 17000,
+        lastCloseAt: Date.now(), nextRetryAt: Date.now() + 5000, lastError: 'close:1006',
+        pings: 2, pongs: 1, drops: 1 };
+      await sleep(1150);
+      var wbDown = d.getElementById('wBadge');
+      check(wbDown.textContent === 'OFFLINE' && wbDown.className === 'pill off' &&
+            wbDown.getAttribute('data-link-state') === 'reconnecting' &&
+            wbDown.getAttribute('data-connected') === '0' &&
+            /attempt 2/.test(wbDown.title) && /retry in/.test(wbDown.title),
+            'widget badge shows OFFLINE when WS reconnecting', wbDown.textContent + ' · ' + wbDown.title);
+      window.__w18LiveState = { available: true, state: 'connected', connected: true,
+        attempt: 0, stateSince: Date.now(), connectedSince: Date.now(), lastRxAt: Date.now(),
+        lastCloseAt: Date.now() - 500, nextRetryAt: null, lastError: null,
+        pings: 3, pongs: 3, drops: 1 };
+      await sleep(1150);
+      var wbUp = d.getElementById('wBadge');
+      check(wbUp.textContent === 'LIVE' && wbUp.className === 'pill live' &&
+            wbUp.getAttribute('data-connected') === '1',
+            'widget badge returns LIVE when WS reconnects', wbUp.textContent + ' · ' + wbUp.title);
       check(d.getElementById('wS').textContent === '0x1b7a4000', 'widget live S');
       check(d.getElementById('wKaslr').textContent === '—' &&
             iw.getComputedStyle(d.getElementById('wSlides')).display === 'grid' &&
@@ -1063,6 +1089,10 @@ document.execCommand = function(cmd){
       check(tfLabels.join('/') === 'USER/KERN', 'live target flags labels USER/KERN', tfLabels.join('/'));
       var footTxt = d.getElementById('wFoot').textContent;
       check(/19 calls/.test(footTxt) && !/syscalls/.test(footTxt), 'footer says calls not syscalls', footTxt);
+      var up0 = d.getElementById('wUptime').textContent;
+      await sleep(1150);
+      var up1 = d.getElementById('wUptime').textContent;
+      check(up0 !== up1, 'status widget uptime ticks while clock runs', JSON.stringify({ up0: up0, up1: up1 }));
       for (var bi = 0; bi < 60; bi++) {
         if (d.getElementById('wBoot').getAttribute('data-state') === 'good') break;
         await sleep(50);
@@ -1867,6 +1897,7 @@ function bootHarness(opts) {
   const wantLabel = JSON.stringify(opts.wantLabel);
   const expectInferred = opts.expectInferred ? 'true' : 'false';
   const expectReason = opts.expectReason || '';
+  const hideBoot = opts.hideBoot ? 'true' : 'false';
   const reasonCheck = opts.expectInferred ? ` && /${expectReason}/.test(wb.title)` : '';
   return `<!doctype html><html><head><meta charset="utf-8"><title>hb boot ${opts.name}</title></head>
 <body style="margin:0;background:#222">
@@ -1897,16 +1928,27 @@ window.__halfHost = {
         iw.addEventListener('error', function(e){ out.errors.push('iframe error: ' + (e.message || e.error)); });
         iw.addEventListener('unhandledrejection', function(e){ out.errors.push('iframe rejection: ' + e.reason); });
         for (var i = 0; i < 50; i++) {
-          if (d.getElementById('wBoot').getAttribute('data-state') === ${wantState}) break;
+          var wb0 = d.getElementById('wBoot');
+          if (${hideBoot} ? wb0.style.display === 'none' : wb0.getAttribute('data-state') === ${wantState}) break;
           await sleep(60);
         }
         var wb = d.getElementById('wBoot');
-        check(wb.getAttribute('data-state') === ${wantState} && wb.textContent.indexOf(${wantLabel}) >= 0,
-          '${opts.name} boot UI state/label', wb.getAttribute('data-state') + ' / ' + wb.textContent + ' / ' + wb.title);
-        if (${expectInferred}) {
+        if (${hideBoot}) {
+          check(wb.style.display === 'none' && wb.hidden === true &&
+                wb.getAttribute('aria-hidden') === 'true' && !/BOOT UNKNOWN/.test(wb.textContent),
+                '${opts.name} boot widget hidden on DFG path', wb.style.display + ' / ' + wb.textContent);
+          check(d.getElementById('wReady').textContent === 'YES', '${opts.name} ready YES on DFG path', d.getElementById('wReady').textContent);
+          check(iw.__halfState.boot().mode === 'dfg' && iw.__halfState.boot().label === 'BOOT N/A',
+                '${opts.name} boot state dfg n/a', JSON.stringify(iw.__halfState.boot()));
+        } else if (wb.getAttribute('data-state') !== ${wantState} || wb.textContent.indexOf(${wantLabel}) < 0) {
+          check(false, '${opts.name} boot UI state/label', wb.getAttribute('data-state') + ' / ' + wb.textContent + ' / ' + wb.title);
+        } else {
+          check(true, '${opts.name} boot UI state/label', wb.getAttribute('data-state') + ' / ' + wb.textContent + ' / ' + wb.title);
+        }
+        if (!${hideBoot} && ${expectInferred}) {
           check(/inferred/i.test(wb.title) && /boot_mode=unknown/.test(wb.title) && /uc1\\/pe/.test(wb.title)${reasonCheck},
                 '${opts.name} boot tooltip explains inference', wb.title);
-        } else {
+        } else if (!${hideBoot}) {
           check(/not inferred/i.test(wb.title) && !/inferred GOOD/i.test(wb.title),
             '${opts.name} boot tooltip stays honest (not inferred)', wb.title);
         }
@@ -2002,6 +2044,18 @@ function run(url) {
         wantState: 'unknown', wantLabel: 'BOOT UNKNOWN', expectInferred: false
       })); return;
     }
+    if (u.pathname === '/boot-dfg.html') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(bootHarness({
+        name: 'boot-dfg',
+        status: { count: 7, last: 'manual/done', tag: 'manual', stage: 'held', verdict: 'CHAIN COMPLETED',
+          boot: '⚠ UNKNOWN (no-data)', boot_mode: 'unknown', recovery: 'reload', doc: 'L2_UNKNOWN',
+          run_verdict: 'NOT READY', missing: ['uc1', 'pe', 'D'] },
+        live: { live: true, dfg: true, S: '0x2efc000', slots: 32, bad: 0, chainReady: true, gate: true,
+          complete: true, chainStatus: 'ready', stage: 'dfg', sysMethodCount: 73, uptimeMs: 1000 },
+        wantState: 'demo', wantLabel: 'BOOT N/A', expectInferred: false, hideBoot: true
+      })); return;
+    }
     if (u.pathname === '/net-test') {
       res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'x-halfboard-test': 'yes' });
       res.end('0123456789abcdef'); return;
@@ -2041,7 +2095,7 @@ function run(url) {
   await new Promise(function (r) { server.listen(0, '127.0.0.1', r); });
   const port = server.address().port;
   let totalPass = 0, totalFail = 0;
-  for (const name of ['standalone', 'hosted', 'watcher', 'boot-ready', 'boot-livechain', 'boot-unknown']) {
+  for (const name of ['standalone', 'hosted', 'watcher', 'boot-ready', 'boot-livechain', 'boot-unknown', 'boot-dfg']) {
     console.log('--- ' + name + ' ---');
     const res = await run('http://127.0.0.1:' + port + '/' + name + '.html');
     if (res.parseError) { console.log('FAIL ' + res.parseError); totalFail++; continue; }

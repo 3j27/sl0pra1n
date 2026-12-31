@@ -43,6 +43,66 @@
       return n;
     }
 
+    /* ---- path detection (read-only; no DOM allocation) ---- */
+    function hbIsDfgPage() {
+      try {
+        return (typeof window.DFG !== "undefined") && !!window.DFG;
+      } catch (e) { return false; }
+    }
+
+    /* ---- live WebSocket eval link state (read-only) ---- */
+    function hbGetLinkState() {
+      var out = { ok: false, available: false, connected: null,
+                  state: "unavailable", attempt: 0, source: null, note: null,
+                  stateSince: null, connectedSince: null, lastRxAt: null,
+                  lastCloseAt: null, nextRetryAt: null, lastError: null,
+                  pings: null, pongs: null, drops: null };
+      try {
+        var s = null, source = null;
+        try {
+          if (window.__w18LiveState && typeof window.__w18LiveState === "object") {
+            s = window.__w18LiveState;
+            source = "__w18LiveState";
+          }
+        } catch (e0) {}
+        if (!s) {
+          try {
+            if (window.__W18Live && typeof window.__W18Live.state === "function") {
+              var apiSt = window.__W18Live.state();
+              if (apiSt && typeof apiSt === "object") {
+                s = apiSt;
+                source = "__W18Live.state";
+              }
+            }
+          } catch (e1) {}
+        }
+        if (!s) {
+          out.note = "no live WebSocket state on this page";
+          return out;
+        }
+        out.ok = true;
+        out.available = true;
+        out.source = source;
+        out.state = String(s.state || (s.connected ? "connected" : "disconnected"));
+        out.connected = (s.connected === true || out.state === "connected");
+        out.attempt = Number(s.attempt) || 0;
+        out.stateSince = s.stateSince != null ? Number(s.stateSince) : null;
+        out.connectedSince = s.connectedSince != null ? Number(s.connectedSince) : null;
+        out.lastRxAt = s.lastRxAt != null ? Number(s.lastRxAt) : null;
+        out.lastCloseAt = s.lastCloseAt != null ? Number(s.lastCloseAt) : null;
+        out.nextRetryAt = s.nextRetryAt != null ? Number(s.nextRetryAt) : null;
+        out.lastError = s.lastError != null ? String(s.lastError) : null;
+        out.pings = s.pings != null ? Number(s.pings) : null;
+        out.pongs = s.pongs != null ? Number(s.pongs) : null;
+        out.drops = s.drops != null ? Number(s.drops) : null;
+        out.note = "WS eval " + (out.connected ? "connected" : out.state);
+        return out;
+      } catch (e) {
+        out.note = "link state error: " + String(e && e.message || e);
+        return out;
+      }
+    }
+
     /* ---- completion detection (read-only; no DOM allocation) ---- */
     function hbCompleteSignal() {
       try {
@@ -160,9 +220,12 @@
         if (sys && typeof sys.status === "function") {
           try { st = sys.status(); } catch (e) { out.sysError = String(e && e.message || e); }
         }
+        var isDfg = hbIsDfgPage();
         var hasLog = false;
         try { hasLog = Object.prototype.toString.call(window.__log) === "[object Array]" && window.__log.length > 0; } catch (e) {}
-        out.live = !!(sys || pg || (typeof window.w18ready !== "undefined") ||
+        out.dfg = isDfg;
+        out.link = hbGetLinkState();
+        out.live = !!(sys || pg || isDfg || (typeof window.w18ready !== "undefined") ||
           (typeof window.__ncLoadBrowser === "function") || (typeof window.__ncFbBoot === "function") ||
           hasLog || info);
         out.complete = hbIsComplete();
@@ -199,11 +262,14 @@
         if (!out.S && pg && pg.S != null) out.S = hbHex(pg.S);
         if (!out.tmp) { try { out.tmp = window.__ncTmpRoot || null; } catch (e) {} }
         out.gate = !!(pg && pg.g === 1);
-        out.chainReady = !!window.w18ready;
+        out.chainReady = !!window.w18ready ||
+          !!(isDfg && out.gate && (typeof window.read64Any === "function" ||
+             !!(window.DFG && window.DFG.ready === true)));
         try { out.chainStatus = (typeof window.w18status !== "undefined" && window.w18status !== null) ? String(window.w18status) : null; }
         catch (e) { out.chainStatus = null; }
+        if (!out.chainStatus && isDfg) out.chainStatus = "ready";
         out.info = hbSanitizeInfo(info);
-        out.stage = (info && info.stage != null) ? String(info.stage) : "";
+        out.stage = (info && info.stage != null) ? String(info.stage) : (isDfg ? "dfg" : "");
         try { out.pageTitle = document.title || ""; } catch (e) { out.pageTitle = ""; }
         try { out.href = location.href || ""; } catch (e) { out.href = ""; }
         out.helpers = {
@@ -374,22 +440,99 @@
       return null;
     }
 
-    /* Read the commpage signature + four ASB qwords with sys.memmove into a
-     * private scratch ArrayBuffer.  Returns raw BigInts or {ok:false,note}.
+    /* Read the commpage signature + four ASB qwords without a header
+     * dependency.  On DFG the page exposes direct read64Any (check-free Wasm
+     * alias) so each fixed commpage qword can be read directly; on the legacy
+     * CSS+Brotli chain read64Any stands on an IndexingHeader (unsafe at the
+     * guard page / empty at +0x318), so use sys.memmove into a private
+     * scratch ArrayBuffer there.  Returns raw BigInts or {ok:false,note}.
      * No write is ever made to the commpage. */
+    function hbReadCommpageDirect() {
+      var out = { ok: false, sig: null, user: null, addrUser: null,
+                  kern: null, addrKern: null, method: "read64Any", note: null };
+      var R = null;
+      try { if (typeof window.read64Any === "function") R = window.read64Any; } catch (e) { R = null; }
+      if (typeof R !== "function") {
+        out.note = "commpage read needs window.read64Any";
+        return out;
+      }
+      try {
+        var sig = R(HB_COMMPAGE_BASE);
+        if (sig == null) {
+          out.note = "read64Any returned null at commpage base 0x" +
+                     HB_COMMPAGE_BASE.toString(16);
+          return out;
+        }
+        sig = BigInt(sig);
+        out.sig = "0x" + sig.toString(16);
+        if (sig !== HB_COMMPAGE_SIG) {
+          out.note = "commpage signature mismatch at 0x" + HB_COMMPAGE_BASE.toString(16) +
+                     " (got 0x" + sig.toString(16) + ") -- unknown layout/build";
+          return out;
+        }
+        var vals = [
+          R(HB_COMMPAGE_BASE + HB_ASB_VALUE_OFF),
+          R(HB_COMMPAGE_BASE + HB_ASB_ADDR_OFF),
+          R(HB_COMMPAGE_BASE + HB_ASB_KERN_VALUE_OFF),
+          R(HB_COMMPAGE_BASE + HB_ASB_KERN_ADDR_OFF)
+        ];
+        for (var i = 0; i < vals.length; i++) {
+          if (vals[i] == null) {
+            out.note = "read64Any returned null for ASB qword " + i;
+            return out;
+          }
+        }
+        out.user = BigInt(vals[0]);
+        out.addrUser = BigInt(vals[1]);
+        out.kern = BigInt(vals[2]);
+        out.addrKern = BigInt(vals[3]);
+        out.ok = true;
+        return out;
+      } catch (e) {
+        out.note = String(e && e.message || e);
+        return out;
+      }
+    }
+
     function hbReadCommpage() {
       var out = { ok: false, sig: null, user: null, addrUser: null,
                   kern: null, addrKern: null, method: null, note: null };
+      if (hbIsDfgPage()) {
+        var dr = hbReadCommpageDirect();
+        if (dr.ok) return dr;
+        /* Keep the legacy native path as a fallback, but report why the
+         * direct DFG read failed if both refuse. */
+        var directNote = dr.note;
+        var sysD = null;
+        try { sysD = window.sys || window.NCSYS || null; } catch (e) { sysD = null; }
+        if (!sysD || typeof sysD.memmove !== "function") {
+          out.note = "read64Any commpage read failed: " + String(directNote || "unknown") +
+                     " (sys.memmove unavailable)";
+          return out;
+        }
+        var fallback = hbReadCommpageLegacy(directNote);
+        return fallback;
+      }
+      return hbReadCommpageLegacy(null);
+    }
+
+    function hbReadCommpageLegacy(directNote) {
+      var out = { ok: false, sig: null, user: null, addrUser: null,
+                  kern: null, addrKern: null, method: null, note: null };
+      function failNote(n) {
+        return directNote ? ("read64Any commpage read failed: " + directNote +
+                             "; sys.memmove fallback: " + n) : n;
+      }
       var sys = null;
       try { sys = window.sys || window.NCSYS || null; } catch (e) { sys = null; }
       if (!sys || typeof sys.memmove !== "function") {
-        out.note = "commpage read needs window.sys.memmove (read64Any cannot read base: IndexingHeader at base-8 is unmapped)";
+        out.note = failNote("commpage read needs window.sys.memmove (read64Any cannot read base: IndexingHeader at base-8 is unmapped)");
         return out;
       }
       var addrof = null;
       try { addrof = window.addrof; } catch (e) { addrof = null; }
       if (typeof addrof !== "function") {
-        out.note = "commpage read needs window.addrof for the scratch buffer";
+        out.note = failNote("commpage read needs window.addrof for the scratch buffer");
         return out;
       }
       try {
@@ -397,12 +540,12 @@
         var u8 = new Uint8Array(buf);
         var dv = new DataView(buf);
         var cell = addrof(u8);
-        if (cell == null) { out.note = "addrof(Uint8Array) returned null"; return out; }
+        if (cell == null) { out.note = failNote("addrof(Uint8Array) returned null"); return out; }
         var vec = hbRead64(BigInt(cell) + 0x10n);   /* JSArrayBufferView::m_vector */
-        if (vec == null) { out.note = "could not read scratch Uint8Array data pointer"; return out; }
+        if (vec == null) { out.note = failNote("could not read scratch Uint8Array data pointer"); return out; }
         var dataAddr = BigInt(vec) & 0x00ffffffffffffffn; /* strip arm64e MTE top byte */
         if (!dataAddr || (dataAddr & 7n) !== 0n) {
-          out.note = "scratch data pointer invalid: 0x" + dataAddr.toString(16);
+          out.note = failNote("scratch data pointer invalid: 0x" + dataAddr.toString(16));
           return out;
         }
         /* dst = data+8; valid IndexingHeader at dst-8 (data+0) and at
@@ -412,15 +555,15 @@
         var dst = dataAddr + 8n;
         var r = sys.memmove(dst, HB_COMMPAGE_BASE, Number(HB_ASB_READ_LEN));
         if (!r || r.ok !== true) {
-          out.note = "sys.memmove commpage read failed: " +
-            String((r && (r.e || r.xe || r.note)) || "no result");
+          out.note = failNote("sys.memmove commpage read failed: " +
+            String((r && (r.e || r.xe || r.note)) || "no result"));
           return out;
         }
         var sig = dv.getBigUint64(8, true);
         out.sig = "0x" + sig.toString(16);
         if (sig !== HB_COMMPAGE_SIG) {
-          out.note = "commpage signature mismatch at 0x" + HB_COMMPAGE_BASE.toString(16) +
-                     " (got 0x" + sig.toString(16) + ") -- unknown layout/build";
+          out.note = failNote("commpage signature mismatch at 0x" + HB_COMMPAGE_BASE.toString(16) +
+                     " (got 0x" + sig.toString(16) + ") -- unknown layout/build");
           return out;
         }
         out.user = dv.getBigUint64(8 + Number(HB_ASB_VALUE_OFF), true);
@@ -431,7 +574,7 @@
         out.ok = true;
         return out;
       } catch (e) {
-        out.note = String(e && e.message || e);
+        out.note = failNote(String(e && e.message || e));
         return out;
       }
     }
@@ -1230,6 +1373,7 @@
       memRead: hbMemRead,
       memWrite: hbMemWrite,
       getTargetFlags: hbGetTargetFlags,
+      getLinkState: hbGetLinkState,
       copyText: hbCopyText,
       netFetch: hbNetFetch,
       readFile: hbReadFile,

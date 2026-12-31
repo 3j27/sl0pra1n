@@ -80,7 +80,7 @@
     overflow: hidden; text-align: left; color: var(--ink);
     user-select: none; -webkit-user-select: none;
   }
-  .widget-status { cursor: pointer; transition: transform 160ms ease, background 160ms ease; }
+  .widget-status { cursor: pointer; transition: transform 160ms ease, background 160ms ease; overflow: visible; }
   .widget-status:active { transform: scale(0.975); background: rgba(255, 255, 255, 0.2); }
   .w-head { display: flex; align-items: center; justify-content: space-between; gap: 6px; margin-bottom: 3px; flex: 0 0 auto; }
   .w-kicker { font-size: 9px; font-weight: 700; letter-spacing: 0.1em; text-transform: uppercase; color: var(--dim); }
@@ -126,7 +126,8 @@
   .w-boot[data-state="demo"] { color: var(--faint); }
   .w-foot {
     margin-top: auto; padding-top: 3px; font-size: 8.5px; line-height: 1.25; color: var(--dim);
-    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; flex: 0 0 auto;
+    white-space: normal; overflow: visible; text-overflow: clip;
+    overflow-wrap: anywhere; word-break: break-word; flex: 0 0 auto;
   }
   .widget-status .w-stats { grid-template-columns: 1fr 1fr; }
   .w-tf { display: flex; flex-direction: column; gap: 1px; margin-top: 3px; min-width: 0; flex: 0 0 auto; }
@@ -823,6 +824,8 @@ var openTimer = null;
 var logTimer = null;
 var beaconTimer = null;
 var lastStatus = null;
+var uptimeBaseMs = 0;
+var uptimeBaseAt = Date.now();
 var lastLogSig = "";
 var toastTimer = null;
 var copyTextCache = "";
@@ -888,7 +891,7 @@ var DEMO_TMP = "/private/var/mobile/Containers/Data/PluginKitPlugin/F59AB143-D37
 
 function demoStatus() {
   return {
-    live: false, demo: true,
+    live: false, demo: true, dfg: false,
     S: "—", tb: "0x1710e2ca8", pf: "0x1710e2c80",
     slots: DEMO_SLOTS.length, slotNames: DEMO_SLOTS.slice(), bad: 0,
     tmp: DEMO_TMP, chainReady: true, chainStatus: "held", stage: "restored",
@@ -911,7 +914,8 @@ function normalizeLive(r) {
   var count = (typeof slots === "number") ? slots : (Array.isArray(slots) ? slots.length : null);
   var names = Array.isArray(r.slotNames) ? r.slotNames : (Array.isArray(slots) ? slots : []);
   return {
-    live: true, demo: false,
+    live: true, demo: false, dfg: !!r.dfg,
+    link: r.link || null,
     S: r.S || "—", tb: r.tb || null, pf: r.pf || null,
     slots: count == null ? "—" : count, slotNames: names,
     bad: r.bad == null ? "—" : r.bad,
@@ -995,6 +999,11 @@ function fmtUptime(ms) {
   function p(n) { return (n < 10 ? "0" : "") + n; }
   return p(h) + ":" + p(m) + ":" + p(sec);
 }
+function refreshUptimeUI() {
+  var el = $("wUptime");
+  if (!el) return;
+  el.textContent = fmtUptime(uptimeBaseMs + Math.max(0, Date.now() - uptimeBaseAt));
+}
 
 /* ---- clock ---- */
 function setHand(id, deg) {
@@ -1014,6 +1023,8 @@ function updateChristmasIcons(now) {
 }
 function updateClock() {
   var now = new Date();
+  refreshUptimeUI();
+  refreshConnectionUI(lastStatus);
   updateChristmasIcons(now);
   var hh = now.getHours(), mm = now.getMinutes(), ss = now.getSeconds();
   var h12 = hh % 12; if (h12 === 0) h12 = 12;
@@ -1135,6 +1146,11 @@ function bootResolve(mode, j, st) {
 function renderBootUI() {
   var el = $("wBoot"), txt = $("wBootText");
   if (!el) return;
+  var isDfg = !!(lastStatus && lastStatus.dfg);
+  el.hidden = isDfg;
+  el.style.display = isDfg ? "none" : "";
+  el.setAttribute("aria-hidden", isDfg ? "true" : "false");
+  if (isDfg) return;
   el.setAttribute("data-state", bootState.state);
   el.title = bootState.title || "Boot draw verdict";
   el.setAttribute("aria-label", bootState.title || bootState.label);
@@ -1145,6 +1161,15 @@ function refreshBootUI() {
     bootState = {
       mode: null, label: "BOOT N/A", state: "demo", inferred: false,
       title: "Standalone demo — live boot verdict comes from local server /status (boot_mode) on the held page",
+      boot: "", bootSession: "", recovery: "", doc: "", runVerdict: "", fetchedAt: Date.now(), busy: false
+    };
+    renderBootUI();
+    return;
+  }
+  if (lastStatus && lastStatus.dfg) {
+    bootState = {
+      mode: "dfg", label: "BOOT N/A", state: "demo", inferred: false,
+      title: "Boot draw verdict hidden on the DFG path (no CSS+Brotli landing /status verdict)",
       boot: "", bootSession: "", recovery: "", doc: "", runVerdict: "", fetchedAt: Date.now(), busy: false
     };
     renderBootUI();
@@ -1210,12 +1235,54 @@ function refreshBootUI() {
 }
 
 /* ---- home widget refresh ---- */
+function refreshConnectionUI(st) {
+  var badge = $("wBadge");
+  if (!badge) return null;
+  if (!isHosted()) {
+    badge.textContent = "DEMO";
+    badge.className = "pill demo";
+    badge.title = "Standalone demo — no live page connection";
+    badge.setAttribute("aria-label", "Connection: standalone demo");
+    badge.setAttribute("data-link-state", "demo");
+    badge.removeAttribute("data-connected");
+    return null;
+  }
+  var link = hostCall("getLinkState", null);
+  if (link && typeof link === "object" && link.available === true) {
+    var connected = link.connected === true || link.state === "connected";
+    var state = String(link.state || (connected ? "connected" : "offline"));
+    var txt = connected ? "LIVE" : "OFFLINE";
+    var cls = connected ? "live" : "off";
+    var tip = connected
+      ? "WebSocket eval connected" +
+        (link.connectedSince ? " since " + new Date(link.connectedSince).toLocaleTimeString() : "") +
+        (link.lastError ? " · last error " + link.lastError : "")
+      : "WebSocket eval " + state +
+        (link.attempt ? " · attempt " + link.attempt : "") +
+        (link.nextRetryAt ? " · retry in " + Math.max(0, Math.round((link.nextRetryAt - Date.now()) / 1000)) + "s" : "") +
+        (link.lastError ? " · " + link.lastError : "");
+    badge.textContent = txt;
+    badge.className = "pill " + cls;
+    badge.title = tip;
+    badge.setAttribute("aria-label", "Connection: " + tip);
+    badge.setAttribute("data-link-state", state);
+    badge.setAttribute("data-connected", connected ? "1" : "0");
+    return link;
+  }
+  var live = !!(st && st.live);
+  badge.textContent = live ? "LIVE" : "DEMO";
+  badge.className = "pill " + (live ? "live" : "demo");
+  badge.title = live ? "Live chain hooks (no WebSocket eval state on this page)" : "Standalone demo";
+  badge.setAttribute("aria-label", "Connection: " + badge.title);
+  badge.setAttribute("data-link-state", live ? "chain" : "demo");
+  badge.removeAttribute("data-connected");
+  return null;
+}
 function refreshStatusUI() {
   var st = readStatus();
   lastStatus = st;
   var sEl = $("wS"),
-      readyEl = $("wReady"), upEl = $("wUptime"), footEl = $("wFoot"),
-      badge = $("wBadge");
+      readyEl = $("wReady"), upEl = $("wUptime"), footEl = $("wFoot");
   if (sEl) {
     var dscTxt = fmtHex8(st.S || "—");
     sEl.textContent = dscTxt;
@@ -1225,11 +1292,10 @@ function refreshStatusUI() {
     sEl.setAttribute("aria-label", sTip);
   }
   if (readyEl) readyEl.textContent = st.chainReady ? "YES" : "NO";
-  if (upEl) upEl.textContent = fmtUptime(st.uptimeMs);
-  if (badge) {
-    badge.textContent = st.live ? "LIVE" : "DEMO";
-    badge.className = "pill " + (st.live ? "live" : "demo");
-  }
+  uptimeBaseMs = Number(st.uptimeMs) || 0;
+  uptimeBaseAt = Date.now();
+  if (upEl) upEl.textContent = fmtUptime(uptimeBaseMs);
+  refreshConnectionUI(st);
   refreshBootUI();
   var tf = refreshTargetFlagsUI();
   if (footEl) {
@@ -1519,6 +1585,17 @@ function updateSettingsState(st) {
   }).join(" ");
   var html = "";
   html += kvRow("Mode", st.live ? "live chain hooks" : "demo / sample data");
+  var lk = null;
+  try { lk = hostCall("getLinkState", null); } catch (eLk) { lk = null; }
+  var lkTxt;
+  if (!st.live) lkTxt = "n/a (standalone demo)";
+  else if (lk && lk.available) {
+    lkTxt = (lk.connected ? "connected" : String(lk.state || "disconnected")) +
+      (lk.attempt ? " · attempt " + lk.attempt : "") +
+      (lk.pings != null && lk.pongs != null ? " · ping " + lk.pings + " / pong " + lk.pongs : "") +
+      (lk.lastError ? " · " + lk.lastError : "");
+  } else lkTxt = "not active (legacy chain or live=0)";
+  html += kvRow("Link (WS eval)", lkTxt, true);
   html += kvRow("Chain complete", st.complete ? ("true" + (st.completeSignal ? " · " + st.completeSignal : "")) : "false");
   html += kvRow("Auto-show", st.autoShown ? "opened by completion watcher" : (st.live ? "watcher / manual" : "n/a (standalone)"));
   html += kvRow("Chain ready", st.chainReady ? "true" : "false");

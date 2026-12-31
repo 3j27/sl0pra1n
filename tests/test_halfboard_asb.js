@@ -73,6 +73,7 @@ function makeWorld(opts) {
 
   sandbox.__pg = opts.pg !== undefined ? opts.pg : { g: 1, S: 0x1b7a4000n };
   sandbox.w18status = undefined;
+  if (opts.link) sandbox.__w18LiveState = opts.link;
 
   sandbox.addrof = function (o) {
     if (o && o.BYTES_PER_ELEMENT === 1 && o.buffer && typeof o.byteLength === 'number') {
@@ -82,10 +83,19 @@ function makeWorld(opts) {
     return 0x20000000n;
   };
 
+  function commRead(a) {
+    const v = comm.get(BigInt(a) - BASE);
+    return v == null ? null : v;
+  }
   sandbox.read64Any = function (a) {
     if (BigInt(a) === CELL + 0x10n) return DATA;
+    if (opts.dfg) return commRead(a);
     return null;
   };
+  if (opts.dfg) {
+    sandbox.DFG = { ready: true, mode: 'dfg', read64Any: function () {},
+      addrof: function () {}, write64Any: function () {} };
+  }
   sandbox.__rr = opts.rrOnly ? function (a) {
     if (BigInt(a) === CELL + 0x10n) return DATA;
     return null;
@@ -145,6 +155,36 @@ ok(w1.calls.length === 1 && w1.calls[0].src === BASE && w1.calls[0].count === 0x
   'one sys.memmove from commpage base covering 0x340 bytes', JSON.stringify(w1.calls.map(c => ({ src: '0x' + c.src.toString(16), count: c.count }))));
 ok(w1.u8 && w1.u8[8] === 0x63 && w1.u8[9] === 0x6f, 'scratch buffer holds copied signature bytes');
 
+/* 1b. DFG path: direct read64Any reads the commpage with no sys.memmove. */
+const wDfg = makeWorld({ dfg: true, noMemmove: true });
+const tfDfg = wDfg.host.getTargetFlags();
+ok(tfDfg.ok === true, 'DFG direct getTargetFlags ok without sys.memmove', JSON.stringify(tfDfg));
+ok(tfDfg.user === '0x8acf5210b466b05' && tfDfg.addrUser === '0xc7df4666456a598b' &&
+   tfDfg.kern === '0x93e78adcded4d3d5' && tfDfg.addrKern === '0xd16c5b76ad99bccf',
+  'DFG direct read returns all four ASB qwords', JSON.stringify(tfDfg));
+ok(/gate open/.test(String(tfDfg.note)) && /read64Any/.test(String(tfDfg.note)) &&
+   !/sys\.memmove/.test(String(tfDfg.note)),
+  'DFG note names gate + read64Any, not sys.memmove', tfDfg.note);
+ok(wDfg.calls.length === 0, 'DFG direct read never calls sys.memmove');
+const stDfg = wDfg.host.getStatus();
+ok(stDfg.dfg === true && stDfg.chainReady === true && stDfg.chainStatus === 'ready' &&
+   stDfg.stage === 'dfg' && stDfg.gate === true,
+  'DFG status reports chain ready from DFG adapter + open gate',
+  JSON.stringify({dfg: stDfg.dfg, ready: stDfg.chainReady, cs: stDfg.chainStatus, stage: stDfg.stage}));
+
+/* 1c. DFG direct read still works when legacy sys.memmove would refuse. */
+const wDfg2 = makeWorld({ dfg: true, memmoveFail: true });
+const tfDfg2 = wDfg2.host.getTargetFlags();
+ok(tfDfg2.ok === true && tfDfg2.kern === '0x93e78adcded4d3d5' && wDfg2.calls.length === 0,
+  'DFG direct read bypasses a refusing/jscgated sys.memmove');
+
+/* 1d. DFG signature mismatch still fails closed. */
+const wDfgBad = makeWorld({ dfg: true, sig: 0n });
+const tfDfgBad = wDfgBad.host.getTargetFlags();
+ok(tfDfgBad.ok === false && /read64Any/.test(String(tfDfgBad.note)) &&
+   /signature mismatch/.test(String(tfDfgBad.note)) && tfDfgBad.user === null,
+  'DFG direct read fails safe on bad signature', tfDfgBad.note);
+
 /* 2. read64Any returns null -> __rr fallback for the scratch cell field. */
 const w2 = makeWorld({ rrOnly: true });
 const tf2 = w2.host.getTargetFlags();
@@ -168,6 +208,34 @@ const w5 = makeWorld({ noMemmove: true });
 const tf5 = w5.host.getTargetFlags();
 ok(tf5.ok === false && /sys\.memmove/.test(String(tf5.note)) && tf5.user === null,
   'missing sys.memmove fails safe with actionable note', tf5.note);
+
+/* 5b. Link state (WS eval) is exposed read-only and copied into status. */
+const wLink = makeWorld({ link: { available: true, state: 'reconnecting',
+  connected: false, attempt: 2, lastError: 'close:1006', pings: 3, pongs: 2,
+  drops: 1, stateSince: 1000, connectedSince: 900, lastRxAt: 800,
+  lastCloseAt: 700, nextRetryAt: 5000 } });
+const lk = wLink.host.getLinkState();
+ok(lk.ok === true && lk.available === true && lk.connected === false &&
+   lk.state === 'reconnecting' && lk.attempt === 2 &&
+   lk.lastError === 'close:1006' && lk.pings === 3 && lk.pongs === 2 &&
+   lk.drops === 1 && lk.source === '__w18LiveState' &&
+   /WS eval reconnecting/.test(String(lk.note)),
+  'getLinkState reports reconnecting WS link state', JSON.stringify(lk));
+const stLink = wLink.host.getStatus();
+ok(stLink.link && stLink.link.available === true &&
+   stLink.link.connected === false && stLink.link.state === 'reconnecting',
+  'getStatus carries WS link state', JSON.stringify(stLink.link));
+const wLink2 = makeWorld({ link: { available: true, state: 'connected',
+  connected: true, connectedSince: 1234, attempt: 0, pings: 5, pongs: 5 } });
+const lk2 = wLink2.host.getLinkState();
+ok(lk2.ok === true && lk2.connected === true && lk2.state === 'connected' &&
+   lk2.pings === 5 && lk2.pongs === 5, 'getLinkState reports connected WS link',
+  JSON.stringify(lk2));
+const wNoLink = makeWorld();
+const lk3 = wNoLink.host.getLinkState();
+ok(lk3.ok === false && lk3.available === false &&
+   lk3.connected === null && /no live WebSocket state/.test(String(lk3.note)),
+  'getLinkState fails closed when page has no WS state', JSON.stringify(lk3));
 
 /* 6. sys.memmove gate/refusal fails safe. */
 const w6 = makeWorld({ memmoveFail: true });
@@ -465,6 +533,33 @@ ok(/\.w-tf-row \.k \{[\s\S]*?flex: 0 0 30px; width: 30px; min-width: 30px;/.test
    /\.w-tf-row \.v \{[\s\S]*?font-family: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, "Liberation Mono", monospace;[\s\S]*?letter-spacing: 0;[\s\S]*?font-variant-numeric: tabular-nums;[\s\S]*?font-feature-settings: "tnum" 1;[\s\S]*?overflow: visible; text-overflow: clip;/.test(html) &&
    !/\.w-tf-row \.v \{[^}]*text-overflow: ellipsis/.test(html),
   'ASB target flag labels fixed width and explicit mono tabular values not clipped');
+ok(/\.w-foot \{[\s\S]*?white-space: normal; overflow: visible; text-overflow: clip;[\s\S]*?overflow-wrap: anywhere;/ .test(html) &&
+   !/\.w-foot \{[^}]*text-overflow: ellipsis/.test(html),
+  'footer wraps and overflows instead of truncating with ellipsis');
+ok(/\.widget-status \{[^}]*overflow: visible;/.test(html),
+  'status widget allows overflow so full footer/target info is visible');
+ok(/function refreshConnectionUI\(st\)[\s\S]*?hostCall\("getLinkState", null\)[\s\S]*?connected \? "LIVE" : "OFFLINE"[\s\S]*?badge\.className = "pill " \+ cls;/.test(html) &&
+   /function updateClock\(\)[\s\S]*?refreshConnectionUI\(lastStatus\);/.test(html) &&
+   /\.pill\.off \{[^}]*color: #ff8b85;/.test(html),
+  'chain status badge reflects live WebSocket connected/offline and ticks');
+ok(/Link \(WS eval\)/.test(html) && /lk\.connected \? "connected"/.test(html),
+  'settings shows WS eval link state row');
+ok(/getLinkState: hbGetLinkState/.test(injSrc) &&
+   /function hbGetLinkState\(\)[\s\S]*?__w18LiveState[\s\S]*?connected === true/.test(injSrc) &&
+   /out\.link = hbGetLinkState\(\);/.test(injSrc),
+  'injector exposes read-only getLinkState from __w18LiveState');
+ok(html.includes('var isDfg = !!(lastStatus && lastStatus.dfg);') &&
+   html.includes('el.hidden = isDfg;') &&
+   html.includes('el.style.display = isDfg ? "none" : "";') &&
+   html.includes('if (isDfg) return;') &&
+   html.includes('if (lastStatus && lastStatus.dfg) {'),
+  'boot verdict widget is hidden on the DFG path');
+ok(html.includes('var uptimeBaseMs = 0;') &&
+   html.includes('function refreshUptimeUI()') &&
+   html.includes('refreshUptimeUI();') &&
+   html.includes('uptimeBaseMs = Number(st.uptimeMs) || 0;') &&
+   html.includes('uptimeBaseAt = Date.now();'),
+  'uptime widget ticks from real clock while the clock updates');
 ok(/function fmtFlagHex\(v\)[\s\S]*?padStart\(16, "0"\)/.test(html) &&
    /id="wTfUsr">0x08acf5210b466b05</.test(html) &&
    /id="wTfKern">0x93e78adcded4d3d5</.test(html),
