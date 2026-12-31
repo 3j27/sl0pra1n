@@ -210,7 +210,7 @@
     }
 
     function hbGetStatus() {
-      var out = { live: false, ts: Date.now(), hostVersion: "3.1" };
+      var out = { live: false, ts: Date.now(), hostVersion: "4.0" };
       try {
         var sys = null, pg = null, info = null;
         try { sys = window.sys || window.NCSYS || null; } catch (e) {}

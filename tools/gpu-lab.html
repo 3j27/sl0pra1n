@@ -1,0 +1,708 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>GPU · WebGPU bug 327290</title>
+<style>
+  :root { color-scheme: dark; --font: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Helvetica Neue", Helvetica, Arial, sans-serif; --mono: ui-monospace, "SF Mono", Menlo, Monaco, Consolas, monospace; --ink: #fff; --dim: rgba(255,255,255,.62); --blue: #0a84ff; --green: #30d158; }
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; padding: 0; min-height: 100%; background: #0a0f24; color: var(--ink); font-family: var(--font); }
+  body { background: radial-gradient(120% 82% at 12% 0%, rgba(124,92,255,.55), transparent 56%), radial-gradient(95% 70% at 100% 8%, rgba(255,112,154,.42), transparent 55%), linear-gradient(160deg, #0a0f24 0%, #141b3f 46%, #0a1228 100%); }
+  .wrap { max-width: 560px; margin: 0 auto; padding: 16px 14px 44px; }
+  .card { background: rgba(255,255,255,.075); border: 1px solid rgba(255,255,255,.105); border-radius: 18px; padding: 14px; margin-bottom: 12px; box-shadow: inset 0 1px 0 rgba(255,255,255,.06); }
+  .card h2 { font-size: 11.5px; font-weight: 700; letter-spacing: .075em; text-transform: uppercase; color: rgba(255,255,255,.6); margin: 0 0 9px; }
+  .tiny { font-size: 11.5px; line-height: 1.4; color: var(--dim); }
+  .mono { font-family: var(--mono); }
+  .row { display: flex; align-items: center; gap: 8px; }
+  .between { justify-content: space-between; }
+  .pill { display: inline-flex; align-items: center; gap: 5px; padding: 3px 9px; border-radius: 999px; font-size: 10px; font-weight: 700; letter-spacing: .05em; text-transform: uppercase; }
+  .pill::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .9; }
+  .pill.live { background: rgba(48,209,88,.18); color: #6ff28f; }
+  .pill.demo { background: rgba(255,159,10,.18); color: #ffc35c; }
+  .pill.off { background: rgba(255,105,97,.18); color: #ff8b85; }
+  label { display: block; font-size: 11.5px; font-weight: 600; color: var(--dim); margin: 10px 0 5px; }
+  select { width: 100%; padding: 11px 12px; border-radius: 12px; border: 1px solid rgba(255,255,255,.15); background: rgba(0,0,0,.3); color: var(--ink); font-family: var(--mono); font-size: 15px; line-height: 1.3; -webkit-appearance: none; appearance: none; }
+  select:focus { border-color: rgba(100,210,255,.65); outline: none; box-shadow: 0 0 0 3px rgba(10,132,255,.2); }
+  .btnrow { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+  .btn { appearance: none; -webkit-appearance: none; border: 0; border-radius: 12px; padding: 10px 13px; font-size: 13.5px; font-weight: 650; line-height: 1.2; color: #fff; background: var(--blue); }
+  .btn:active { transform: scale(.96); filter: brightness(.88); }
+  .btn:disabled { opacity: .5; }
+  .btn.green { background: #1f9d46; }
+  .btn.gray { background: rgba(255,255,255,.16); }
+  .switch-row { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: 12px 0 0; padding: 10px 12px; border-radius: 12px; background: rgba(0,0,0,.24); border: 1px solid rgba(255,255,255,.1); font-size: 13px; font-weight: 600; color: var(--ink); cursor: pointer; user-select: none; -webkit-user-select: none; }
+  .switch-row input[type="checkbox"] { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+  .switch-row .switch { position: relative; flex: 0 0 auto; width: 51px; height: 31px; border-radius: 16px; background: rgba(120,120,128,.42); box-shadow: inset 0 0 0 1px rgba(255,255,255,.08); transition: background 180ms ease; }
+  .switch-row .switch::after { content: ""; position: absolute; top: 2px; left: 2px; width: 27px; height: 27px; border-radius: 50%; background: #fff; box-shadow: 0 2px 5px rgba(0,0,0,.35), 0 0 0 .5px rgba(0,0,0,.08); transition: transform 180ms cubic-bezier(.22,.61,.36,1); }
+  .switch-row input[type="checkbox"]:checked + .switch { background: var(--green); }
+  .switch-row input[type="checkbox"]:checked + .switch::after { transform: translateX(20px); }
+  pre.out { margin: 10px 0 0; padding: 10px; border-radius: 12px; background: rgba(0,0,0,.36); border: 1px solid rgba(255,255,255,.08); font-family: var(--mono); font-size: 11.5px; line-height: 1.48; color: #d9e4ef; white-space: pre-wrap; word-break: break-word; max-height: 220px; overflow: auto; -webkit-overflow-scrolling: touch; -webkit-user-select: text; user-select: text; }
+  pre.out.gpu-log { max-height: 240px; }
+  .kb-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(64px, 1fr)); gap: 5px; margin-top: 8px; }
+  .kb-stat { min-width: 0; padding: 5px 6px; border: 1px solid rgba(255,255,255,.1); border-radius: 8px; background: rgba(255,255,255,.045); }
+  .kb-stat .k { font-size: 9.5px; letter-spacing: .04em; text-transform: uppercase; color: rgba(255,255,255,.5); line-height: 1.2; }
+  .kb-stat .v { margin-top: 2px; font-size: 11px; font-weight: 650; word-break: break-all; }
+  .gpu-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 0 10px; }
+  .gpu-grid label { margin-top: 8px; }
+  .gpu-grid .full { grid-column: 1 / -1; }
+  .gpu-hint { margin-top: 8px; }
+  .gpu-preview { white-space: pre; word-break: normal; overflow: auto; max-height: 220px; font-size: 10px; line-height: 1.35; }
+  .gpu-hist-graph { margin-top: 8px; display: flex; flex-direction: column; gap: 3px; }
+  .gpu-hist-row { display: grid; grid-template-columns: 46px 1fr 46px; gap: 6px; align-items: center; font: 9.5px/1.2 var(--mono); color: var(--muted); }
+  .gpu-hist-track { height: 8px; border-radius: 4px; background: rgba(255,255,255,0.08); overflow: hidden; }
+  .gpu-hist-bar { height: 100%; border-radius: 4px; background: linear-gradient(90deg, #ff9f6b, #ff5e3a); min-width: 1px; }
+  .gpu-hist-row.zero .gpu-hist-bar { background: transparent; min-width: 0; }
+  .gpu-hist-row .n { text-align: right; font-variant-numeric: tabular-nums; }
+  @media (max-width: 360px) { .gpu-grid { grid-template-columns: 1fr; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div id="appContent"></div>
+</div>
+<script>
+"use strict";
+var $ = function (id) { return document.getElementById(id); };
+function nowStr() { try { return new Date().toISOString().slice(11, 19); } catch (e) { return "00:00:00"; } }
+function esc(s) { return String(s == null ? "" : s).replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#39;"); }
+function isHosted() { return false; }
+var gpuState = {
+  running: false, cancel: false, device: null, seq: 0,
+  log: [], leakPreview: null, lastPreview: null
+};
+function gpuNow() {
+  try { return (typeof performance !== "undefined" && performance.now) ? performance.now() : Date.now(); }
+  catch (e) { return Date.now(); }
+}
+function gpuNavigatorInfo() {
+  try {
+    if (typeof navigator !== "undefined" && navigator.gpu) {
+      var isFrame = false;
+      try { isFrame = !!(window.parent && window.parent !== window); } catch (eFrame) {}
+      return { gpu: navigator.gpu, where: isFrame ? "iframe" : "local" };
+    }
+  } catch (e) {}
+  try {
+    var p = window.parent;
+    if (p && p !== window && p.navigator && p.navigator.gpu) return { gpu: p.navigator.gpu, where: "parent" };
+  } catch (e2) {}
+  return null;
+}
+function gpuConsts() {
+  var w = window;
+  try {
+    if (typeof GPUTextureUsage === "undefined" && window.parent && window.parent !== window && window.parent.GPUTextureUsage)
+      w = window.parent;
+  } catch (e) {}
+  return {
+    textureUsage: w.GPUTextureUsage || { COPY_SRC: 1, COPY_DST: 2, TEXTURE_BINDING: 4, STORAGE_BINDING: 8, RENDER_ATTACHMENT: 16 },
+    bufferUsage: w.GPUBufferUsage || { MAP_READ: 1, MAP_WRITE: 2, COPY_SRC: 4, COPY_DST: 8, INDEX: 16, VERTEX: 32, UNIFORM: 64, STORAGE: 128, INDIRECT: 256, QUERY_RESOLVE: 512 },
+    mapMode: w.GPUMapMode || { READ: 1, WRITE: 2 }
+  };
+}
+function gpuLog(line) {
+  var s = "[" + nowStr() + "] " + line;
+  gpuState.log.push(s);
+  if (gpuState.log.length > 240) gpuState.log.shift();
+  var el = $("gpuLog");
+  if (el) {
+    el.textContent = gpuState.log.join("\n");
+    try { el.scrollTop = el.scrollHeight; } catch (e) {}
+  }
+}
+function gpuSetStat(id, value) {
+  var el = $(id);
+  if (el) el.textContent = String(value == null ? "—" : value);
+}
+function gpuUpdateStats(s) {
+  if (!s) return;
+  if (s.nonzeroWords != null) gpuSetStat("gpuStatNonzero", String(s.nonzeroWords));
+  if (s.nonzeroBytes != null) gpuSetStat("gpuStatBytes", String(s.nonzeroBytes));
+  if (s.firstNonzeroWord != null) gpuSetStat("gpuStatFirst", String(s.firstNonzeroWord));
+  if (s.readBytes != null) gpuSetStat("gpuStatRead", String(s.readBytes));
+  if (s.leakCount != null && s.itersDone != null) gpuSetStat("gpuStatLeaks", String(s.leakCount) + " / " + String(s.itersDone));
+  if (s.entropy != null) gpuSetStat("gpuStatEntropy", Number(s.entropy).toFixed(4));
+  if (s.validationErrors != null) gpuSetStat("gpuStatValErr", String(s.validationErrors));
+  if (s.elapsed != null) gpuSetStat("gpuStatElapsed", Math.round(s.elapsed) + " ms");
+  if (s.device != null) gpuSetStat("gpuStatDevice", String(s.device));
+}
+function gpuFillPattern(u8, name) {
+  var n = u8.length, i;
+  if (name === "a5") {
+    for (i = 0; i < n; i++) u8[i] = 0xa5;
+  } else if (name === "deadbeef") {
+    for (i = 0; i < n; i += 4) {
+      u8[i] = 0xef;
+      if (i + 1 < n) u8[i + 1] = 0xbe;
+      if (i + 2 < n) u8[i + 2] = 0xad;
+      if (i + 3 < n) u8[i + 3] = 0xde;
+    }
+  } else if (name === "counter") {
+    for (i = 0; i < n; i++) u8[i] = (i * 37 + 11) & 255;
+  } else {
+    for (i = 0; i < n; i++) u8[i] = 0x41;
+  }
+}
+function gpuAnalyzeBytes(bytes) {
+  var n = bytes.byteLength;
+  var wordCount = Math.floor(n / 4);
+  var words = new Uint32Array(bytes.buffer, bytes.byteOffset, wordCount);
+  var nonzeroWords = 0, firstNonzeroWord = -1, firstNonzeroWordHex = "00000000";
+  var i;
+  for (i = 0; i < wordCount; i++) {
+    if (words[i] !== 0) {
+      nonzeroWords++;
+      if (firstNonzeroWord < 0) {
+        firstNonzeroWord = i;
+        firstNonzeroWordHex = (words[i] >>> 0).toString(16);
+        while (firstNonzeroWordHex.length < 8) firstNonzeroWordHex = "0" + firstNonzeroWordHex;
+      }
+    }
+  }
+  var nonzeroBytes = 0, firstNonzeroByte = -1;
+  var hist = new Uint32Array(256);
+  for (i = 0; i < n; i++) {
+    var v = bytes[i];
+    hist[v]++;
+    if (v !== 0) {
+      nonzeroBytes++;
+      if (firstNonzeroByte < 0) firstNonzeroByte = i;
+    }
+  }
+  var entropy = 0;
+  if (n > 0) {
+    for (i = 0; i < 256; i++) {
+      if (hist[i]) {
+        var p = hist[i] / n;
+        entropy -= p * Math.log(p) / Math.LN2;
+      }
+    }
+  }
+  var order = [];
+  for (i = 0; i < 256; i++) if (hist[i]) order.push([i, hist[i]]);
+  order.sort(function (a, b) { return b[1] - a[1] || a[0] - b[0]; });
+  var topParts = [];
+  for (i = 0; i < order.length && i < 8; i++) {
+    var hv = order[i][0].toString(16);
+    while (hv.length < 2) hv = "0" + hv;
+    topParts.push("0x" + hv + ":" + order[i][1]);
+  }
+  var topText = topParts.length ? topParts.join(" ") : "(all zero)";
+  var bins = [];
+  for (var bi = 0; bi < 16; bi++) {
+    var sum = 0;
+    for (var j = 0; j < 16; j++) sum += hist[bi * 16 + j];
+    bins.push(sum);
+  }
+  var prefLen = Math.min(256, n);
+  var pref = bytes.subarray(0, prefLen);
+  var hexLines = [], asciiLines = [];
+  for (var off = 0; off < prefLen; off += 16) {
+    var chunk = pref.subarray(off, Math.min(off + 16, prefLen));
+    var parts = [];
+    for (i = 0; i < chunk.length; i++) {
+      var hb = chunk[i].toString(16);
+      while (hb.length < 2) hb = "0" + hb;
+      parts.push(hb);
+    }
+    var offHex = off.toString(16);
+    while (offHex.length < 4) offHex = "0" + offHex;
+    hexLines.push(offHex + ": " + parts.join(" "));
+  }
+  for (var aoff = 0; aoff < prefLen; aoff += 64) {
+    var achunk = pref.subarray(aoff, Math.min(aoff + 64, prefLen));
+    var astr = "";
+    for (i = 0; i < achunk.length; i++) {
+      var ac = achunk[i];
+      astr += (ac >= 32 && ac <= 126) ? String.fromCharCode(ac) : ".";
+    }
+    var aoffHex = aoff.toString(16);
+    while (aoffHex.length < 4) aoffHex = "0" + aoffHex;
+    asciiLines.push(aoffHex + ": " + astr);
+  }
+  var histLines = [
+    "entropy=" + entropy.toFixed(4) + " bits/byte  bytes=" + n + "  nonzeroBytes=" + nonzeroBytes + "  firstNonzeroByte=" + firstNonzeroByteOr(firstNonzeroByte),
+    "top: " + topText,
+    ""
+  ];
+  for (var hbIdx = 0; hbIdx < 16; hbIdx++) {
+    var lo = (hbIdx * 16).toString(16);
+    var hi = (hbIdx * 16 + 15).toString(16);
+    if (lo.length < 2) lo = "0" + lo;
+    if (hi.length < 2) hi = "0" + hi;
+    var pct = n ? (bins[hbIdx] / n * 100) : 0;
+    var barLen = n ? Math.round(bins[hbIdx] / n * 32) : 0;
+    var bar = "";
+    for (var bchar = 0; bchar < barLen; bchar++) bar += "#";
+    histLines.push("0x" + lo + "-0x" + hi + " " + String(bins[hbIdx]).padStart(8) + " " + pct.toFixed(2).padStart(6) + "% " + bar);
+  }
+  return {
+    byteLength: n,
+    wordCount: wordCount,
+    nonzeroWords: nonzeroWords,
+    nonzeroBytes: nonzeroBytes,
+    firstNonzeroWord: firstNonzeroWord,
+    firstNonzeroWordHex: firstNonzeroWordHex,
+    firstNonzeroByte: firstNonzeroByte,
+    entropy: entropy,
+    topBytesText: topText,
+    hexDump: hexLines.join("\n") || "(empty)",
+    asciiDump: asciiLines.join("\n") || "(empty)",
+    histText: histLines.join("\n"),
+    histBins: bins
+  };
+}
+function firstNonzeroByteOr(v) { return v < 0 ? "-1" : String(v); }
+function gpuRenderPreview(res) {
+  var hx = $("gpuHex"), hist = $("gpuHist"), graph = $("gpuHistGraph");
+  if (!res) {
+    if (hx) hx.textContent = "—";
+    if (hist) hist.textContent = "—";
+    if (graph) graph.innerHTML = "";
+    return;
+  }
+  if (hx) hx.textContent = res.hexDump;
+  var bins = res.histBins || [];
+  var maxBin = 0;
+  for (var bi = 0; bi < bins.length; bi++) if (bins[bi] > maxBin) maxBin = bins[bi];
+  if (hist) {
+    hist.textContent = "entropy=" + Number(res.entropy).toFixed(4) +
+      " bits/byte · bytes=" + res.byteLength +
+      " · nonzeroBytes=" + res.nonzeroBytes +
+      " · top: " + res.topBytesText;
+  }
+  if (graph) {
+    var html = "";
+    for (var i = 0; i < 16; i++) {
+      var cnt = bins[i] || 0;
+      var lo = (i * 16).toString(16), hi = (i * 16 + 15).toString(16);
+      if (lo.length < 2) lo = "0" + lo;
+      if (hi.length < 2) hi = "0" + hi;
+      var pct = maxBin ? Math.round(cnt / maxBin * 1000) / 10 : 0;
+      html += '<div class="gpu-hist-row' + (cnt ? '' : ' zero') + '">' +
+        '<span>0x' + lo + '-0x' + hi + '</span>' +
+        '<div class="gpu-hist-track"><div class="gpu-hist-bar" style="width:' + pct + '%"></div></div>' +
+        '<span class="n">' + cnt + '</span></div>';
+    }
+    graph.innerHTML = html;
+  }
+}
+function gpuStopRun() {
+  gpuState.cancel = true;
+  gpuState.seq++;
+  var d = gpuState.device;
+  gpuState.device = null;
+  if (d) { try { d.destroy(); } catch (e) {} }
+  if (gpuState.running) {
+    gpuState.running = false;
+    gpuLog("stop requested — active GPU device destroyed");
+  }
+}
+function renderGpu() {
+  var hosted = isHosted();
+  var info = gpuNavigatorInfo();
+  var badgeCls = info ? (hosted ? "live" : "demo") : "off";
+  var badgeTxt = info ? (hosted ? "LIVE" : "LOCAL") : "NO GPU";
+  $("appContent").innerHTML =
+    '<div class="card">' +
+      '<div class="row between"><h2 style="margin:0">GPU · WebGPU bug 327290</h2><span class="pill ' + badgeCls + '" id="gpuBadge">' + badgeTxt + '</span></div>' +
+      '<div class="tiny" id="gpuStatus" style="margin-top:6px">Discarded render-pass uninitialized texture leak · fixed in 27.3 · no CVE assigned in our notes (sibling 327266 = CVE-2026-145407/-145405)</div>' +
+      '<div class="kb-stats" id="gpuStats">' +
+        '<div class="kb-stat"><div class="k">Nonzero words</div><div class="v mono" id="gpuStatNonzero">—</div></div>' +
+        '<div class="kb-stat"><div class="k">Nonzero bytes</div><div class="v mono" id="gpuStatBytes">—</div></div>' +
+        '<div class="kb-stat"><div class="k">First word</div><div class="v mono" id="gpuStatFirst">—</div></div>' +
+        '<div class="kb-stat"><div class="k">Read bytes</div><div class="v mono" id="gpuStatRead">—</div></div>' +
+        '<div class="kb-stat"><div class="k">Leaks / iters</div><div class="v mono" id="gpuStatLeaks">—</div></div>' +
+        '<div class="kb-stat"><div class="k">Entropy</div><div class="v mono" id="gpuStatEntropy">—</div></div>' +
+        '<div class="kb-stat"><div class="k">Val errors</div><div class="v mono" id="gpuStatValErr">—</div></div>' +
+        '<div class="kb-stat"><div class="k">Elapsed</div><div class="v mono" id="gpuStatElapsed">—</div></div>' +
+        '<div class="kb-stat"><div class="k">Device</div><div class="v mono" id="gpuStatDevice">—</div></div>' +
+      '</div>' +
+      '<div class="btnrow">' +
+        '<button class="btn green" id="gpuRun" type="button">Run leak test</button>' +
+        '<button class="btn gray" id="gpuStop" type="button" disabled>Stop</button>' +
+      '</div>' +
+      '<div class="tiny" style="margin-top:10px">Byte histogram · 16 bins (0x00–0xFF) + Shannon entropy</div>' +
+      '<pre class="out" id="gpuHist" style="max-height:none">—</pre>' +
+      '<div class="gpu-hist-graph" id="gpuHistGraph"></div>' +
+      '<div class="tiny" style="margin-top:10px">Leak preview · hex prefix (first 256 bytes, scrollable)</div>' +
+      '<pre class="out gpu-preview" id="gpuHex">—</pre>' +
+    '</div>' +
+    '<div class="card"><h2>Controls</h2>' +
+      '<div class="gpu-grid">' +
+        '<div><label for="gpuSize">Texture size</label><select id="gpuSize">' +
+          '<option value="64" selected>64 × 64</option>' +
+          '<option value="128">128 × 128</option>' +
+          '<option value="256">256 × 256</option>' +
+          '<option value="512">512 × 512</option>' +
+          '<option value="1024">1024 × 1024</option>' +
+        '</select></div>' +
+        '<div><label for="gpuFormat">Format</label><select id="gpuFormat">' +
+          '<option value="rgba8unorm" selected>rgba8unorm</option>' +
+          '<option value="bgra8unorm">bgra8unorm</option>' +
+        '</select></div>' +
+        '<div class="full"><label for="gpuStoreMode">Pass load/store (discard trigger)</label><select id="gpuStoreMode">' +
+          '<option value="clear-discard" selected>clear + discard (327290 trigger)</option>' +
+          '<option value="clear-store">clear + store (control)</option>' +
+          '<option value="load-discard">load + discard (sibling)</option>' +
+          '<option value="load-store">load + store (control)</option>' +
+        '</select></div>' +
+        '<div><label for="gpuGroom">Groom kind</label><select id="gpuGroom">' +
+          '<option value="textures" selected>refill textures</option>' +
+          '<option value="buffers">refill buffers</option>' +
+          '<option value="both">textures + buffers</option>' +
+          '<option value="hold-textures">hold refill textures</option>' +
+          '<option value="none">none (baseline)</option>' +
+        '</select></div>' +
+        '<div><label for="gpuRefill">Refill count</label><select id="gpuRefill">' +
+          '<option value="0">0</option>' +
+          '<option value="4">4</option>' +
+          '<option value="8">8</option>' +
+          '<option value="16" selected>16</option>' +
+          '<option value="32">32</option>' +
+          '<option value="64">64</option>' +
+        '</select></div>' +
+        '<div><label for="gpuIters">Iterations</label><select id="gpuIters">' +
+          '<option value="1">1</option>' +
+          '<option value="4" selected>4</option>' +
+          '<option value="8">8</option>' +
+          '<option value="16">16</option>' +
+          '<option value="32">32</option>' +
+        '</select></div>' +
+        '<div><label for="gpuReadback">Readback size</label><select id="gpuReadback">' +
+          '<option value="4096">4 KiB</option>' +
+          '<option value="16384" selected>16 KiB</option>' +
+          '<option value="65536">64 KiB</option>' +
+          '<option value="262144">256 KiB</option>' +
+          '<option value="1048576">1 MiB</option>' +
+          '<option value="full">full (≤4 MiB)</option>' +
+        '</select></div>' +
+        '<div><label for="gpuPattern">Fill pattern</label><select id="gpuPattern">' +
+          '<option value="41" selected>0x41 (A)</option>' +
+          '<option value="a5">0xA5</option>' +
+          '<option value="deadbeef">0xDEADBEEF</option>' +
+          '<option value="counter">counter (37i+11)</option>' +
+        '</select></div>' +
+      '</div>' +
+      '<label class="switch-row" for="gpuWait" style="margin-top:10px"><span>Wait fill completion before destroy</span><input id="gpuWait" type="checkbox" checked><span class="switch"></span></label>' +
+      '<div class="tiny gpu-hint">Safe by design: no OOB drawIndexed, no shaders, one device per Run, iterations ≤ 32, refills ≤ 64, groom allocation ≤ 64 MiB per iteration, validation error scopes, device.lost handling, device.destroy() at the end. Closing the app stops/destroys an active run.</div>' +
+    '</div>' +
+    '<div class="card"><h2>Log</h2>' +
+      '<pre class="out gpu-log" id="gpuLog">ready · nothing run yet — press Run leak test.</pre>' +
+    '</div>';
+  var runBtn = $("gpuRun"), stopBtn = $("gpuStop");
+  if (runBtn) runBtn.addEventListener("click", function () { gpuRun(); });
+  if (stopBtn) stopBtn.addEventListener("click", function () { gpuStopRun(); });
+  gpuRenderPreview(gpuState.leakPreview || gpuState.lastPreview);
+}
+function afterGpu() {
+  var info = gpuNavigatorInfo();
+  var hosted = isHosted();
+  var badge = $("gpuBadge");
+  if (badge) {
+    badge.textContent = info ? (hosted ? "LIVE" : "LOCAL") : "NO GPU";
+    badge.className = "pill " + (info ? (hosted ? "live" : "demo") : "off");
+  }
+  var st = $("gpuStatus");
+  if (st && !gpuState.running) {
+    st.textContent = info
+      ? ("WebGPU via " + info.where + " · bug 327290 (27.3-fixed; no CVE assigned) · explicit Run only · no OOB draws")
+      : "navigator.gpu unavailable — bug 327290 (27.3-fixed; no CVE assigned) · open on held HTTPS page";
+  }
+}
+async function gpuRun() {
+  if (gpuState.running) return;
+  var size = parseInt((($("gpuSize") || {}).value), 10);
+  if ([64, 128, 256, 512, 1024].indexOf(size) < 0) size = 64;
+  var format = (($("gpuFormat") || {}).value || "rgba8unorm");
+  if (format !== "rgba8unorm" && format !== "bgra8unorm") format = "rgba8unorm";
+  var storeMode = (($("gpuStoreMode") || {}).value || "clear-discard");
+  if (["clear-discard", "clear-store", "load-discard", "load-store"].indexOf(storeMode) < 0) storeMode = "clear-discard";
+  var loadOp = storeMode.indexOf("load") === 0 ? "load" : "clear";
+  var storeOp = storeMode.indexOf("discard") >= 0 ? "discard" : "store";
+  var groom = (($("gpuGroom") || {}).value || "textures");
+  if (["none", "textures", "buffers", "both", "hold-textures"].indexOf(groom) < 0) groom = "textures";
+  var refillReq = parseInt((($("gpuRefill") || {}).value), 10);
+  if (!isFinite(refillReq) || refillReq < 0) refillReq = 0;
+  if (refillReq > 64) refillReq = 64;
+  var itersReq = parseInt((($("gpuIters") || {}).value), 10);
+  if (!isFinite(itersReq) || itersReq < 1) itersReq = 1;
+  if (itersReq > 32) itersReq = 32;
+  var rbSel = (($("gpuReadback") || {}).value || "16384");
+  var rbReq = rbSel === "full" ? Infinity : parseInt(rbSel, 10);
+  if (rbReq !== Infinity && (!isFinite(rbReq) || rbReq <= 0)) rbReq = 16384;
+  var pattern = (($("gpuPattern") || {}).value || "41");
+  if (["41", "a5", "deadbeef", "counter"].indexOf(pattern) < 0) pattern = "41";
+  var waitFill = !!($("gpuWait") && $("gpuWait").checked);
+
+  var bpp = 4;
+  var W = size, H = size;
+  var rowBytes = W * bpp;
+  if (rowBytes % 256 !== 0) rowBytes = Math.ceil(rowBytes / 256) * 256;
+  var texBytes = rowBytes * H;
+  var maxRead = 4 * 1024 * 1024;
+  var readBytes = Math.min(texBytes, maxRead, rbReq === Infinity ? texBytes : rbReq);
+  var rows = Math.max(1, Math.floor(readBytes / rowBytes));
+  rows = Math.min(rows, H);
+  readBytes = rowBytes * rows;
+  var maxGroomBytes = 64 * 1024 * 1024;
+  var effectiveRefill = groom === "none" ? 0 : refillReq;
+  if (effectiveRefill > 0) {
+    var unit = texBytes * ((groom === "both") ? 2 : 1);
+    var cap = Math.floor(maxGroomBytes / Math.max(1, unit));
+    if (effectiveRefill > cap) effectiveRefill = Math.max(0, cap);
+  }
+
+  gpuState.running = true;
+  gpuState.cancel = false;
+  var seq = ++gpuState.seq;
+  gpuState.log = [];
+  gpuState.leakPreview = null;
+  gpuState.lastPreview = null;
+  gpuState.device = null;
+  var runBtn = $("gpuRun"), stopBtn = $("gpuStop");
+  if (runBtn) runBtn.disabled = true;
+  if (stopBtn) stopBtn.disabled = false;
+  var logEl = $("gpuLog");
+  if (logEl) logEl.textContent = "";
+  gpuRenderPreview(null);
+  gpuSetStat("gpuStatNonzero", "—");
+  gpuSetStat("gpuStatBytes", "—");
+  gpuSetStat("gpuStatFirst", "—");
+  gpuSetStat("gpuStatRead", String(readBytes));
+  gpuSetStat("gpuStatLeaks", "0 / 0");
+  gpuSetStat("gpuStatEntropy", "—");
+  gpuSetStat("gpuStatValErr", "0");
+  gpuSetStat("gpuStatElapsed", "—");
+  gpuSetStat("gpuStatDevice", "starting");
+  var t0 = gpuNow();
+  gpuLog("run start: " + W + "x" + H + " " + format + " " + storeMode + " groom=" + groom +
+    " refill=" + effectiveRefill + (effectiveRefill !== refillReq ? " (from " + refillReq + ")" : "") +
+    " iters=" + itersReq + " read=" + readBytes + "B rows=" + rows + " pattern=" + pattern + " waitFill=" + waitFill);
+
+  var device = null, fillBuffer = null;
+  var lost = false, lostInfo = null, uncaptured = [];
+  var totalNonzeroWords = 0, leakCount = 0, validationErrors = 0, itersDone = 0;
+  var fatal = null, cancelled = false, stoppedAfterError = false;
+  try {
+    var nav = gpuNavigatorInfo();
+    if (!nav) throw new Error("navigator.gpu unavailable (not a secure context or WebGPU disabled)");
+    gpuLog("requestAdapter (" + nav.where + ")…");
+    var adapter = await nav.gpu.requestAdapter({});
+    if (!adapter) throw new Error("requestAdapter returned null");
+    var feats = [];
+    try { feats = Array.from(adapter.features || []); } catch (eFeat) {}
+    gpuLog("adapter ok; features=" + feats.length + (feats.indexOf("timestamp-query") >= 0 ? " (timestamp-query)" : ""));
+    device = await adapter.requestDevice({});
+    gpuState.device = device;
+    gpuLog("device ok");
+    device.addEventListener("uncapturederror", function (ev) {
+      var msg = "";
+      try { msg = String((ev.error && ev.error.message) || ev.error); } catch (eEv) { msg = "uncapturederror"; }
+      uncaptured.push(msg);
+      gpuLog("uncaptured: " + msg);
+    });
+    device.lost.then(function (info) {
+      lost = true;
+      try { lostInfo = { reason: info.reason, message: info.message }; }
+      catch (eLost) { lostInfo = { reason: "unknown", message: String(eLost) }; }
+      gpuLog("device.lost: " + (lostInfo.reason || "?") + " " + (lostInfo.message || ""));
+    });
+    var U = gpuConsts();
+    var pat = new Uint8Array(texBytes);
+    gpuFillPattern(pat, pattern);
+    fillBuffer = device.createBuffer({ size: texBytes, usage: U.bufferUsage.COPY_DST | U.bufferUsage.COPY_SRC });
+    device.queue.writeBuffer(fillBuffer, 0, pat);
+    gpuLog("fill buffer ready (" + texBytes + " B pattern " + pattern + ")");
+
+    for (var it = 0; it < itersReq; it++) {
+      if (gpuState.cancel || gpuState.seq !== seq) { cancelled = true; break; }
+      if (lost) break;
+      itersDone = it + 1;
+      var refillTextures = [], refillBuffers = [];
+      var victim = null, readback = null;
+      var pushed = false, valErr = null, iterErr = null, iterRes = null;
+      try {
+        if (effectiveRefill > 0 && groom !== "none") {
+          var gi;
+          if (groom === "textures" || groom === "both" || groom === "hold-textures") {
+            for (gi = 0; gi < effectiveRefill; gi++) {
+              refillTextures.push(device.createTexture({
+                size: [W, H], format: format,
+                usage: U.textureUsage.COPY_DST | U.textureUsage.RENDER_ATTACHMENT | U.textureUsage.COPY_SRC
+              }));
+            }
+          }
+          if (groom === "buffers" || groom === "both") {
+            for (gi = 0; gi < effectiveRefill; gi++) {
+              refillBuffers.push(device.createBuffer({
+                size: texBytes,
+                usage: U.bufferUsage.COPY_DST | U.bufferUsage.COPY_SRC
+              }));
+            }
+          }
+          var gEnc = device.createCommandEncoder();
+          for (gi = 0; gi < refillTextures.length; gi++) {
+            gEnc.copyBufferToTexture(
+              { buffer: fillBuffer, bytesPerRow: rowBytes, rowsPerImage: H },
+              { texture: refillTextures[gi], mipLevel: 0, origin: [0, 0, 0] },
+              [W, H, 1]
+            );
+          }
+          for (gi = 0; gi < refillBuffers.length; gi++) {
+            gEnc.copyBufferToBuffer(fillBuffer, 0, refillBuffers[gi], 0, texBytes);
+          }
+          device.queue.submit([gEnc.finish()]);
+          if (waitFill) await device.queue.onSubmittedWorkDone();
+          if (groom !== "hold-textures") {
+            for (gi = 0; gi < refillTextures.length; gi++) { try { refillTextures[gi].destroy(); } catch (eDT) {} }
+            for (gi = 0; gi < refillBuffers.length; gi++) { try { refillBuffers[gi].destroy(); } catch (eDB) {} }
+            refillTextures = [];
+            refillBuffers = [];
+          }
+        }
+        if (gpuStopCheck(seq)) { cancelled = true; break; }
+        if (lost) break;
+
+        device.pushErrorScope("validation");
+        pushed = true;
+        victim = device.createTexture({
+          size: [W, H], format: format,
+          usage: U.textureUsage.RENDER_ATTACHMENT | U.textureUsage.COPY_SRC
+        });
+        var enc = device.createCommandEncoder();
+        var pass = enc.beginRenderPass({
+          colorAttachments: [{
+            view: victim.createView(),
+            loadOp: loadOp,
+            storeOp: storeOp,
+            clearValue: { r: 0, g: 0, b: 0, a: 0 }
+          }]
+        });
+        pass.end();
+        device.queue.submit([enc.finish()]);
+        readback = device.createBuffer({
+          size: readBytes,
+          usage: U.bufferUsage.COPY_DST | U.bufferUsage.MAP_READ
+        });
+        var enc2 = device.createCommandEncoder();
+        enc2.copyTextureToBuffer(
+          { texture: victim, mipLevel: 0, origin: [0, 0, 0] },
+          { buffer: readback, offset: 0, bytesPerRow: rowBytes, rowsPerImage: rows },
+          [W, rows, 1]
+        );
+        device.queue.submit([enc2.finish()]);
+        valErr = await device.popErrorScope();
+        pushed = false;
+        if (valErr) {
+          validationErrors++;
+          gpuLog("iter " + (it + 1) + " validationError: " +
+            ((valErr.constructor && valErr.constructor.name) || "GPUValidationError") + ": " + valErr.message);
+        }
+        if (gpuState.cancel || gpuState.seq !== seq) { cancelled = true; break; }
+        if (lost) break;
+        await readback.mapAsync(U.mapMode.READ);
+        var mapped = new Uint8Array(readback.getMappedRange());
+        iterRes = gpuAnalyzeBytes(mapped);
+        readback.unmap();
+        totalNonzeroWords += iterRes.nonzeroWords;
+        if (iterRes.nonzeroWords > 0) {
+          leakCount++;
+          if (!gpuState.leakPreview) gpuState.leakPreview = iterRes;
+        } else {
+          gpuState.lastPreview = iterRes;
+        }
+        gpuLog("iter " + (it + 1) + "/" + itersReq + ": bytes=" + iterRes.byteLength +
+          " words=" + iterRes.wordCount + " nonzeroWords=" + iterRes.nonzeroWords +
+          " nonzeroBytes=" + iterRes.nonzeroBytes + " first=" + iterRes.firstNonzeroWord +
+          " entropy=" + iterRes.entropy.toFixed(4) + " valErr=" + (valErr ? "yes" : "null") +
+          " leak=" + (iterRes.nonzeroWords > 0 ? "YES" : "no"));
+        if (iterRes.nonzeroWords > 0) {
+          gpuLog("  leak detail: firstWord=0x" + iterRes.firstNonzeroWordHex +
+            " firstNonzeroByte=" + iterRes.firstNonzeroByte + " top=" + iterRes.topBytesText);
+        }
+        gpuUpdateStats({
+          nonzeroWords: iterRes.nonzeroWords,
+          nonzeroBytes: iterRes.nonzeroBytes,
+          firstNonzeroWord: iterRes.firstNonzeroWord,
+          readBytes: iterRes.byteLength,
+          leakCount: leakCount,
+          itersDone: itersDone,
+          entropy: iterRes.entropy,
+          validationErrors: validationErrors,
+          elapsed: gpuNow() - t0,
+          device: lost ? "LOST" : "ok"
+        });
+        gpuRenderPreview(gpuState.leakPreview || gpuState.lastPreview);
+      } catch (eIter) {
+        iterErr = eIter;
+        if (pushed) {
+          try {
+            var pe = await device.popErrorScope();
+            if (pe) {
+              validationErrors++;
+              gpuLog("iter " + (it + 1) + " validationError: " +
+                ((pe.constructor && pe.constructor.name) || "GPUValidationError") + ": " + pe.message);
+            }
+          } catch (ePop) {}
+        }
+        gpuLog("iter " + (it + 1) + " error: " + ((eIter && eIter.message) || eIter));
+      } finally {
+        try { if (victim) victim.destroy(); } catch (eDV) {}
+        try { if (readback) readback.destroy(); } catch (eDR) {}
+        for (var ri = 0; ri < refillTextures.length; ri++) { try { refillTextures[ri].destroy(); } catch (eRT) {} }
+        for (var rj = 0; rj < refillBuffers.length; rj++) { try { refillBuffers[rj].destroy(); } catch (eRB) {} }
+      }
+      if (iterErr) { stoppedAfterError = true; gpuLog("stopping after iteration error"); break; }
+      if (lost) { gpuLog("stopping: device lost"); break; }
+      if (gpuState.cancel || gpuState.seq !== seq) { cancelled = true; break; }
+    }
+    if (gpuState.seq === seq) {
+      if (lost) {
+        gpuLog("summary: device lost (" + (lostInfo ? (lostInfo.reason || "?") + " " + (lostInfo.message || "") : "?") +
+          ") after " + itersDone + " iteration(s)");
+      } else if (cancelled || gpuState.cancel) {
+        gpuLog("summary: cancelled after " + itersDone + " iteration(s)");
+      } else {
+        gpuLog("summary: done iters=" + itersDone + "/" + itersReq + " leaks=" + leakCount +
+          " totalNonzeroWords=" + totalNonzeroWords + " validationErrors=" + validationErrors +
+          " uncaptured=" + uncaptured.length + " elapsed=" + Math.round(gpuNow() - t0) + "ms" +
+          (stoppedAfterError ? " (stopped on error)" : ""));
+      }
+      gpuUpdateStats({ device: lost ? "LOST" : (cancelled || gpuState.cancel ? "stopped" : (fatal ? "error" : "ok")) });
+    }
+  } catch (eFatal) {
+    fatal = eFatal;
+    if (gpuState.seq === seq) gpuLog("fatal: " + ((eFatal && eFatal.stack) || eFatal));
+  } finally {
+    try { if (fillBuffer) fillBuffer.destroy(); } catch (eFB) {}
+    if (device) {
+      try { await device.queue.onSubmittedWorkDone(); } catch (eDone) {}
+    }
+    if (gpuState.device === device) gpuState.device = null;
+    try { if (device) device.destroy(); } catch (eDD) {}
+    if (gpuState.seq === seq) {
+      gpuState.running = false;
+      if (runBtn) runBtn.disabled = false;
+      if (stopBtn) stopBtn.disabled = true;
+      var st = $("gpuStatus");
+      if (st) {
+        st.textContent = fatal
+          ? ("run failed: " + ((fatal && fatal.message) || fatal))
+          : (lost ? "device lost during run — stopped cleanly"
+            : (cancelled || gpuState.cancel ? "run stopped"
+              : ("run done · leaks=" + leakCount + "/" + itersDone + " · nonzeroWords=" + totalNonzeroWords +
+                 " · valErrors=" + validationErrors + " · elapsed=" + Math.round(gpuNow() - t0) + " ms")));
+      }
+      gpuLog("device destroyed; ready for another explicit run");
+    }
+  }
+}
+function gpuStopCheck(seq) {
+  return gpuState.cancel || gpuState.seq !== seq;
+}
+renderGpu();
+afterGpu();
+</script>
+</body>
+</html>

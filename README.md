@@ -82,6 +82,26 @@ Optionally:
   themselves, exposing stale kernel pages. Also a kernel memory disclosure
   only; no kernel read/write. Credit: **@ecc521** (public "Self-Copy" PoC and
   writeup).
+- **CVE-2026-145407 / CVE-2026-145405** — WebGPU bug 327266 (fixed in iOS/
+  Safari 27.3; live pre-fix on iOS 27.2.1/24B156): stale indirect-command
+  slot skips index validation, giving an out-of-bounds GPU vertex fetch.
+  Reachable from ordinary WebGPU JS; read-only, but can disclose recycled
+  GPU-process/ANGLE heap data and cross-context/cross-device worker canaries
+  (Halfboard GPU lab, `sys.gpu` experiments). No kernel read/write.
+- **WebGPU bugs 327290 / 334235** (fixed in iOS/Safari 27.3; no CVE assigned
+  in our notes): discarded-render-pass / provisional-clear stale canvas
+  swapchain readback. The Halfboard GPU lab reproduces a same-process,
+  attacker-seeded previous-frame readback; it is a leak/oracle, not a
+  cross-process disclosure.
+- **ANGLE Metal fast-math/LOD clamp elimination** (main-only fixes
+  `cc266b6f0998` / `caa138cd3f31` / `7c075bfe677e`; pre-fix on
+  iOS 27.2.1/24B156, not 27.3-fixed; no CVE assigned in our notes): dynamic
+  WebGL2 uniform-array indices lose their `ANGLE_int_clamp` under Metal
+  fast-math/LOD UB, giving an out-of-bounds uniform/UBO read and a bounded
+  `gl_ClipDistance[index]` write into shader-visible varying/thread memory.
+  The Halfboard GPU lab reproduces the read (with +256 B same-bucket UBO
+  grooming) and the write probe; the write target is shader-local, not a
+  GPU-process heap primitive.
 
 <img src="sl0pra1n.gif" width="320" alt="Chain log completing, CHAIN COMPLETED flash, and launcher home appearing (short demo)">
 
@@ -472,9 +492,9 @@ comparison), §1.3 (retcap).
 ### Launcher and on-device tools
 
 - **Launcher** (`tools/halfboard.html` + `tools/halfboard_inject.js`):
-  a post-chain Springboard-style launcher with **9 visible apps** — Native
-  Files, Log, Console, Memory, Syscalls, Browser, CoreIPC, Settings, Kernel —
-  dock shortcuts, live/demo mode, and a `parent.__halfHost` adapter. It is injected
+  a post-chain Springboard-style launcher with **10 visible apps** — Native
+  Files, Log, Console, Memory, Syscalls, Browser, CoreIPC, Settings, Kernel,
+  GPU — dock shortcuts, live/demo mode, and a `parent.__halfHost` adapter. It is injected
   automatically at QEND by the page glue (default ON; `?halfauto=0` /
   `?sysextras=0` opt out). Live-confirmed on a physical-target HOLD_OK. Manual
   eval injection and live iframe refresh are also supported.
@@ -502,7 +522,8 @@ comparison), §1.3 (retcap).
   hides both the Grant Read Extension and Read via Blob actions (the blob
   action depends on the same grant/allow-list path).
 - **Other tools:** `tools/demo.html` + `demo_inject.js` (interactive demo
-  overlay), `tools/browser-demo.html`, `tools/ncctl.py` (eval socket CLI),
+  overlay), `tools/browser-demo.html`, `tools/gpu-lab.html` (standalone GPU
+  lab page), `tools/ncctl.py` (eval socket CLI),
   `tools/chain_reliability_stats.py` (reliability stats helper), and
   `tools/trust-ca.sh` + `ocr-boxes.swift` + `pixels.swift` +
   `probe-ca-trust.py` (local-CA provisioning/verification).
@@ -525,7 +546,9 @@ comparison), §1.3 (retcap).
 The main chain is userspace only (WebContent sandbox). `./pwn kaslr` adds the
 CVE-2026-132470 (LZFSE, default) or CVE-2026-113910 (LZBITMAP, opt-in
 `--bug lzbitmap`) kernel KASLR disclosure only; it does not provide kernel
-read/write.
+read/write. The GPU lab bugs (WebGPU 327266, WebGPU 327290/334235, ANGLE Metal
+clamp elimination) are read-only leaks/oracles or shader-local writes; they do
+not provide a GPU-process write primitive or kernel read/write.
 
 ## What is not a bug / scope caveats
 
