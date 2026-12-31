@@ -90,7 +90,9 @@ views as server-sent events), w18-events.jsonl and the live log view
 (whose --preflight refuses a run when a same-origin asset is not 200,
 before the ~200 s prewarm).
 """
+import base64
 import calendar
+import gzip
 import hashlib
 import json
 import os
@@ -98,6 +100,7 @@ import re
 import shutil
 import socket
 import ssl
+import struct
 import subprocess
 import sys
 import threading
@@ -108,6 +111,50 @@ from urllib.parse import parse_qsl, quote, unquote, unquote_plus, urlencode, url
 import boringfail as _boringfail
 import pwn_pmd
 import pwn_beacon as _pwn_beacon
+
+_GZIP_CACHE = {}
+_GZIP_LOCK = threading.Lock()
+
+
+def _accepts_gzip(value):
+    if not value:
+        return False
+    for part in str(value).lower().split(","):
+        bits = part.strip().split(";")
+        if bits[0].strip() not in ("gzip", "*"):
+            continue
+        q = 1.0
+        for b in bits[1:]:
+            b = b.strip()
+            if b.startswith("q="):
+                try:
+                    q = float(b[2:])
+                except ValueError:
+                    q = 0.0
+        if q > 0:
+            return True
+    return False
+
+
+def _gzip_wanted(ctype):
+    c = (ctype or "").lower()
+    return (c.startswith("text/") or c.startswith("application/json") or
+            c.startswith("application/javascript") or
+            c.startswith("application/xml") or c.startswith("image/svg+xml"))
+
+
+def _gzip_cached(body):
+    key = hashlib.sha1(body).digest()
+    with _GZIP_LOCK:
+        hit = _GZIP_CACHE.get(key)
+    if hit is not None:
+        return hit
+    out = gzip.compress(body, compresslevel=6)
+    with _GZIP_LOCK:
+        if len(_GZIP_CACHE) >= 32:
+            _GZIP_CACHE.clear()
+        _GZIP_CACHE[key] = out
+    return out
 
 # The tree this file lives in is the document root, so a checkout runs in
 # place; W18_ROOT still points it at a legacy flat-layout deployment.
@@ -137,6 +184,22 @@ INDEX = os.path.join(ROOT, "index.html")
 PRIMS_LINK = os.path.join(ROOT, "prims-target.txt")
 PRIMS_PAGE = "/w18prims-r13.html"
 PRIMS_ASSET = "/prims-portable-15.js"
+DFG_ASSET = "/dfg-arw.js"
+DFG_PAGE = "/dfg-stage.html"
+WS_EVAL_ASSET = "/tools/ws-eval.js"
+CTRL_WS_PATH = "/ctl/ws"
+# Live WebSocket eval channel (DFG page defaults it ON; ?live=0 disables).
+# No auth token: the lab server is reachable only over the private link /
+# Tailscale and the channel is an explicit page opt-in.  The legacy
+# CSS+Brotli chain path never touches this machinery.
+LIVE_WS_GUID = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11"
+LIVE_WS_MAX = 1024 * 1024       # max text message either direction (1 MiB)
+LIVE_WS_PING = 10.0             # server ping cadence
+LIVE_WS_IDLE = 30.0             # half-open close threshold
+LIVE_WS_AUTH_TIMEOUT = 5.0      # first-message auth deadline
+LIVE_WS_DEFAULT_TIMEOUT_MS = 10000
+LIVE_WS_MAX_TIMEOUT_MS = 120000
+LIVE_WS_MAX_EXPR = 512 * 1024
 # W18_PORT is the same knob run-pwn.sh uses, so a direct launch and a pwn launch
 # agree.  run-pwn.sh still passes PORT= explicitly (s.PORT=...), which wins.
 PORT = int(os.environ.get("W18_PORT") or 8443)
@@ -181,6 +244,9 @@ GATE = re.compile(r"^(?:a[0-9]+[a-z0-9]*|anchor|e[257][a-z0-9]*|D|budget)$")
 # levers + the target device), so it is never an asset a run depends on.
 STATUS = ("/status", "/status/", "/params", "/params/", "/params/levers",
           "/api/reboot", "/api/reboot/status")
+# The opt-in live eval WebSocket and its page loader are explicit control
+# channel traffic, never a page asset a run's READY verdict depends on.
+CONTROL = ("/ctl/ws", "/tools/ws-eval.js")
 # The live view at `/` (index.html) polls these two JSON views every 2 s.  They
 # are the poller like /status is - read-only views of beacons.log, never an
 # asset a run depends on - so a transient failure can never become
@@ -672,6 +738,15 @@ FRAMES = b'<script src="/frames.js"></script>'
 # this script is injected before <body>'s script, which is what the poll expects.
 # Opt-in (?nc=1, not in LEVERS), because a roll without it is the proven path.
 NCJS = b'<script src="/nc-native.js"></script>'
+# Per-build generated glue.  The current target defaults stay byte-identical;
+# a request naming a supported build gets that build's table instead.
+NCJS_BY_BUILD = {
+    "24B156": b'<script src="/nc-native-24B156.js"></script>',
+}
+# ?dfg=1 -> the DFG/FTL ARW module (dfg-arw.js), served before the native-call
+# glue so window.DFG exists when the DFG page runs.  Strictly additive: the old
+# chain page with ?nc=1 alone still gets exactly NCJS.
+DFGJS = b'<script src="/dfg-arw.js"></script>'
 
 FETCH = ("src", "href")    # attributes that name an asset a page loads
 
@@ -688,6 +763,94 @@ def _flag(query, name, value=None):
         if value is None or (v if sep else "1") == value:
             return True
     return False
+
+
+def _flag_off(query, name):
+    """True only for an explicit ?<name>=0 (default-on DFG levers)."""
+    for kv in str(query or "").split("&"):
+        k, sep, v = kv.partition("=")
+        if k == name and sep and v == "0":
+            return True
+    return False
+
+
+# ---- ARW stage selection (CSS+Brotli chain vs DFG/FTL ARW) ----------------
+# Explicit ?arw=cssbrotli|dfg always wins.  Otherwise the Safari User-Agent
+# chooses the default: iOS 27.0/27.0.1 (and non-iOS/tool clients, so the
+# existing pwn driver and offline tests keep the CSS+Brotli chain) use
+# cssbrotli; any other iOS version uses dfg.
+ARW_CSSBROTLI = "cssbrotli"
+ARW_DFG = "dfg"
+ARW_VALUES = (ARW_CSSBROTLI, ARW_DFG)
+DFG_DEFAULT_BUILD_BY_IOS = {
+    ("27", "2", "0"): "24B156",
+    ("27", "2", "1"): "24B156",
+}
+
+
+def _ua_ios_version(ua):
+    s = str(ua or "")
+    is_mobile = ("iPhone" in s or "iPad" in s)
+    if not is_mobile and "Macintosh" not in s:
+        return None
+    # iOS Safari can freeze the UA "CPU iPhone OS 18_7" token while the real
+    # OS/Safari version is in Version/27.0 (seen on the Air 27.0 device).
+    # Prefer Version/ when present; non-Safari iOS UAs (Brave/CriOS) omit it
+    # and fall back to the CPU OS token.  Safari Request Desktop Website on
+    # iPhone sends a Macintosh UA with Version/27.2 and no Mobile token, so
+    # treat Version/ on Macintosh Safari the same way for routing.
+    m = re.search(r"Version/(\d+)\.(\d+)(?:\.(\d+))?", s)
+    if m:
+        return (m.group(1), m.group(2), m.group(3) or "0")
+    if not is_mobile:
+        return None
+    m = re.search(r"(?:CPU (?:iPhone )?OS|iPhone OS)\s+(\d+)[_.](\d+)"
+                  r"(?:[_.](\d+))?", s)
+    if m:
+        return (m.group(1), m.group(2), m.group(3) or "0")
+    return ("", "", "")
+
+
+def _default_arw(ua):
+    s = str(ua or "")
+    is_mobile = ("iPhone" in s or "iPad" in s)
+    ver = _ua_ios_version(s)
+    if not is_mobile:
+        # Macintosh Safari desktop UA (including iOS Request Desktop Website):
+        # route by Safari Version/ when present; keep non-Safari/unknown
+        # desktop UAs on the historical CSS+Brotli default.
+        if ver:
+            if ver[0] == "27" and ver[1] == "0":
+                return ARW_CSSBROTLI
+            return ARW_DFG
+        return ARW_CSSBROTLI
+    if ver and ver[0] == "27" and ver[1] == "0":
+        return ARW_CSSBROTLI
+    return ARW_DFG
+
+
+def _query_arw(query):
+    raw = _qdict(query).get("arw")
+    if raw is None:
+        return None
+    v = str(raw).strip().lower()
+    return v or None
+
+
+def resolve_arw(query, ua):
+    v = _query_arw(query)
+    if v is not None:
+        if v not in ARW_VALUES:
+            raise ValueError("unknown arw: %r" % (v,))
+        return v
+    return _default_arw(ua)
+
+
+def _default_dfg_build(ua):
+    ver = _ua_ios_version(ua)
+    if not ver:
+        return ""
+    return DFG_DEFAULT_BUILD_BY_IOS.get(ver, "")
 
 
 # ---- the event stream ----------------------------------------------------
@@ -922,7 +1085,7 @@ def _is_asset(path):
     first, so /stall* is classified a decoy before it ever reaches here.
     /r is a navigation entry point (a 302 hop to the chain URL), not an
     asset a run depends on."""
-    return (path not in STATUS and path not in LIVE
+    return (path not in STATUS and path not in LIVE and path not in CONTROL
             and path not in GUIDE_PATHS
             and not path.startswith(BEACON)
             and path != "/r"
@@ -989,7 +1152,7 @@ SHORT_PREFIX = "/r/"
 # `m` selects the canonical lever set; `_pad` absorbs HID tail garble;
 # `retry` is a removed page-level knob.  Client-supplied u/os are ignored:
 # the server owns the URL levers and the device's ProductVersion key.
-CHAIN_STRIP_KEYS = ("m", "_pad", "retry")
+CHAIN_STRIP_KEYS = ("m", "_pad", "retry", "arw")
 CHAIN_IGNORE_CLIENT_KEYS = ("u", "os")
 CHAIN_DIGEST_EXCLUDE = ("m", "_pad", "retry", "os")
 
@@ -1855,7 +2018,7 @@ def _req_event(parts, code, size, method="GET"):
     stage, verdict, critical = "", "ok", False
     if method not in ("GET", "HEAD"):
         stage, verdict = "other", "method"
-    elif path in STATUS or path in LIVE:
+    elif path in STATUS or path in LIVE or path in CONTROL:
         stage = "status"
     elif _is_decoy(path):
         stage = "decoy"
@@ -2961,6 +3124,384 @@ def _beacon_verdict(stage, payload, assets):
     return "ok"
 
 
+# ---- opt-in live eval WebSocket server (/ctl/ws) -------------------------
+#
+# RFC6455 over the existing TLS/ThreadingHTTPServer listener.  A normal GET
+# /ctl/ws without Upgrade is refused; a valid Upgrade hijacks only that
+# connection after the 101.  Text frames only, client->server frames must be
+# masked, control frames (ping/pong/close) are handled, fragmentation is
+# rejected cleanly with close 1003, and messages are capped at LIVE_WS_MAX.
+# Two client roles share the socket:
+#   page  (Sec-WebSocket-Protocol: w18-live) receives {id,expr,timeoutMs}
+#         commands and replies {id,ok,value/type/text/error}; page text
+#         {"type":"ping","id":...} gets {"type":"pong","id":...} (client
+#         heartbeat / half-open detection)
+#   ctl   (w18-ctl, the CLI) sends {type:"eval",...} and receives
+#         {type:"result",...}
+# Raw clients may instead send {"type":"auth","role":"page"|"ctl"} first.
+
+class _WsError(Exception):
+    def __init__(self, code, reason=""):
+        Exception.__init__(self, "%s %s" % (code, reason))
+        self.code = int(code)
+        self.reason = str(reason)
+
+
+class _LivePending(object):
+    def __init__(self):
+        self.event = threading.Event()
+        self.result = None
+
+    def resolve(self, msg):
+        self.result = msg
+        self.event.set()
+
+
+class _LiveConn(object):
+    def __init__(self, rfile, sock):
+        self.rfile = rfile
+        self.sock = sock
+        self.send_lock = threading.Lock()
+        self.closed = False
+        self.close_sent = False
+        self.stop = threading.Event()
+        self.last_rx = time.monotonic()
+        self.last_ping = time.monotonic()
+        self.client_id = ""
+        self.role = ""
+        self.heartbeat = None
+
+    def send_frame(self, opcode, payload=b""):
+        if isinstance(payload, str):
+            payload = payload.encode("utf-8")
+        with self.send_lock:
+            if self.closed:
+                raise OSError("websocket closed")
+            self.sock.sendall(_ws_frame(opcode, payload))
+
+    def send_json(self, obj):
+        data = json.dumps(obj, separators=(",", ":"), ensure_ascii=False)
+        raw = data.encode("utf-8")
+        if len(raw) > LIVE_WS_MAX:
+            raise ValueError("outgoing websocket message too large")
+        self.send_frame(0x1, raw)
+
+    def send_close(self, code=1000, reason=""):
+        with self.send_lock:
+            if self.closed or self.close_sent:
+                return
+            self.close_sent = True
+            try:
+                self.sock.sendall(_ws_frame(0x8, _ws_close_payload(code, reason)))
+            except Exception:
+                pass
+
+    def close(self):
+        with self.send_lock:
+            if self.closed:
+                return
+            self.closed = True
+        self.stop.set()
+        try:
+            self.sock.shutdown(socket.SHUT_RDWR)
+        except OSError:
+            pass
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+    def start_heartbeat(self):
+        if self.heartbeat is not None:
+            return
+
+        def beat():
+            while not self.stop.wait(1.0):
+                now = time.monotonic()
+                if now - self.last_rx > LIVE_WS_IDLE:
+                    self.close()
+                    return
+                if now - self.last_ping >= LIVE_WS_PING:
+                    try:
+                        self.send_frame(0x9, b"w18")
+                    except Exception:
+                        self.close()
+                        return
+                    self.last_ping = now
+
+        self.heartbeat = threading.Thread(
+            target=beat, name="w18-ws-hb-%s" % (self.client_id or "?"),
+            daemon=True)
+        self.heartbeat.start()
+
+
+def _ws_close_payload(code, reason=""):
+    try:
+        rb = str(reason or "").encode("utf-8")[:123]
+    except Exception:
+        rb = b""
+    try:
+        return struct.pack("!H", int(code) & 0xFFFF) + rb
+    except Exception:
+        return struct.pack("!H", 1000)
+
+
+def _ws_frame(opcode, payload=b""):
+    if isinstance(payload, str):
+        payload = payload.encode("utf-8")
+    b0 = 0x80 | (int(opcode) & 0x0F)
+    n = len(payload)
+    if n < 126:
+        head = bytes([b0, n])
+    elif n < 65536:
+        head = bytes([b0, 126]) + struct.pack("!H", n)
+    else:
+        head = bytes([b0, 127]) + struct.pack("!Q", n)
+    return head + payload
+
+
+def _ws_read_exact(rfile, n):
+    out = b""
+    while len(out) < n:
+        chunk = rfile.read(n - len(out))
+        if not chunk:
+            raise EOFError("websocket eof")
+        out += chunk
+    return out
+
+
+def _ws_read_frame(rfile, max_size=LIVE_WS_MAX):
+    """Read one client frame, enforcing RFC6455 client rules.
+
+    Returns (fin, opcode, payload).  Fragmented frames (FIN=0 or continuation
+    opcode 0) are rejected cleanly with 1003; unmasked client frames and bad
+    control frames with 1002; oversized messages with 1009."""
+    b1, b2 = _ws_read_exact(rfile, 2)
+    fin = bool(b1 & 0x80)
+    if b1 & 0x70:
+        raise _WsError(1002, "reserved bits set")
+    opcode = b1 & 0x0F
+    masked = bool(b2 & 0x80)
+    n = b2 & 0x7F
+    if not masked:
+        raise _WsError(1002, "client frame must be masked")
+    if opcode >= 0x8:
+        if not fin or n > 125:
+            raise _WsError(1002, "bad control frame")
+    elif opcode == 0x0 or not fin:
+        raise _WsError(1003, "fragmentation not supported")
+    elif opcode not in (0x1, 0x2):
+        raise _WsError(1002, "unknown opcode")
+    if n == 126:
+        n = struct.unpack("!H", _ws_read_exact(rfile, 2))[0]
+    elif n == 127:
+        n = struct.unpack("!Q", _ws_read_exact(rfile, 8))[0]
+    if opcode >= 0x8 and n > 125:
+        raise _WsError(1002, "bad control frame")
+    if n > max_size:
+        raise _WsError(1009, "message too large")
+    mask = _ws_read_exact(rfile, 4)
+    if n:
+        data = _ws_read_exact(rfile, n)
+        payload = bytes(data[i] ^ mask[i & 3] for i in range(n))
+    else:
+        payload = b""
+    return fin, opcode, payload
+
+
+class _LiveRegistry(object):
+    def __init__(self):
+        self.lock = threading.Lock()
+        self.seq = 0
+        self.cmd_seq = 0
+        self.clients = {}
+        self.pending = {}
+
+    def register(self, conn, role):
+        with self.lock:
+            self.seq += 1
+            cid = "c%d" % self.seq
+            conn.client_id = cid
+            conn.role = role
+            self.clients[cid] = conn
+        return cid
+
+    def unregister(self, cid, error="client-disconnected"):
+        with self.lock:
+            self.clients.pop(cid, None)
+            keys = [k for k in self.pending if k[0] == cid]
+            waiters = [self.pending.pop(k) for k in keys]
+        for p in waiters:
+            p.resolve({"ok": False, "error": error})
+
+    def list_clients(self):
+        now = time.monotonic()
+        with self.lock:
+            recs = list(self.clients.items())
+        out = []
+        for cid, conn in recs:
+            out.append({"id": cid, "role": conn.role,
+                        "ageMs": round((now - conn.last_rx) * 1000, 1),
+                        "connected": not conn.closed})
+        return out
+
+    def pick_target(self, wanted=None):
+        with self.lock:
+            if wanted:
+                conn = self.clients.get(str(wanted))
+                return conn if conn is not None and conn.role == "page" else None
+            pages = [c for c in self.clients.values() if c.role == "page"]
+            return pages[-1] if pages else None
+
+    def deliv(self, cid, msg):
+        cid_s = str(msg.get("id"))
+        with self.lock:
+            p = self.pending.pop((cid, cid_s), None)
+        if p is not None:
+            p.resolve(msg)
+
+    def call_page(self, target, expr, timeout_ms):
+        with self.lock:
+            self.cmd_seq += 1
+            cmd_id = "cmd%d" % self.cmd_seq
+            p = _LivePending()
+            self.pending[(target.client_id, cmd_id)] = p
+        cmd = {"id": cmd_id, "expr": expr, "timeoutMs": int(timeout_ms)}
+        try:
+            raw = json.dumps(cmd, separators=(",", ":"), ensure_ascii=False)
+            if len(raw.encode("utf-8")) > LIVE_WS_MAX:
+                with self.lock:
+                    self.pending.pop((target.client_id, cmd_id), None)
+                return {"ok": False, "error": "command-too-large"}
+            target.send_json(cmd)
+        except Exception:
+            with self.lock:
+                self.pending.pop((target.client_id, cmd_id), None)
+            try:
+                target.close()
+            except Exception:
+                pass
+            return {"ok": False, "error": "client-send-failed"}
+        if not p.event.wait(timeout_ms / 1000.0 + 1.0):
+            with self.lock:
+                self.pending.pop((target.client_id, cmd_id), None)
+            try:
+                target.send_json({"type": "cancel", "id": cmd_id})
+            except Exception:
+                pass
+            return {"ok": False, "error": "timeout"}
+        r = p.result if isinstance(p.result, dict) else None
+        if r is None:
+            return {"ok": False, "error": "bad-reply"}
+        return r
+
+    def handle_page_message(self, cid, msg):
+        if not isinstance(msg, dict):
+            return
+        if msg.get("id") is None:
+            return
+        self.deliv(cid, msg)
+
+    def handle_ctl_message(self, conn, msg):
+        if not isinstance(msg, dict):
+            return
+        kind = msg.get("type")
+        if kind is None and "expr" in msg:
+            kind = "eval"
+        rid = msg.get("id")
+        if kind == "list":
+            try:
+                conn.send_json({"type": "clients", "id": rid,
+                                "clients": self.list_clients()})
+            except Exception:
+                pass
+            return
+        if kind == "ping":
+            try:
+                conn.send_json({"type": "pong", "id": rid})
+            except Exception:
+                pass
+            return
+        if kind == "eval":
+            t = threading.Thread(target=self.ctl_eval,
+                                 args=(conn, msg, rid),
+                                 name="w18-ws-eval", daemon=True)
+            t.start()
+            return
+        try:
+            conn.send_json({"id": rid, "ok": False, "type": "error",
+                            "error": "unknown-request"})
+        except Exception:
+            pass
+
+    def ctl_eval(self, conn, msg, rid):
+        t0 = time.monotonic()
+        target = None
+        try:
+            expr = msg.get("expr")
+            if not isinstance(expr, str) or not expr.strip():
+                out = {"ok": False, "error": "expr-required"}
+            elif len(expr.encode("utf-8", "replace")) > LIVE_WS_MAX_EXPR:
+                out = {"ok": False, "error": "expr-too-large"}
+            else:
+                raw_to = msg.get("timeoutMs")
+                if raw_to is None:
+                    timeout_ms = LIVE_WS_DEFAULT_TIMEOUT_MS
+                elif (isinstance(raw_to, (int, float)) and
+                      not isinstance(raw_to, bool) and
+                      raw_to == raw_to and raw_to not in (float("inf"), float("-inf"))):
+                    timeout_ms = int(max(100, min(LIVE_WS_MAX_TIMEOUT_MS, raw_to)))
+                else:
+                    timeout_ms = None
+                if timeout_ms is None:
+                    out = {"ok": False, "error": "bad-timeout"}
+                else:
+                    wanted = msg.get("client")
+                    if not isinstance(wanted, str) or not wanted.strip():
+                        wanted = None
+                    target = self.pick_target(wanted)
+                    if target is None:
+                        out = {"ok": False,
+                               "error": "client-not-found" if wanted else "no-client"}
+                    else:
+                        reply = self.call_page(target, expr, timeout_ms)
+                        out = {"ok": bool(reply.get("ok"))}
+                        for k in ("type", "value", "text", "error", "truncated",
+                                  "elapsedMs"):
+                            if k in reply:
+                                out[k] = reply[k]
+                        if not out["ok"] and "error" not in out:
+                            out["error"] = "eval-failed"
+            res = {"id": rid,
+                   "clientId": target.client_id if target is not None else None,
+                   "ok": bool(out.get("ok")),
+                   "elapsedMs": round((time.monotonic() - t0) * 1000.0, 1)}
+            for k in ("type", "value", "text", "error", "truncated"):
+                if k in out:
+                    res[k] = out[k]
+            if "type" not in res:
+                res["type"] = "error" if not res["ok"] else "object"
+            # Keep the controller reply inside the same 1 MiB frame bound.
+            raw = json.dumps(res, separators=(",", ":"), ensure_ascii=False)
+            if len(raw.encode("utf-8")) > LIVE_WS_MAX:
+                txt = str(res.get("text") or "")[:65536]
+                res = {"id": rid, "clientId": res.get("clientId"),
+                       "ok": bool(res.get("ok")), "type": "string",
+                       "value": txt, "text": txt, "truncated": True,
+                       "elapsedMs": res.get("elapsedMs")}
+            conn.send_json(res)
+        except Exception as exc:
+            try:
+                conn.send_json({"id": rid, "ok": False, "type": "error",
+                                "error": "internal:%s" % type(exc).__name__,
+                                "clientId": target.client_id if target is not None else None})
+            except Exception:
+                pass
+
+
+_LIVE = _LiveRegistry()
+
+
 class Handler(BaseHTTPRequestHandler):
     server_version = "w18test/1.4"
     sys_version = ""
@@ -2996,12 +3537,202 @@ class Handler(BaseHTTPRequestHandler):
         except Exception:
             pass
 
-    def _send(self, code, body=b"", ctype="text/plain; charset=utf-8", event=None):
+    def _ws_http_error(self, code, body, ctype="text/plain; charset=utf-8",
+                       extra=None):
+        if isinstance(body, str):
+            body = body.encode("utf-8")
+        self.close_connection = True
         try:
             self.send_response(code)
             self.send_header("Content-Type", ctype)
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
+            self.send_header("Connection", "close")
+            for k, v in (extra or []):
+                self.send_header(k, v)
+            self.end_headers()
+            if self.command != "HEAD":
+                self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError, ConnectionError,
+                OSError) as exc:
+            self._client_disconnect(exc)
+            return
+        self._record(code, len(body))
+
+    def _ws_auth_first(self, conn):
+        self.connection.settimeout(LIVE_WS_AUTH_TIMEOUT)
+        try:
+            while True:
+                _fin, op, payload = _ws_read_frame(self.rfile, LIVE_WS_MAX)
+                if op == 0x9:
+                    conn.send_frame(0xA, payload)
+                    continue
+                if op == 0xA:
+                    continue
+                if op == 0x8:
+                    raise EOFError("closed before auth")
+                if op != 0x1:
+                    raise _WsError(1003, "text auth message required")
+                try:
+                    msg = json.loads(payload.decode("utf-8"))
+                except Exception:
+                    raise _WsError(1007, "invalid auth json")
+                if (not isinstance(msg, dict) or msg.get("type") != "auth"):
+                    raise _WsError(4401, "auth required")
+                role = msg.get("role") or "page"
+                if role not in ("page", "ctl"):
+                    raise _WsError(1002, "bad role")
+                return role
+        except (socket.timeout, TimeoutError):
+            raise _WsError(4401, "auth timeout")
+        finally:
+            try:
+                self.connection.settimeout(None)
+            except OSError:
+                pass
+
+    def _ws_route(self):
+        """GET /ctl/ws: RFC6455 handshake + hijack, or a normal refusal."""
+        if (self.command or "GET") != "GET":
+            return self._ws_http_error(405, "method not allowed\n")
+        upgrade = []
+        for h in (self.headers.get_all("Upgrade") or []):
+            upgrade += [x.strip().lower() for x in str(h).split(",") if x.strip()]
+        conn_toks = []
+        for h in (self.headers.get_all("Connection") or []):
+            conn_toks += [x.strip().lower() for x in str(h).split(",") if x.strip()]
+        if "websocket" not in upgrade or "upgrade" not in conn_toks:
+            return self._ws_http_error(
+                426, "websocket upgrade required\n",
+                extra=[("Upgrade", "websocket"),
+                       ("Sec-WebSocket-Version", "13")])
+        ver = (self.headers.get("Sec-WebSocket-Version") or "").strip()
+        if ver != "13":
+            return self._ws_http_error(
+                426, "unsupported websocket version\n",
+                extra=[("Sec-WebSocket-Version", "13")])
+        key = (self.headers.get("Sec-WebSocket-Key") or "").strip()
+        try:
+            raw_key = base64.b64decode(key.encode("ascii"), validate=True)
+        except Exception:
+            raw_key = b""
+        if len(raw_key) != 16:
+            return self._ws_http_error(400, "bad websocket key\n")
+        protos = []
+        for h in (self.headers.get_all("Sec-WebSocket-Protocol") or []):
+            protos += [p.strip() for p in str(h).split(",") if p.strip()]
+        w18_protos = [p for p in protos
+                      if p == "w18-live" or p.startswith("w18-live.")
+                      or p == "w18-ctl" or p.startswith("w18-ctl.")]
+        selected = None
+        role = None
+        if w18_protos:
+            selected = w18_protos[0]
+            role = "page" if selected.startswith("w18-live") else "ctl"
+        pre_auth = selected is None
+        accept = base64.b64encode(
+            hashlib.sha1((key + LIVE_WS_GUID).encode("ascii")).digest()
+        ).decode("ascii")
+        head = ["HTTP/1.1 101 Switching Protocols",
+                "Upgrade: websocket",
+                "Connection: Upgrade",
+                "Sec-WebSocket-Accept: " + accept]
+        if selected is not None:
+            head.append("Sec-WebSocket-Protocol: " + selected)
+        raw = ("\r\n".join(head) + "\r\n\r\n").encode("ascii")
+        try:
+            try:
+                self.connection.setsockopt(socket.IPPROTO_TCP,
+                                           socket.TCP_NODELAY, 1)
+            except OSError:
+                pass
+            self.wfile.write(raw)
+            self.wfile.flush()
+        except (BrokenPipeError, ConnectionResetError, ConnectionError,
+                OSError) as exc:
+            self._client_disconnect(exc)
+            return
+        self.close_connection = True
+        self._record(101, 0)
+        conn = _LiveConn(self.rfile, self.connection)
+        cid = None
+        try:
+            if pre_auth:
+                role = self._ws_auth_first(conn)
+            cid = _LIVE.register(conn, role)
+            conn.last_rx = time.monotonic()
+            conn.last_ping = conn.last_rx
+            conn.start_heartbeat()
+            if pre_auth:
+                conn.send_json({"type": "auth", "ok": True, "clientId": cid,
+                                "role": role})
+            else:
+                conn.send_json({"type": "hello", "clientId": cid,
+                                "role": role})
+            while not conn.closed:
+                _fin, op, payload = _ws_read_frame(self.rfile, LIVE_WS_MAX)
+                conn.last_rx = time.monotonic()
+                if op == 0x8:
+                    code = 1000
+                    if len(payload) >= 2:
+                        code = struct.unpack("!H", payload[:2])[0]
+                    conn.send_close(code)
+                    break
+                if op == 0x9:
+                    conn.send_frame(0xA, payload)
+                    continue
+                if op == 0xA:
+                    continue
+                if op == 0x2:
+                    conn.send_close(1003, "binary frames not supported")
+                    break
+                try:
+                    msg = json.loads(payload.decode("utf-8"))
+                except Exception:
+                    conn.send_close(1007, "invalid json")
+                    break
+                if role == "page":
+                    if isinstance(msg, dict) and msg.get("type") == "ping":
+                        try:
+                            conn.send_json({"type": "pong", "id": msg.get("id")})
+                        except Exception:
+                            pass
+                        continue
+                    _LIVE.handle_page_message(cid, msg)
+                else:
+                    _LIVE.handle_ctl_message(conn, msg)
+        except _WsError as exc:
+            conn.send_close(exc.code, exc.reason)
+        except (EOFError, BrokenPipeError, ConnectionResetError,
+                ConnectionError, OSError, socket.timeout, TimeoutError):
+            pass
+        except Exception as exc:
+            try:
+                sys.stderr.write("w18 ws: internal error %s\n"
+                                 % type(exc).__name__)
+            except Exception:
+                pass
+        finally:
+            conn.close()
+            if cid is not None:
+                _LIVE.unregister(cid)
+
+    def _send(self, code, body=b"", ctype="text/plain; charset=utf-8", event=None,
+              headers=None, cache="no-store"):
+        hdrs = dict(headers or {})
+        try:
+            if (code == 200 and len(body) >= 1024 and _gzip_wanted(ctype) and
+                    _accepts_gzip(self.headers.get("Accept-Encoding"))):
+                body = _gzip_cached(body)
+                hdrs["Content-Encoding"] = "gzip"
+                hdrs["Vary"] = "Accept-Encoding"
+            self.send_response(code)
+            if code != 304:
+                self.send_header("Content-Type", ctype)
+                self.send_header("Content-Length", str(len(body)))
+            self.send_header("Cache-Control", cache)
+            for k, v in hdrs.items():
+                self.send_header(k, v)
             if not self.close_connection:
                 # Explicit, not inferred: a keep-alive that has to be guessed
                 # is a keep-alive that gets it wrong at some intermediate.
@@ -3009,7 +3740,7 @@ class Handler(BaseHTTPRequestHandler):
                 # all of them.
                 self.send_header("Connection", "keep-alive")
             self.end_headers()
-            if self.command != "HEAD":
+            if self.command != "HEAD" and code != 304:
                 self.wfile.write(body)
         except (BrokenPipeError, ConnectionResetError, ConnectionError,
                 OSError) as exc:
@@ -3181,7 +3912,13 @@ class Handler(BaseHTTPRequestHandler):
                 j = data.find(b">", i)
                 if j > 0:
                     data = data[:j + 1] + inject + data[j + 1:]
-        self._send(200, data, ctype)
+        etag = '"%s"' % hashlib.sha1(data).hexdigest()[:24]
+        inm = self.headers.get("If-None-Match") or ""
+        if etag in [x.strip() for x in inm.split(",")]:
+            return self._send(304, b"", ctype, headers={"ETag": etag},
+                              cache="no-cache")
+        self._send(200, data, ctype, headers={"ETag": etag},
+                   cache="no-cache")
 
     def _status(self):
         lines = [l for l in _tail_lines(LOG) if l.strip()]
@@ -3417,6 +4154,8 @@ class Handler(BaseHTTPRequestHandler):
 
     def _route(self):
         parts = urlsplit(self.path)
+        if parts.path == CTRL_WS_PATH:
+            return self._ws_route()
         if parts.path.startswith(BEACON):
             return self._beacon()
         if parts.path in ("", "/", "/index.html"):
@@ -3436,6 +4175,13 @@ class Handler(BaseHTTPRequestHandler):
             if fp is None:
                 return self._send(404, b"not found\n")
             return self._file(fp)
+        if parts.path == DFG_ASSET:
+            # The DFG/FTL ARW module (dfg-arw.js), explicit like /prims.js.
+            # The DFG page itself is the ordinary root file /dfg-stage.html.
+            fp = _locate(DFG_ASSET)
+            if fp is None:
+                return self._send(404, b"not found\n")
+            return self._file(fp, ctype="application/javascript; charset=utf-8")
         if parts.path in ("/kaslr_slide_data.js", "/tools/kaslr_slide_data.js"):
             # Generated KASLR candidate cache lives under git-ignored data/
             # (produced by tools/gen_kaslr_slide_data.py); serve only this
@@ -3470,11 +4216,36 @@ class Handler(BaseHTTPRequestHandler):
             # served by the ordinary root-file path at /guide.html.
             return self._moved(GUIDE_PAGE)
         if parts.path == "/r":
-            # GET /r[?<extra>] -> 302 canonical chain URL (tagless).  The
-            # device types a short URL; levers and os= come from this server.
-            # /r/<anything> (including /r/) is not an alias -> 404 below.
-            dev = target_device()
+            # GET /r[?<extra>] -> 302 canonical chain URL (tagless), or the
+            # DFG stage when the ARW selection resolves to dfg.  The device
+            # types a short URL; the server owns the canonical page/levers and
+            # the UA-based default between cssbrotli and dfg.
+            ua = self.headers.get("User-Agent")
             origin = request_origin(self.headers)
+            try:
+                arw = resolve_arw(parts.query, ua)
+            except ValueError:
+                return self._send(404, b"not found\n")
+            if arw == ARW_DFG:
+                dev = target_device()
+                try:
+                    plan = chain_plan(parts.query, dev.get("os") or "")
+                except ValueError:
+                    return self._send(404, b"not found\n")
+                loc = "%s%s?%s" % (origin.rstrip("/"), DFG_PAGE,
+                                   plan["query"])
+                ev = _req_event(parts, 302, 0, self.command)
+                if ev is None:
+                    ev = {}
+                ev.update({"stage": "open",
+                           "verdict": "redirect", "critical": False,
+                           "digest": plan["digest"],
+                           "provenance": {"source": "dfg_plan",
+                                          "arw": ARW_DFG,
+                                          "ua": str(ua or "")[:200]},
+                           "q": _qdict(parts.query)})
+                return self._moved(loc, event=ev)
+            dev = target_device()
             try:
                 plan = chain_plan(parts.query, dev.get("os") or "")
             except ValueError:
@@ -3506,12 +4277,42 @@ class Handler(BaseHTTPRequestHandler):
             if stall_ms > 0:
                 time.sleep(stall_ms / 1000.0)
             return self._send(404, b"not found\n")
+        if parts.path == DFG_PAGE:
+            qv = _query_arw(parts.query)
+            if qv is not None:
+                if qv not in ARW_VALUES:
+                    return self._send(404, b"not found\n")
+                if qv == ARW_CSSBROTLI:
+                    extra = []
+                    for frag, k, _v in _query_fragments(parts.query):
+                        if k == "arw":
+                            continue
+                        extra.append(frag)
+                    loc = "%s/r?arw=%s%s" % (
+                        request_origin(self.headers).rstrip("/"), ARW_CSSBROTLI,
+                        ("&" + "&".join(extra)) if extra else "")
+                    ev = _req_event(parts, 302, 0, self.command) or {}
+                    ev.update({"stage": "open", "verdict": "redirect",
+                               "critical": False, "q": _qdict(parts.query)})
+                    return self._moved(loc, event=ev)
         fp = _locate(unquote(parts.path))
         if fp is None:
             return self._send(404, b"not found\n")
         inject = b""
-        if _flag(parts.query, "nc", "1"):
-            inject += NCJS
+        if parts.path == DFG_PAGE:
+            # DFG auto-detected page: nc/show/live default ON; build defaults
+            # from the iOS version in the UA when ?build= is absent.  All can
+            # still be overridden explicitly (nc=0, show=0, live=0, build=...).
+            inject += DFGJS
+            if not _flag_off(parts.query, "nc"):
+                qb = (_qdict(parts.query).get("build")
+                      or _default_dfg_build(self.headers.get("User-Agent")))
+                inject += NCJS_BY_BUILD.get(qb, NCJS)
+            if not _flag_off(parts.query, "live"):
+                inject += _live_inject()
+        elif _flag(parts.query, "nc", "1"):
+            qb = _qdict(parts.query).get("build") or ""
+            inject += NCJS_BY_BUILD.get(qb, NCJS)
         if not _flag(parts.query, "nostatus"):
             if _flag(parts.query, "status", "1"):
                 inject = INJECT
@@ -3575,12 +4376,42 @@ def ensure_data_tree():
             raise SystemExit("w18 data: cannot create %s: %s" % (f, exc))
 
 
+def _live_inject():
+    """Inline config + deferred loader for the opt-in live page only.
+
+    Appended to dfg-stage.html unless the request explicitly carries live=0
+    (DFG defaults on).  It defines the config and a hook; it does not load
+    ws-eval.js, allocate a WebSocket, or start a timer until the page calls
+    the hook after its rows finish (or on the fatal/rowsdone path)."""
+    cfg = json.dumps({"path": CTRL_WS_PATH},
+                     separators=(",", ":")).replace("</", "<\\/")
+    js = ("<script>window.__w18LiveCfg=%s;"
+          "window.__w18LiveHook=function(){"
+          "if(window.__w18LiveStarted)return;"
+          "window.__w18LiveStarted=1;"
+          "try{"
+          "var s=document.createElement('script');"
+          "s.src='%s';s.async=true;"
+          "s.onload=function(){try{window.__W18Live.start(window.__w18LiveCfg);}"
+          "catch(e){}};"
+          "s.onerror=function(){try{if(window.beacon)window.beacon("
+          "'dfg/live','load-error');}catch(e){}};"
+          "(document.head||document.documentElement).appendChild(s);"
+          "}catch(e){}"
+          "};</script>" % (cfg, WS_EVAL_ASSET))
+    return js.encode("utf-8")
+
+
 def main():
     ensure_data_tree()
-    try:
-        ip = local_ipv4s()[0]
-    except Exception:
-        ip = "127.0.0.1"
+    ip_override = (os.environ.get("W18_PUBLIC_IP") or "").strip()
+    if ip_override:
+        ip = ip_override
+    else:
+        try:
+            ip = local_ipv4s()[0]
+        except Exception:
+            ip = "127.0.0.1"
     # Session tickets are ON here (OP_NO_TICKET is deliberately gone): a beacon
     # needs the cheapest possible resumption, and a resumed handshake is one
     # round trip instead of two.  This is a transport change to the evidence

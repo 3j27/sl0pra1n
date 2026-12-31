@@ -558,12 +558,33 @@
     /* Presence/status only: never calls sys.kaslr gates/one/run or any
        native B2 method.  The Halfboard KASLR panel invokes those only from
        explicit user clicks. */
+    function hbSysExtrasBuildOk() {
+      try {
+        if (window.__ncSysExtrasSupported === false) return false;
+      } catch (e) {}
+      return true;
+    }
+    function hbSysExtrasBuildNote() {
+      var b = "";
+      try { b = String(window.__ncBuild || ""); } catch (e) {}
+      return "native-call/sys_extras.js has no offset table for build " +
+        (b || "unknown") + "; native CoreIPC/KASLR calls are disabled (fail closed)";
+    }
     function hbKaslrStatus() {
       var s = hbSys(), k = hbKaslr();
       var methods = [];
       if (k) { try { methods = Object.keys(k); } catch (e) {} }
       var version = null;
       try { if (k && k.VERSION != null) version = String(k.VERSION); } catch (e) {}
+      if (!hbSysExtrasBuildOk()) {
+        return {
+          ok: false, available: false, sysPresent: !!s,
+          version: null, methods: [], supported: false,
+          injector: "/tools/sys_extras_inject.js",
+          module: "/native-call/sys_extras.js",
+          note: hbSysExtrasBuildNote()
+        };
+      }
       return {
         ok: !!k, available: !!k, sysPresent: !!s,
         version: version, methods: methods,
@@ -929,6 +950,7 @@
        browser iframe.  All are no-ops with an honest error until the module
        is injected and window.sys.coreipc exists. */
     function hbCoreIpc() {
+      if (!hbSysExtrasBuildOk()) return null;
       var s = hbSys();
       return (s && s.coreipc && (typeof s.coreipc === "object" || typeof s.coreipc === "function")) ? s.coreipc : null;
     }
@@ -936,6 +958,17 @@
       var s = hbSys(), c = hbCoreIpc();
       var methods = [];
       if (c) { try { methods = Object.keys(c); } catch (e) {} }
+      if (!hbSysExtrasBuildOk()) {
+        var b = "";
+        try { b = String(window.__ncBuild || ""); } catch (e) {}
+        return {
+          ok: false, available: false, sysPresent: !!s,
+          methods: [], supported: false, build: b,
+          injector: "/tools/sys_extras_inject.js",
+          module: "/native-call/sys_extras.js",
+          note: hbSysExtrasBuildNote()
+        };
+      }
       return {
         ok: !!c, available: !!c, sysPresent: !!s,
         methods: methods,
@@ -1029,6 +1062,11 @@
       }
     }
     function hbInjectSysExtras() {
+      if (!hbSysExtrasBuildOk()) {
+        var stU = hbCoreIpcStatus();
+        stU.injected = false; stU.kaslr = false; stU.kaslrMethods = [];
+        return Promise.resolve(stU);
+      }
       return fetch("/native-call/sys_extras.js?v=" + Date.now(), { cache: "no-store" }).then(function (r) {
         if (!r.ok) throw new Error("HTTP " + r.status);
         return r.text();

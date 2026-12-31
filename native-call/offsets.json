@@ -1448,7 +1448,9 @@
     "_rename": "0x277569ad0",
     "_rmdir": "0x1ef77e3b0",
     "_symlink": "0x277569b08",
-    "_unlink": "0x1ef77e368"
+    "_unlink": "0x1ef77e368",
+    "_fstatfs": "0x2775699b8",
+    "_statfs": "0x277569b00"
    },
    "targets": {
     "_stat64": "0x239aec74c",
@@ -1489,7 +1491,9 @@
     "_rename": "0x239aeb3a0",
     "_rmdir": "0x239aeba30",
     "_symlink": "0x239af4668",
-    "_unlink": "0x239aec3a0"
+    "_unlink": "0x239aec3a0",
+    "_fstatfs": "0x239aecb20",
+    "_statfs": "0x239aeba88"
    },
    "qwords": {
     "_stat64": "0x80200000b9aec74c",
@@ -1530,7 +1534,9 @@
     "_rename": "0x80100000b9aeb3a0",
     "_rmdir": "0x80200000b9aeba30",
     "_symlink": "0x80100000b9af4668",
-    "_unlink": "0x80200000b9aec3a0"
+    "_unlink": "0x80200000b9aec3a0",
+    "_fstatfs": "0x80100000b9aecb20",
+    "_statfs": "0x80100000b9aeba88"
    },
    "provenance": {
     "_stat64": "MEASURED",
@@ -1571,7 +1577,9 @@
     "_rename": "MEASURED in the A20|24B156 census (iPhone19,3, key 0 div 0 ad 0, owner /usr/lib/system/libsystem_containermanager.dylib __AUTH)",
     "_rmdir": "MEASURED in the A20|24B156 census (iPhone19,3, key 0 div 0 ad 0, owner /usr/lib/libsqlite3.dylib __AUTH)",
     "_symlink": "MEASURED in the A20|24B156 census (iPhone19,3, key 0 div 0 ad 0, owner /usr/lib/system/libsystem_containermanager.dylib __AUTH)",
-    "_unlink": "MEASURED in the A20|24B156 census (iPhone19,3, key 0 div 0 ad 0, owner /usr/lib/libsqlite3.dylib __AUTH)"
+    "_unlink": "MEASURED in the A20|24B156 census (iPhone19,3, key 0 div 0 ad 0, owner /usr/lib/libsqlite3.dylib __AUTH)",
+    "_fstatfs": "MEASURED in broad_24B156_1903.json (A20|24B156 census, iPhone19,3, key 0 div 0 ad 0, owner /usr/lib/system/libsystem_containermanager.dylib __AUTH)",
+    "_statfs": "MEASURED in broad_24B156_1903.json (A20|24B156 census, iPhone19,3, key 0 div 0 ad 0, owner /usr/lib/system/libsystem_containermanager.dylib __AUTH)"
    },
    "labels": {
     "_stat64": "MEASURED",
@@ -1612,7 +1620,9 @@
     "_rename": "MEASURED",
     "_rmdir": "MEASURED",
     "_symlink": "MEASURED",
-    "_unlink": "MEASURED"
+    "_unlink": "MEASURED",
+    "_fstatfs": "MEASURED",
+    "_statfs": "MEASURED"
    },
    "source": "jb/.work/device-offsets.tsv + device-offsets.md \u00a73.3",
    "os_version": "27.2.1",

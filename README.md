@@ -1,24 +1,42 @@
-# sl0pra1n - iOS 27.0 exploit chain
+# sl0pra1n - iOS 27.0–27.2.1 exploit chain
 
 Safari → fakeobj/addrof → arbitrary r/w → IA/0/0 x0-x5 native calls
 
+Bugs used by iOS version:
+
+- **iOS 27.0 / 27.0.1 (CSS + Brotli):** CVE-2026-112615 + CVE-2026-111497
+- **iOS 27.2.1 (DFG):** CVE-2026-132519
+
 Tested primarily on iOS 27.0 (24A437) on an iPhone Air (A19 Pro, iPhone18,4),
-and also on vPhone using 27.0/24A437/iPhone18,2 and 27.0.1/24A446/iPhone99,11.
+on iOS 27.2.1 (24B156) on an iPhone 18 Pro Max (A20, iPhone19,3), and also on
+vPhone using 27.0/24A437/iPhone18,2 and 27.0.1/24A446/iPhone99,11.
 
 Bugs used:
 
-- **CVE-2026-112615** — WebKit `Style::Scope::createOrFindSharedShadowTreeResolver`
+- **CVE-2026-112615** *(iOS 27.0 / 27.0.1)* — WebKit
+  `Style::Scope::createOrFindSharedShadowTreeResolver`
   UAF (WebKit Bugzilla 324735, fixed in iOS/Safari 27.2): the font-promise
   re-entry trigger, fake `JSTouch` leak, aimed `Style::Resolver` free,
   `PointerEvent` reclaim, and `addrof`.
   Credit: **OpenAI Codex Security - Amy Burnett, Euntae Jang, Chris Rohlf
   with Anthropic Research** (Apple Safari 27.2 advisory).
-- **CVE-2026-111497** — Brotli block-switch OOB write in `libcompression` 1.0.9,
+- **CVE-2026-111497** *(iOS 27.0 / 27.0.1)* — Brotli block-switch OOB write in
+  `libcompression` 1.0.9,
   reachable in WebContent through `DecompressionStream('brotli')`: the
   chosen-address byte-write engine used to build the fake DOM
   node/StringImpl/JSArray and arbitrary read/write.
   Credit: **OpenAI Codex Security - Khai Tran and Sylvie Mayer** (Google CNA
   CVE record; Apple's iOS 27.2.1 advisory lists no researcher credit).
+- **CVE-2026-132519** *(iOS 27.2.1)* — JavaScriptCore DFG/FTL `for-in`
+  `EnumeratorPutByVal` dictionary lane confusion (WebKit Bugzilla 328108,
+  fixed in Safari 27.3): the optimized enumerator put skips the
+  inline/out-of-line storage check when a dictionary gains out-of-line
+  properties under an unchanged StructureID, giving a mistyped OOB store; the
+  chain uses it for `addrof` and a lane primitive, then a WebAssembly
+  portable-binding alias gives check-free `read64`/`write64` and disables GC.
+  Credit: Apple Safari 27.3 advisory (WebKit bug 328108); public PoC
+  [`Safari-27.2.1-arw`](https://github.com/0xbadbeeef/Safari-27.2.1-arw)
+  by deadb33f (MIT; see [`THIRD_PARTY_NOTICES.md`](THIRD_PARTY_NOTICES.md)).
 
 Optionally:
 
@@ -33,8 +51,12 @@ Optionally:
   Leaver)** (Apple advisory).
 - **CVE-2026-113897** - 0x0c01 PropagateDragAndDrop WebKit Process Model,
   WebKit Bugzilla 328129, fixed in iOS/Safari 27.2. Exercised by the File
-  Browser/CoreIPC grant helper, as a limited sandbox escape (narrow known-path
-  reads only).
+  Browser/CoreIPC grant helper on iOS 27.0/27.0.1, as a limited sandbox
+  escape (narrow known-path reads only). On iOS 27.2+ (for example 24B156)
+  the WebPageProxy message was removed — the old 0x0c01 slot is now
+  `PageExtendedBackgroundColorDidChange` — so the grant/read-via-blob path is
+  **not applicable**: `sys.coreipc.grantPaths` fails closed and File Browser
+  hides the Grant Read Extension and Read via Blob actions.
   Credit: **Mohit Negi (RootXLabs.ai), Stan S, Luke Francis, Jackson Kuja**
   (Apple advisory credit; fixed by Sihui Liu in WebKit commit
   `612064aca387`).
@@ -86,6 +108,13 @@ page to report its stages through `/beacon/*`.
    qword).
 5. The Python pwn drives Safari (fresh renderer per roll), tails beacons, gates
    on `/pl/install`, `/pl/selftest`, and `/pl/phasec`, and holds the tab.
+
+The short `/r` entry selects the ARW path automatically: explicit `arw=cssbrotli`
+or `arw=dfg` wins; otherwise iOS 27.0/27.0.1 uses the CSS + Brotli chain and
+other iOS versions use DFG.  DFG defaults `nc=1`, `show=1`, and `live=1`
+(override any with `=0`), with `build` taken from the iOS version in the UA
+where known (27.2.1 -> `24B156`).  The DFG page also exposes the optional live
+WebSocket eval channel (`/ctl/ws`, used by `tools/ws_eval.py`).
 
 Clean-checkout setup and host/device prerequisites are in [Setup](#setup)
 below. [`RESEARCH.md`](RESEARCH.md) entry 3.5.1 records the tested
@@ -290,10 +319,10 @@ in-process HTTPS listener and drives the following loop.
    keeps the listener and held tab live until Ctrl-C/SIGINT/SIGTERM (or
    `--hold-for SECS`). The page's `sl0pra1n` launcher/interface can then be
    used; see [Capabilities and primitives](#capabilities-and-primitives) for
-   what the held page exposes. A `HOLD_OK` marker blocks further device
-   actions: do not reboot, reload, navigate, or send HID input to a held
-   device; `--clear-hold` is the explicit operator-approval way to remove a
-   marker. `./pwn holdcheck` runs the read-only post-hold proof.
+   what the held page exposes. A `HOLD_OK` marker is cleared automatically
+   when the next recovery starts (it logs the epoch); pass `--no-clear-hold`
+   to keep the old refusal behavior (`--clear-hold` is still accepted for
+   compatibility). `./pwn holdcheck` runs the read-only post-hold proof.
 
 ### What to expect while it runs
 
@@ -319,7 +348,7 @@ in-process HTTPS listener and drives the following loop.
 |---|---|
 | `./pwn --check` | Offline pre-flight (pmd CLI/module 11.75.0, openssl, support, IPv4, data dir, port); exits without touching a device. |
 | `./pwn` | Self-contained recovery (same as `./pwn recover`): in-process HTTPS server + empirical boot gate + rolls + hold. |
-| `./pwn recover [--dry-run\|--verify-only]` | Read-only recovery checks; `--hold-for SECS` bounds the hold, `--no-probe` is a compatibility no-op (always full-chain-first), `--clear-hold` removes a valid HOLD-OK marker with explicit operator approval. |
+| `./pwn recover [--dry-run\|--verify-only]` | Read-only recovery checks; `--hold-for SECS` bounds the hold, `--no-probe` is a compatibility no-op (always full-chain-first), `--clear-hold` removes a valid HOLD-OK marker (default; `--no-clear-hold` refuses). `--arw cssbrotli\|dfg` forces the bug path instead of auto-selecting by iOS version. |
 | `./pwn go [--no-automation] [--confirm-probes 2] [--settle 20]` | Preflight draw probe → reboot-until-good on BAD-DRAW only → supervised roll → hold. |
 | `./pwn --udid <UDID> --rolls 12` | Legacy explicit foreground sweep (requires explicit flags). |
 | `./pwn status` / `./pwn hold` / `./pwn defuse` | Local status, hold proof, and defuse all-clear checks. |
@@ -332,9 +361,11 @@ in-process HTTPS listener and drives the following loop.
 
 Other useful flags: `--visualize` shows the live beacon TUI; `--log PATH` /
 `--no-log` / `--tee` control the stream log; `--http` requires
-`--no-boringfail`. `./pwn recover` supports `--dry-run` and `--verify-only`
-(read-only). See [`RESEARCH.md`](RESEARCH.md) entry 3.2.1 for exit codes,
-recovery states, and actions that remain manual.
+`--no-boringfail`; `--arw cssbrotli|dfg` (or `W18_ARW=...`) forces the
+CSS+Brotli or DFG/FTL bug path instead of choosing by iOS version.
+`./pwn recover` supports `--dry-run` and `--verify-only` (read-only). See
+[`RESEARCH.md`](RESEARCH.md) entry 3.2.1 for exit codes, recovery states, and
+actions that remain manual.
 
 ### Devices, targets, and runtime data
 
@@ -461,11 +492,15 @@ comparison), §1.3 (retcap).
 - **File Browser** (`tools/filebrowser.html` + `tools/fb_inject.js`): browses
   through `window.sys` (stat/open/read/listdir/statfs; writes guarded to
   PluginKit tmp). Its optional CoreIPC explicit-grant helper uses the 0x0c01
-  `PropagateDragAndDrop` path (CVE-2026-113897) via `sys.coreipc`; live tests
-  obtained only narrow `/System/Library` read tokens, not arbitrary
-  outside-sandbox access. The **Read via Blob** action registers an internal
-  file-backed blob and public blob URL, then fetches known exact paths (capped
-  at 1 MiB); it does not enumerate directories or bypass DAC/data protection.
+  `PropagateDragAndDrop` path (CVE-2026-113897) via `sys.coreipc` on iOS
+  27.0/27.0.1; live tests obtained only narrow `/System/Library` read tokens,
+  not arbitrary outside-sandbox access. The **Read via Blob** action registers
+  an internal file-backed blob and public blob URL, then fetches known exact
+  paths (capped at 1 MiB); it does not enumerate directories or bypass
+  DAC/data protection. **iOS 27.2+ / 24B156 is not applicable:** the 0x0c01
+  receiver is removed, `sys.coreipc.grantPaths` fails closed, and File Browser
+  hides both the Grant Read Extension and Read via Blob actions (the blob
+  action depends on the same grant/allow-list path).
 - **Other tools:** `tools/demo.html` + `demo_inject.js` (interactive demo
   overlay), `tools/browser-demo.html`, `tools/ncctl.py` (eval socket CLI),
   `tools/chain_reliability_stats.py` (reliability stats helper), and
@@ -620,7 +655,7 @@ python3 native-call/airpage.py --out nc-native.js
 |---|---|
 | `tools/halfboard.html` | Post-chain **sl0pra1n launcher** (9 visible apps: Native Files, Log, Console, Memory, Syscalls, Browser, CoreIPC, Settings, Kernel; internal `halfboard*` naming retained). |
 | `tools/halfboard_inject.js` | Launcher overlay injector / `parent.__halfHost` adapter / QEND auto-mount. |
-| `tools/filebrowser.html`, `tools/fb_inject.js` | File Browser UI and injector; uses `window.sys`; optional CoreIPC 0x0c01 grant helper and 0x026d/0x0269 blob-read action. |
+| `tools/filebrowser.html`, `tools/fb_inject.js` | File Browser UI and injector; uses `window.sys`; optional CoreIPC 0x0c01 grant helper and 0x026d/0x0269 blob-read action (iOS 27.0/27.0.1 only; hidden and unavailable on iOS 27.2+ / 24B156). |
 | `tools/sys_extras_inject.js` | Loads `native-call/sys_extras.js` into `window.sys` without reloading the held page. |
 | `tools/demo.html`, `tools/demo_inject.js`, `tools/browser-demo.html` | Interactive demo/Browser demo assets. |
 

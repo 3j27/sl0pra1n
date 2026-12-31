@@ -272,7 +272,10 @@ def gate_evidence(lines):
     hold is not blocked on live eval or any post-hold page probe.
     """
     out = {"install": False, "selftest": False, "phasec": False,
-           "install_ok": False, "selftest_ok": False, "phasec_ok": False}
+           "install_ok": False, "selftest_ok": False, "phasec_ok": False,
+           "dfg_adapter": False, "dfg_adapter_ok": False,
+           "dfg_rowsdone": False, "dfg_rowsdone_ok": False,
+           "dfg_live": False, "dfg_live_ok": False, "dfg_all_ok": False}
     for raw in lines or []:
         line = urllib.parse.unquote(str(raw))
         for name, key in GATE_KEYS:
@@ -281,8 +284,22 @@ def gate_evidence(lines):
             out[name] = True
             if re.search(r'"%s"\s*:\s*true\b' % re.escape(key), line):
                 out[name + "_ok"] = True
-    out["all_ok"] = bool(out["install_ok"] and out["selftest_ok"]
-                         and out["phasec_ok"])
+        if "/dfg/adapter" in line:
+            out["dfg_adapter"] = True
+            if re.search(r'/dfg/adapter\?ok=1(?:[:&\s]|$)', line):
+                out["dfg_adapter_ok"] = True
+        if "/dfg/rowsdone" in line:
+            out["dfg_rowsdone"] = True
+            if re.search(r'/dfg/rowsdone\?ok(?:\s|&|$)', line):
+                out["dfg_rowsdone_ok"] = True
+        if "/dfg/live" in line:
+            out["dfg_live"] = True
+            if re.search(r'/dfg/live\?connected(?:\s|&|$)', line):
+                out["dfg_live_ok"] = True
+    out["dfg_all_ok"] = bool(out["dfg_adapter_ok"]
+                             and out["dfg_rowsdone_ok"])
+    out["all_ok"] = bool((out["install_ok"] and out["selftest_ok"]
+                          and out["phasec_ok"]) or out["dfg_all_ok"])
     return out
 
 
@@ -808,6 +825,7 @@ class PhaseClock(object):
             if "HOLD-END" in ln:
                 self.marks["holdend"] = True
         for ln in bcn_lines:
+            low = urllib.parse.unquote(ln)
             for frame, nm in self._bcn_names(ln):
                 info[nm] = info.get(nm, 0) + 1
                 progressed = True
@@ -821,6 +839,19 @@ class PhaseClock(object):
                     self.marks["rows"] = True
                 elif nm.startswith("pl/restored") or nm == "budget":
                     self.marks["restored"] = True
+                elif nm == "dfg/adapter":
+                    self.marks["dfg_adapter"] = True
+                    if "ok=1" in low:
+                        self.marks["dfg_adapter_ok"] = True
+                        self.marks["install"] = True
+                elif nm == "dfg/rowsdone":
+                    self.marks["dfg_rowsdone"] = True
+                    if "/dfg/rowsdone?ok" in low:
+                        self.marks["dfg_rowsdone_ok"] = True
+                        if self.marks.get("dfg_adapter_ok"):
+                            self.marks["hold"] = True
+                elif nm == "dfg/live":
+                    self.marks["dfg_live"] = True
                 elif nm == "hold":
                     self.marks["hold"] = True
                 elif nm == "holdend":

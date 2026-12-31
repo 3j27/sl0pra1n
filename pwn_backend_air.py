@@ -2812,7 +2812,7 @@ class AirBackend(object):
                     plan = None
                 rc = await arroll.main(
                     self.cfg.udid, url, hold_s, 180, cap_s,
-                    automation=bool(getattr(self.cfg, "w18_automation", True)),
+                    automation=bool(getattr(self.cfg, "w18_automation", False)),
                     bk=self, plan=plan)
             finally:
                 if old_run_dir is None:

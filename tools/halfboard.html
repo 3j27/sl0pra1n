@@ -3173,7 +3173,7 @@ function kaslrCopyText(text, label) {
 }
 function updateKaslrSlideUI() {
   var dscEl = $("kaslrDsc"), valEl = $("kaslrSlideVal"), bootEl = $("kaslrBootVal"), metaEl = $("kaslrSlideMeta");
-  if (!dscEl && !valEl && !bootEl && !metaEl) return;
+  if (!dscEl && !valEl && !bootEl && !metaEl) { refreshKaslrWidget(); return; }
   var st = lastStatus || readStatus();
   var dsc = (st && st.S) ? fmtHex8(st.S) : "—";
   if (dscEl) dscEl.textContent = dsc;

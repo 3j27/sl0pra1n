@@ -202,9 +202,11 @@ function makeWorld(opts) {
     if (extra) for (const e of extra)
       writeQAny(e.addr + S, BigInt(e.q));
     if (tail) {
-      const cur = getQ(target + S + tail.at);
-      setQ(target + S + tail.at,
-        (cur & ~BigInt(tail.mask)) | BigInt(tail.q));
+      const at = target + S + tail.at;
+      let cur = 0n;
+      for (let i = 0; i < 8; i++) cur |= BigInt(getByte(at + BigInt(i))) << BigInt(8 * i);
+      const nv = (cur & ~BigInt(tail.mask)) | BigInt(tail.q);
+      for (let i = 0; i < 8; i++) setByte(at + BigInt(i), Number((nv >> BigInt(8 * i)) & 0xffn));
     }
   }
   function seedSpec(key, spec) {
@@ -215,9 +217,11 @@ function makeWorld(opts) {
       seedSlot(c.slot, c.target, key, spec.gates, spec.extra, spec.tail);
     }
   }
-  for (const k of Object.keys(MOD.B2_ADDR)) seedSpec(k, MOD.B2_ADDR[k]);
-  for (const k of Object.keys(MOD.COREIPC_ADDR)) {
-    const sp = MOD.COREIPC_ADDR[k];
+  const TBX = opts.table || (opts.tableKey ? MOD.BUILD_TABLES[opts.tableKey] : MOD);
+  const B2X = TBX.B2_ADDR, CIX = TBX.COREIPC_ADDR;
+  for (const k of Object.keys(B2X)) seedSpec(k, B2X[k]);
+  for (const k of Object.keys(CIX)) {
+    const sp = CIX[k];
     if (sp.data) {
       for (const d of sp.data) {
         const b = new Uint8Array(d.hex.length / 2);
@@ -512,9 +516,9 @@ function makeWorld(opts) {
     nextHeap += BigInt((nbytes + 0x20 + 7) & ~7);
     return a;
   }
-  function makeEncoder(name, dest, bodyBytes, ool, padBytes) {
+  function makeEncoder(name, dest, bodyBytes, ool, padBytes, capOverride) {
     const enc = allocObj(0x238);
-    const bodyCap = ool ? 0x1000 : 0x200;
+    const bodyCap = capOverride || (ool ? 0x1000 : 0x200);
     const bodyBase = ool ? allocObj(bodyCap) : (enc + 0x20n);
     const body = new Uint8Array(bodyCap);
     for (let i = 0; i < bodyBytes.length && i < bodyCap; i++) body[i] = bodyBytes[i];
@@ -569,13 +573,14 @@ function makeWorld(opts) {
     body985[2] = 0x85; body985[3] = 0x09;
     const bodyba3 = new Uint8Array(16);
     bodyba3[2] = 0xa3; bodyba3[3] = 0x0b;
-    const bodybb4 = new Uint8Array(0x656);
+    const bulky = !!(opts && opts.bulkOol);
+    const bodybb4 = new Uint8Array(bulky ? 0x26d0 : 0x656);
     bodybb4[2] = 0xb4; bodybb4[3] = 0x0b;
     for (let i = 16; i < bodybb4.length; i++) bodybb4[i] = (i * 7) & 0xff;
     const pad = [0x91, 0x92, 0x93, 0x94, 0x95, 0x96];
     for (let i = 0; i < 3; i++) queueAppend(makeEncoder(0x985, PAGE_ID, body985, false, pad));
     queueAppend(makeEncoder(0xba3, PAGE_ID, bodyba3, false, pad));
-    queueAppend(makeEncoder(0xbb4, PAGE_ID, bodybb4, true, pad));
+    queueAppend(makeEncoder(0xbb4, PAGE_ID, bodybb4, true, pad, bulky ? 0x26d0 : 0));
   }
 
   function drainNetQueue() {
@@ -779,6 +784,11 @@ function makeWorld(opts) {
       };
     }
   };
+  if (opts.tableKey) {
+    win.__ncBuild = String(opts.tableKey).split('|')[1] || '';
+    win.__ncTableKey = opts.tableKey;
+    win.__ncSysExtrasSupported = true;
+  }
   win.window = win;
   win.NCSYS = win.sys;
 
@@ -1227,6 +1237,18 @@ function bytesOfHex(h) {
 }
 
 /* ---- 12. CoreIPC convenience payloads ---------------------------------- */
+{
+  /* 27.2.1 WebKit can queue a 0xbb4 encoder with OOL bodyCap 0x26d0 (> the
+   * 0x1000 scratch read cap).  Snapshotting bodyCap caused bodysnap e:"len";
+   * only paddedLen bytes are overwritten and need snapshot/restore. */
+  const wb = makeWorld({ bulkOol: true });
+  const rb = wb.sys.coreipc.urlbar('https://oe.test/', { preWake: false });
+  ok(rb.ok === true && rb.patch.name === '0xbb3' && rb.patch.size === 50 &&
+     rb.candidate.bodyCap === '0x26d0' &&
+     wb.kernel.sent.some((m) => m.name === 0xbb3 && m.size === 50),
+     'L 0x0bb3 urlbar send handles a 0x26d0 OOL encoder bodyCap (bodysnap cap fix)',
+     JSON.stringify({ ok: rb.ok, e: rb.e, bodyCap: rb.candidate && rb.candidate.bodyCap }));
+}
 {
   const w = makeWorld();
   const r = w.sys.coreipc.urlbar('https://oe.test/', { preWake: false });
@@ -1797,6 +1819,143 @@ function bytesOfHex(h) {
   const bad = mk.setXattr(9, { mode: 'bogus' });
   ok(bad.ok === false && bad.e === 'bad-mode',
      'setXattr rejects unknown decmpfs mode', JSON.stringify(bad));
+}
+
+/* ---- 26. per-build/model table registry, provenance, fail-closed --------- */
+{
+  const repo = path.join(__dirname, '..');
+  const src = fs.readFileSync(path.join(repo, 'native-call', 'airpage.py'), 'utf8');
+  const block = /SYS_EXTRAS_TABLES\s*=\s*\{([\s\S]*?)\n\}/.exec(src);
+  const glueKeys = block
+    ? Array.from(block[1].matchAll(/"([^"]+)"\s*:\s*1/g)).map((m) => m[1])
+    : [];
+  const tableKeys = Object.keys(MOD.BUILD_TABLES);
+  ok(glueKeys.length >= 9 &&
+     glueKeys.every((k) => tableKeys.indexOf(k) >= 0) &&
+     tableKeys.every((k) => glueKeys.indexOf(k) >= 0),
+     'SYS_EXTRAS_TABLES and BUILD_TABLES have identical key sets',
+     JSON.stringify({ glue: glueKeys, tables: tableKeys }));
+  const newKeys = ['A20|24B156', 'A20|24A446', 'A20|24A94425',
+                   'A20|24A437', 'A19|24B156', 'A19|24A437',
+                   'A19|24A446', 'A19 Pro|24A446', 'A19 Pro|24A437'];
+  ok(newKeys.every((k) => glueKeys.indexOf(k) >= 0 && MOD.BUILD_TABLES[k]),
+     'priority build/model keys are registered in both places');
+
+  const baseB2 = Object.keys(MOD.B2_ADDR).sort();
+  const baseCI = Object.keys(MOD.COREIPC_ADDR).sort();
+  const offsets = JSON.parse(fs.readFileSync(path.join(repo, 'native-call', 'offsets.json'), 'utf8'));
+  const symMap = {
+    open: '_open', close: '_close', fstat64: '_fstat64', mmap: '_mmap',
+    pread: '_pread', unlink: '_unlink', writev: '_writev',
+    ftruncate: '_ftruncate', getgid: '_getgid', pivot: 'pivot',
+    mkstempDprotected: '_mkstemp_dprotected_np'
+  };
+  let provOk = true, shapeOk = true, offsetsOk = true, gateOk = true;
+  for (const k of newKeys) {
+    const t = MOD.BUILD_TABLES[k];
+    if (!t || typeof t.SOURCE !== 'string' || t.SOURCE.length < 20 ||
+        !Array.isArray(t.MODELS) || !t.MODELS.length ||
+        !/MEASURED|DERIVED/.test(t.SOURCE) ||
+        !/24A|24B|23G/.test(t.SOURCE)) provOk = false;
+    if (!t || !t.B2_ADDR || !t.COREIPC_ADDR ||
+        JSON.stringify(Object.keys(t.B2_ADDR).sort()) !== JSON.stringify(baseB2) ||
+        JSON.stringify(Object.keys(t.COREIPC_ADDR).sort()) !== JSON.stringify(baseCI) ||
+        !t.COREIPC_ADDR.webkit || t.COREIPC_ADDR.webkit.data.length !== 4 ||
+        typeof t.ERRNO_ADDR !== 'bigint' || typeof t.WEBPROCESS_GLOBAL !== 'bigint' ||
+        !t.FTRUNCATE || !t.FTRUNCATE.gates.length ||
+        JSON.stringify(t.B2_LAYOUT, (_, v) => typeof v === 'bigint' ? v.toString(16) : v) !== JSON.stringify(MOD.B2_LAYOUT, (_, v) => typeof v === 'bigint' ? v.toString(16) : v)) shapeOk = false;
+    // Every gate must be non-empty and every qword nonzero.
+    const allSpecs = [];
+    for (const n of baseB2) allSpecs.push(t.B2_ADDR[n]);
+    for (const n of baseCI) if (n !== 'webkit') allSpecs.push(t.COREIPC_ADDR[n]);
+    allSpecs.push(t.FTRUNCATE);
+    for (const sp of allSpecs) {
+      if (!sp || !sp.gates || !sp.gates.length ||
+          sp.gates.some((g) => typeof g[0] !== 'bigint' || typeof g[1] !== 'bigint' || g[1] === 0n))
+        gateOk = false;
+      if (sp && sp.copies && sp.copies.length !== 3) gateOk = false;
+      if (sp && sp.extra && sp.extra.length !== 1) gateOk = false;
+      if (sp && sp.tail && (typeof sp.tail.q !== 'bigint' || sp.tail.q === 0n)) gateOk = false;
+    }
+    if (!t.B2_ADDR.setter.copies || t.B2_ADDR.setter.copies.length !== 3 ||
+        !t.B2_ADDR.machVmUpdate.extra || t.B2_ADDR.machVmUpdate.extra.length !== 1 ||
+        !t.B2_ADDR.retcap.tail) gateOk = false;
+    // Cross-check rows that also exist in offsets.json for this table key.
+    const ot = offsets.tables[k];
+    if (ot) {
+      for (const [bk, osym] of Object.entries(symMap)) {
+        let sp = t.B2_ADDR[bk];
+        if (bk === 'ftruncate') sp = t.FTRUNCATE;
+        if (!sp || !ot.slots[osym] || !ot.targets[osym]) continue;
+        if (BigInt(sp.slot) !== BigInt(ot.slots[osym]) ||
+            BigInt(sp.target) !== BigInt(ot.targets[osym])) offsetsOk = false;
+      }
+    }
+  }
+  ok(provOk, 'every derived table carries SOURCE/MODELS provenance data');
+  ok(shapeOk, 'every derived table has complete B2/COREIPC/ERRNO/FTRUNCATE/WEBPROCESS/LAYOUT shape');
+  ok(gateOk, 'every derived table gate is non-empty, setter has 3 copies, machVmUpdate has extra, retcap has tail');
+  ok(offsetsOk, 'derived table slots/targets agree with native-call/offsets.json rows');
+  ok(MOD.BUILD_TABLES['A20|24B156'].B2_ADDR.invoke.gates[0][1] === 0xa9bd57f6dac1a7fen &&
+     MOD.BUILD_TABLES['A20|24B156'].B2_ADDR.retcap.tail.q === 0x5520015fn &&
+     MOD.BUILD_TABLES['A19 Pro|24A437'].B2_ADDR.retcap.tail.q === 0xd65f0fffn,
+     'A20 gates/tail use that build\'s actual PAC/retab encodings');
+
+  // Mixed-layout keys select the variant from a read-only mask+gated cell probe.
+  function probeWin(key, slot, target) {
+    return {
+      __ncTableKey: key, __ncSysExtrasSupported: true,
+      __pg: { g: 1, S: 0n },
+      __rr: function (a) {
+        return a === slot ? (0x8000000000000000n | target) : null;
+      }
+    };
+  }
+  const pA = MOD.tableForWin(probeWin('A19 Pro|24A446', 0x271425e48n, 0x2c34ec560n));
+  const pB = MOD.tableForWin(probeWin('A19 Pro|24A446', 0x271425e48n, 0x2c34a7560n));
+  ok(pA && pB && pA.B2_ADDR.setter.target === 0x2b704be68n &&
+     pB.B2_ADDR.setter.target === 0x2b7006e68n,
+     'A19 Pro|24A446 variant probe selects 18,1/18,2 vs 18,4 layouts',
+     JSON.stringify({ a: pA && String(pA.B2_ADDR.setter.target),
+                      b: pB && String(pB.B2_ADDR.setter.target) }));
+  const pAir = MOD.tableForWin(probeWin('A19 Pro|24A437', 0x271421e58n, 0x2c34a7560n));
+  const p18 = MOD.tableForWin(probeWin('A19 Pro|24A437', 0x271421e58n, 0x2c34ec560n));
+  ok(pAir && p18 && pAir.B2_ADDR.setter.target === 0x2b7006e68n &&
+     p18.B2_ADDR.setter.target === 0x2b704be68n,
+     'A19 Pro|24A437 variant probe selects Air 18,4 vs 18,1/18,2 layouts');
+  const p19 = MOD.tableForWin(probeWin('A19|24A446', 0x271425e48n, 0x2c3163560n));
+  const p183 = MOD.tableForWin(probeWin('A19|24A446', 0x271425e48n, 0x2c34ec560n));
+  ok(p19 && p183 && p19.B2_ADDR.sandboxConsume.target === 0x2c3163560n &&
+     p183.B2_ADDR.sandboxConsume.target === 0x2c34ec560n,
+     'A19|24A446 variant probe selects 18,5 vs 18,3 layouts');
+  ok(MOD.tableForWin(probeWin('A19 Pro|24A446', 0x271425e48n, 0x2c3400000n)) === null,
+     'variant probe mismatch fails closed');
+
+  // Unsupported table keys refuse without reading memory.
+  ok(MOD.buildChoice({ __ncTableKey: 'A19 Pro|23G83' }).ok === false &&
+     MOD.buildChoice({ __ncTableKey: 'A19 Pro|23G83' }).why === 'unsupported-build' &&
+     MOD.buildChoice({ __ncTableKey: 'vPhone Lemon|24A446' }).ok === false &&
+     MOD.buildChoice({ __ncTableKey: 'A20|24B156', __ncSysExtrasSupported: false }).ok === false,
+     'unsupported keys and explicit unsupported flag fail closed');
+}
+
+/* ---- 27. every registered table passes its own mock gates ---------------- */
+for (const k of Object.keys(MOD.BUILD_TABLES)) {
+  const t = MOD.BUILD_TABLES[k];
+  const tables = t.variants && t.variants.length
+    ? t.variants.map((v, i) => [k + ' variant ' + i, v.table])
+    : [[k, t]];
+  for (const [label, tbl] of tables) {
+    const w = makeWorld({ tableKey: k, table: tbl });
+    const bg = w.sys.b2.gates();
+    const cg = w.sys.coreipc.gates();
+    ok(bg.ok === true && cg.ok === true,
+       'mock gates pass for table ' + label,
+       JSON.stringify({ b2: bg.why || Object.keys(bg.gates || {}).filter((n) => !bg.gates[n].ok),
+         core: cg.why || Object.keys(cg.gates || {}).filter((n) => cg.gates[n] && !cg.gates[n].ok),
+         wk: cg.gates && cg.gates.webkit && cg.gates.webkit.checks
+               ? cg.gates.webkit.checks.length : null }));
+  }
 }
 
 console.log(pass + ' passed, ' + failn + ' failed');

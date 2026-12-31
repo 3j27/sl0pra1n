@@ -23,8 +23,9 @@ command:
                             fail-fast, hold proof marker/state JSON; HOLD_OK
                             keeps serving until interrupted;
                             --dry-run/--verify-only are read-only;
-                            --clear-hold removes a valid hold marker only
-                            after explicit operator approval and continues;
+                            --clear-hold removes a valid hold marker (default;
+                            --no-clear-hold refuses instead) and continues;
+                            --arw cssbrotli|dfg forces the ARW/bug path;
                             --attach-server/W18_BASE_URL keeps external attach
                             mode with no local listener)
   ./pwn holdcheck           read-only post-HOLD proof (script-verified vs
@@ -142,6 +143,10 @@ def _base(prog, desc):
                    help="pymobiledevice3 executable to use (W18_PMD)")
     p.add_argument("--data", default=None, help="data tree (W18_DATA)")
     p.add_argument("--page", default=None, help="page under test (W18_PAGE)")
+    p.add_argument("--arw", default=None, metavar="cssbrotli|dfg",
+                   help="force the ARW/bug path on /r: cssbrotli (CSS+Brotli) "
+                        "or dfg (DFG/FTL); default auto by iOS version "
+                        "(W18_ARW)")
     p.add_argument("--port", type=int, default=None, help="HTTPS port (W18_PORT)")
     p.add_argument("--attach-server", "--base-url", dest="attach_server",
                    default=None, metavar="URL",
@@ -183,13 +188,13 @@ def _add_gate_opts(p, reroll_default=False):
     import pwn_preflight as pf
     p.add_argument("--automation", dest="automation", action="store_true",
                    default=None,
-                   help="Safari automation session ON (W18_AUTOMATION=on; the "
-                        "default)")
+                   help="Safari automation session ON (W18_AUTOMATION=on; "
+                        "off by default so the phone stays interactive)")
     p.add_argument("--no-automation", dest="automation", action="store_false",
                    help="no WebDriver/WebInspector session: HID address-bar "
                         "open (needs DDI), beacon-only watching, probe-less "
-                        "hold (W18_AUTOMATION=off).  The preflight probe child "
-                        "runs in the same mode")
+                        "hold (W18_AUTOMATION=off; the default).  The preflight "
+                        "probe child runs in the same mode")
     p.add_argument("--max", type=int, default=None, metavar="N",
                    help="max probe attempts (default %d)" % pf.DEFAULT_MAX_PROBES)
     p.add_argument("--timeout", type=float, default=None, metavar="SECS",
@@ -237,8 +242,8 @@ def _add_gate_opts(p, reroll_default=False):
 def _make_cfg(fg, ns):
     """Build the same Config the roll uses, from the common flags."""
     base = fg.build_parser().parse_args([])
-    for k in ("udid", "pmd", "data", "page", "port", "verbose", "color",
-              "utc", "log", "no_log", "automation", "boringfail",
+    for k in ("udid", "pmd", "data", "page", "arw", "port", "verbose",
+              "color", "utc", "log", "no_log", "automation", "boringfail",
               "boringfail_suffix", "boringfail_chain",
               "boringfail_cache_dir", "attach_server"):
         if hasattr(ns, k):
@@ -256,11 +261,17 @@ def _sink(cfg):
 
 def _gate_kwargs(ns):
     import pwn_preflight as pf
+    try:
+        base_extra = pf.with_arw(ns.base_extra,
+                                 getattr(ns, "arw", None)
+                                 or os.environ.get("W18_ARW") or "")
+    except ValueError:
+        base_extra = ns.base_extra
     return dict(
         max_probes=ns.max if ns.max is not None else pf.DEFAULT_MAX_PROBES,
         timeout=(ns.timeout if ns.timeout is not None else pf.DEFAULT_TIMEOUT_S),
         reroll=bool(ns.reroll), reroll_max=ns.reroll_max,
-        unlock=bool(ns.unlock), base_extra=ns.base_extra,
+        unlock=bool(ns.unlock), base_extra=base_extra,
         fallback=ns.fallback,
         confirm_probes=(ns.confirm_probes if ns.confirm_probes is not None
                         else pf.DEFAULT_CONFIRM_PROBES),
@@ -354,6 +365,8 @@ def cmd_serve(fg, argv):
         child += ["--data", ns.data]
     if ns.page:
         child += ["--page", ns.page]
+    if getattr(ns, "arw", None):
+        child += ["--arw", ns.arw]
     if ns.port is not None:
         child += ["--port", str(ns.port)]
     if ns.verbose is not None:
@@ -436,6 +449,8 @@ def cmd_go(fg, argv):
               else pf.DEFAULT_BASE_EXTRA)
     import pwn_stream as _stream
     levers = _stream.strip_retry_param(levers)
+    levers = pf.with_arw(levers, getattr(ns, "arw", None)
+                         or os.environ.get("W18_ARW") or "")
     if ns.dry_run:
         print("GO dry-run udid=%s data=%s automation=%s"
               % (cfg.udid, cfg.data, "on" if cfg.w18_automation else "off"))
@@ -477,6 +492,8 @@ def cmd_go(fg, argv):
     if getattr(ns, "pmd", None):
         env["W18_PMD"] = ns.pmd
     env["W18_EXTRA"] = levers
+    if cfg.arw:
+        env["W18_ARW"] = cfg.arw
     env["W18_AUTOMATION"] = "1" if cfg.w18_automation else "0"
     if getattr(cfg, "attach_server", ""):
         env["W18_BASE_URL"] = cfg.attach_server
@@ -496,6 +513,8 @@ def cmd_go(fg, argv):
         argv_f += ["--data", cfg.data]
     if ns.page:
         argv_f += ["--page", ns.page]
+    if getattr(ns, "arw", None):
+        argv_f += ["--arw", ns.arw]
     if ns.port is not None:
         argv_f += ["--port", str(ns.port)]
     if ns.verbose is not None:
@@ -3060,6 +3079,8 @@ class RecoveryRunner(object):
         if not levers:
             levers = str(getattr(pf, "DEFAULT_BASE_EXTRA", "") or ""
                          ).strip("&")
+        levers = pf.with_arw(levers, getattr(self.cfg, "arw", "")
+                             or os.environ.get("W18_ARW") or "")
         _hd_raw = os.environ.get("W18_HDPROBE")
         hdprobe_env = (_hd_raw is None or not str(_hd_raw).strip()
                        or str(_hd_raw).strip().lower()
@@ -4127,7 +4148,7 @@ class RecoveryRunner(object):
                     self._log("WARN", "HOLD-MARKER cleared explicitly with "
                               "--clear-hold after operator approval "
                               "epoch=%s (json+txt removed; continuing live "
-                              "recovery)"
+                              "recovery; auto-default)"
                               % (mepoch if mepoch is not None else "?"))
                     marker = None
             if marker or self.holding:
@@ -4621,11 +4642,16 @@ def cmd_recover(fg, argv):
     p.add_argument("--verify-only", action="store_true",
                    help="read-only hold proof check (same as holdcheck; no "
                         "listener needed)")
-    p.add_argument("--clear-hold", action="store_true",
-                   help="explicit operator approval: remove a valid "
-                        "recovery-HOLD-OK.json/.txt hold marker (logs "
-                        "epoch) and continue live recovery in this invocation; "
-                        "never automatic; not applied by --dry-run/--verify-only")
+    ch = p.add_mutually_exclusive_group()
+    ch.add_argument("--clear-hold", dest="clear_hold", action="store_true",
+                    default=True,
+                    help="remove a valid recovery-HOLD-OK.json/.txt hold "
+                         "marker (logs epoch) and continue live recovery; "
+                         "now the default (kept for compatibility); not "
+                         "applied by --dry-run/--verify-only")
+    ch.add_argument("--no-clear-hold", dest="clear_hold", action="store_false",
+                    help="refuse live recovery when a valid hold marker "
+                         "exists instead of clearing it automatically")
     p.add_argument("--no-probe", dest="skip_boot_gate", action="store_true",
                    help="compatibility no-op: recover is always "
                         "full-chain-first (the probeD gate was removed)")

@@ -42,6 +42,31 @@ import server as _server
 import pwn_beacon as _beacon
 
 DEFAULT_BASE_EXTRA = ""
+ARW_VALUES = ("cssbrotli", "dfg")
+
+
+def normalize_arw(value):
+    """Normalize --arw/W18_ARW; ''/'auto' means let the server pick by UA."""
+    v = str(value or "").strip().lower()
+    if v in ("", "auto"):
+        return ""
+    if v in ("css", "cssb", "brotli", "cssbrotli"):
+        return "cssbrotli"
+    if v == "dfg":
+        return "dfg"
+    raise ValueError("unknown arw/bug %r (use cssbrotli or dfg)" % value)
+
+
+def with_arw(extra, arw):
+    """Append arw=<cssbrotli|dfg> to a query/extra string (dedup arw=)."""
+    val = normalize_arw(arw)
+    parts = [p for p in str(extra or "").strip("&").split("&")
+             if p and not p.startswith("arw=")]
+    if val:
+        parts.append("arw=" + val)
+    return "&".join(parts)
+
+
 PROBE_TAIL = _server.PROBE_TAIL
 DEFAULT_MAX_PROBES = 6
 # The draw is a pure function of kern.boottime, and the phone re-rolls that

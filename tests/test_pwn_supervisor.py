@@ -138,6 +138,34 @@ def test_phase_clock(tmp):
     ph, verdict, info = clk4.poll()
     ok(verdict != "failed" and "fail_fast" not in info,
        "clock: child frame f1/done is not a parent terminal failure")
+    # DFG landing: adapter ok -> install, nc/done -> rows, rowsdone ok -> HOLD
+    rd5 = os.path.join(tmp, "run5")
+    os.makedirs(rd5)
+    bcn5 = os.path.join(tmp, "beacons5.log")
+    open(bcn5, "w").close()
+    clk5 = S.PhaseClock(rd5, bcn5,
+                        deadlines={"LANDING": 30, "INSTALL": 30,
+                                   "ROWS": 30, "RESTORED": 30})
+    with open(os.path.join(rd5, "run.log"), "w") as fh:
+        fh.write("2026-01-01T00:00:00Z nav ok 1.0s https://x\n")
+    with open(bcn5, "a") as fh:
+        fh.write("2026-01-01T00:00:01Z 1.2.3.4 /beacon/dfg/adapter?"
+                 "ok%3D1%3AhitS%3D5 204 -\n")
+    ph, verdict, _ = clk5.poll()
+    ok(ph == "ROWS" and verdict == "ok",
+       "clock: dfg/adapter ok=1 -> ROWS")
+    with open(bcn5, "a") as fh:
+        fh.write("2026-01-01T00:00:02Z 1.2.3.4 /beacon/nc/done?23 204 -\n")
+    ph, verdict, _ = clk5.poll()
+    ok(ph == "RESTORED" and verdict == "ok",
+       "clock: DFG nc/done -> RESTORED")
+    clk5.deadlines["RESTORED"] = 0
+    with open(bcn5, "a") as fh:
+        fh.write("2026-01-01T00:00:03Z 1.2.3.4 /beacon/dfg/rowsdone?ok "
+                 "204 -\n")
+    ph, verdict, _ = clk5.poll()
+    ok((ph, verdict) == ("HOLD", "ok"),
+       "clock: DFG rowsdone ok -> HOLD (no RESTORED wedge)")
 
 
 def test_policy_and_classify(tmp):
@@ -255,6 +283,17 @@ def test_capture(tmp):
     ok(bad["install"] is True and bad["install_ok"] is False and
        bad["all_ok"] is False,
        "gates: ret:false is presence but not ok evidence")
+    dfg = S.gate_evidence([
+        "/beacon/dfg/adapter?ok%3D1%3AhitS%3D5 204 -",
+        "/beacon/dfg/rowsdone?ok 204 -",
+        "/beacon/dfg/live?connected 204 -"])
+    ok(dfg["dfg_adapter_ok"] and dfg["dfg_rowsdone_ok"] and
+       dfg["dfg_live_ok"] and dfg["dfg_all_ok"] and dfg["all_ok"],
+       "gates: DFG adapter+rowsdone+live is all_ok evidence")
+    bad_dfg = S.gate_evidence(["/beacon/dfg/adapter?ok%3D1 204 -"])
+    ok(bad_dfg["dfg_adapter_ok"] and not bad_dfg["dfg_all_ok"] and
+       not bad_dfg["all_ok"],
+       "gates: DFG adapter alone is not all_ok")
     ok(os.path.isfile(os.path.join(cfg.state, "supervisor.json")),
        "capture: supervisor.json state saved")
 

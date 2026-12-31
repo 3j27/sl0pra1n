@@ -780,3 +780,99 @@ so (the report's point-read was on deleted caches).  `A19 Pro|23G83`'s
 no such row), and its pivot note now matches the log (`key=0`, key IA; the
 qword high half 0x8020 is not the chained-fixup key).  The remaining gaps are
 unchanged (§6).
+
+---
+
+## 15. `sys_extras.js` per-build/model tables (2026-12-29)
+
+`native-call/sys_extras.js` now carries complete `BUILD_TABLES` entries for
+every offsets-table key whose cache/image set was available and fully
+derivable.  Each derived entry carries `SOURCE` and `MODELS` provenance data
+plus a comment block; every derived slot, target and gate qword comes from
+that build's own extracted dyld shared cache (never a guessed delta).  The
+gates use the actual instruction qwords at the reference target offsets —
+including the A20 ARM64e v2 `pacibsp` encoding (`0xdac1a7fe` low32) and
+`retab` encoding (`0x5520015f` on A20, `0xd65f0fff` elsewhere) — and the
+slots are IA/0/0 auth-rebase cells in the same owning image/segment as the
+Air reference slot.  For every derived table the eleven overlapping
+`B2_ADDR`/`FTRUNCATE` rows (`_open`, `_close`, `_fstat64`, `_mmap`, `_pread`,
+`_unlink`, `_writev`, `_ftruncate`, `_getgid`, `_mkstemp_dprotected_np`,
+`pivot`) agree with `offsets.json`, and all derived gates pass the offline
+mock gate harness (`tests/test_sys_extras.js`).
+
+| `BUILD_TABLES` key | models | source cache(s) / layout |
+|---|---|---|
+| `A19 Pro\|24A437` | `iPhone18,4` (Air/Guava layout), `iPhone18,1`, `iPhone18,2` | existing Air `AIR_24A437` (24A437 iPhone18,4) + derived `24A437__iPhone18,1` (identical to iPhone18,2); mixed-layout key, read-only variant probe selects layout |
+| `vPhone Guava\|24A437` | `iPhone99,11` | existing alias to `AIR_24A437` (Guava `.25`/`.54` cache bytes measured identical to Air in RESEARCH.md) |
+| `A19 Pro\|24A446` | `iPhone18,1`, `iPhone18,2` (layout A) and `iPhone18,4` (layout B) | derived from studio `24A446__iPhone18,1` (verified identical to local iPhone18,2) and `24A446__iPhone18,4`; mixed-layout key, variant probe |
+| `A19\|24A446` | `iPhone18,5` (layout B) and `iPhone18,3` (layout A) | derived from studio `24A446__iPhone18,5` and `24A446__iPhone18,3`; mixed-layout key, variant probe |
+| `A19\|24A437` | `iPhone18,5` | derived from studio `out2/24A437__iPhone18,5` |
+| `A19\|24B156` | `iPhone18,5` | derived from studio `out2/24B156__iPhone18,5` (its libwebrtc/libsystem_sandbox bases differ from `24B156__iPhone18,2`; the 18,2 cache is not used) |
+| `A20\|24A437` | `iPhone19,2`, `iPhone19,3` | derived from studio `out2/24A437__iPhone19,3`; iPhone19,2 cache derived and found identical |
+| `A20\|24A446` | `iPhone19,2`, `iPhone19,3`, `iPhone19,7` | derived from studio `24A446__iPhone19,3`; all three model caches derived independently and found identical |
+| `A20\|24A94425` | `iPhone19,4` | derived from studio `24A94425__iPhone19,4` |
+| `A20\|24B156` | `iPhone19,2`, `iPhone19,3`, `iPhone19,7` | derived from studio `24B156__iPhone19,3` (`dl_1903_24B156`); all three model caches extracted and derived independently, found identical |
+
+Mixed-layout keys do not guess from the model string: before any slot/target
+gate read they read the model-invariant `libsystem_containermanager`
+`__AUTH` sandbox-consume cell (`0x271421e58` on 24A437, `0x271425e48` on
+24A446), mask it with `0x7fffffffff` and select the table whose static
+sandbox target equals `(masked - S)`.  A successful probe matching no variant
+returns unsupported (fail closed); the old top-level table is used only when
+the probe primitive is unavailable (minimal/offline stubs), and the normal
+gates still fail closed on unreadable targets.  `A19 Pro|24A446` and
+`A19|24A446` probe the same 24A446 cell and distinguish layout A
+(`0x2c34ec560`) from layout B (`0x2c34a7560` / `0x2c3163560`) respectively;
+`A19 Pro|24A437` distinguishes Air layout B (`0x2c34a7560`) from layout A
+(`0x2c34ec560`).
+
+### 15.1 Derivation method and inputs
+
+Studio caches used (extracted with `ipsw` from the
+corresponding Apple restore IPSWs; `ipsw download ipsw --device ... --build
+... --dyld --dyld-arch arm64e` on 2026-12-29 for the four new model/IPSW
+sets):
+
+- `studio `dscwork/out/24A437__iPhone18,4`` (existing Air/Guava base),
+  `studio `w18-offsets/out/24A446__iPhone18,{1,5}``,
+  `studio `w18-offsets/out/24A446__iPhone19,{2,3,7}``,
+  `studio `w18-offsets/out/24A94425__iPhone19,4``,
+  `studio `w18-offsets/dl_1903_24B156/24B156__iPhone19,3``,
+  `studio `ios/2721/dsc2/24B156__iPhone18,2`` (verification only).
+- Newly extracted to studio `w18-offsets/out2`:
+  `24B156__iPhone18,5`, `24A437__iPhone19,3`, `24A437__iPhone18,5`,
+  `24A437__iPhone18,1`, `24A437__iPhone18,2`, `24A437__iPhone19,2`,
+  `24A446__iPhone18,3`, `23G83__iPhone18,2`.
+
+For each cache the targets were resolved from the image's own exported/local
+symbol tables (`.symbols` local names matched by unique prefix/suffix where
+the C++ ABI suffix changes, e.g. `beginEPvPK7CGPointP13path_iterator.*` and
+the `__dtor...AsmResourceBlob` dispatcher), then verified by reading the
+gate instruction qwords from that cache.  Slots were found by scanning every
+non-executable mapping for IA/0/0 auth-rebase qwords whose decoded target
+equals the derived target (using the 34/39-bit chained-fixup encoding) and
+selecting the candidate owned by the same image/segment as the reference
+slot.  `WEBPROCESS_GLOBAL` is the local symbol
+`__ZZN6WebKit10WebProcess9singletonEvE7process.0`; `ERRNO_ADDR` is
+`libsystem_kernel._errno`; `machVmUpdate.extra` is the exported
+`__kernelrpc_mach_vm_update_pointers_with_remote_tags` symbol (verified by
+actual bytes); the four `COREIPC_ADDR.webkit` checks were located by local
+`IPC::Connection::sendOutgoingMessages` / `sendMessageImpl` /
+`sendSyncMessage` symbols and read from the actual instruction bytes (the
+sendSyncMessage qos check uses the stable 12-byte
+`e803002a420340b2030160b2` prefix at the `mov w8,w0; orr x2; orr x3`
+sequence).
+
+### 15.2 Remaining unsupported keys (fail closed)
+
+| key | status | why / cache evidence |
+|---|---|---|
+| `A19 Pro\|23G83` | **absent** | 23G83 `libwebrtc` has no ML-DSA `EqualPublic` x0-x5 setter shape (`f9400429f9400408`/`+0x2c a9432525a9432104`) nor any `MLDSAImplementation` symbols; `_mach_vm_update` also has no IA/0/0 slot candidate in the 23G83 scan.  Any table added without a verified x0-x5 setter would fail the B2 chain. |
+| `A19\|23G83` | **absent** | same 23G83 cache limitation (no B2 x0-x5 setter). |
+| `vPhone Lemon\|24A446` | **absent** | only partial guest pulls exist locally (`tmp/sub54/dsc`: `.01/.28/.40` text; `.25/.54/.75` dylddata); text subcaches for ANECompiler, CoreGraphics, WebCore, libwebrtc, libcorecrypto, libsystem_platform, libsystem_sandbox, libsqlite3 and WebKit are missing, so the complete gate set cannot be verified from actual bytes.  The offsets.json Lemon table alone does not cover the sys_extras entries. |
+| `vPhone Olive\|24A446` | **absent** | only `.25/.40/.07/.09` pulled; `.54` producer slab is unavailable (see §6) and the remaining target text is missing. |
+
+The default Air/Guava 24A437 behavior is preserved (including the original
+AIR_24A437 table values); unsupported keys still attach no API, and
+`airpage.py` only loads `sys_extras.js` for the ten keys in
+`SYS_EXTRAS_TABLES`.

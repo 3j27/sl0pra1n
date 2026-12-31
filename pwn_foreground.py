@@ -52,6 +52,26 @@ if ROOT not in sys.path:
     sys.path.insert(0, ROOT)        # `import server` / `import arroll`
 DEFAULT_UDID = "00008150-001C64E234D2401C"
 DEFAULT_PAGE = "w18-gcquiet4-gck-quiet2-pq.html"
+
+
+def normalize_arw(value):
+    v = str(value or "").strip().lower()
+    if v in ("", "auto"):
+        return ""
+    if v in ("css", "cssb", "brotli", "cssbrotli"):
+        return "cssbrotli"
+    if v == "dfg":
+        return "dfg"
+    raise ValueError("unknown arw/bug %r (use cssbrotli or dfg)" % value)
+
+
+def with_arw(extra, arw):
+    val = normalize_arw(arw)
+    parts = [p for p in str(extra or "").strip("&").split("&")
+             if p and not p.startswith("arw=")]
+    if val:
+        parts.append("arw=" + val)
+    return "&".join(parts)
 BOOT_EXPECT_AIR = "A8915001-89F2-4231-9C3F-B6940E72938D"
 DEFAULT_PORT = 8443
 PORT_SCAN_LIMIT = 32          # 8443..8475 is enough for a handful of rigs
@@ -153,6 +173,10 @@ def build_parser():
                         "an executable file, otherwise resolution falls back "
                         "to PATH then `python -m pymobiledevice3`")
     p.add_argument("--page", help="page under test (W18_PAGE)")
+    p.add_argument("--arw", default=None, metavar="cssbrotli|dfg",
+                   help="force the ARW/bug path on /r: cssbrotli (CSS+Brotli) "
+                        "or dfg (DFG/FTL); default auto by iOS version "
+                        "(W18_ARW)")
     p.add_argument("--port", type=int,
                    help="listener port (W18_PORT); when neither is given and "
                         "%d is busy, the next free port is used" % DEFAULT_PORT)
@@ -193,13 +217,14 @@ def build_parser():
     p.add_argument("--automation", dest="automation", action="store_true",
                    default=None,
                    help="open the chain page through a Safari WebDriver/"
-                        "WebInspector session (W18_AUTOMATION=on; the default)")
+                        "WebInspector session (W18_AUTOMATION=on; off by "
+                        "default so the phone stays interactive)")
     p.add_argument("--no-automation", dest="automation", action="store_false",
                    help="never create a WebDriver/WebInspector session: open the "
                         "URL with pymobiledevice3 CoreDevice HID address-bar "
                         "entry (needs the DDI) or the pasteboard, watch only "
                         "beacons, and hold without the JS liveness probe "
-                        "(W18_AUTOMATION=off)")
+                        "(W18_AUTOMATION=off; the default)")
     p.add_argument("--rolls", type=int, default=None,
                    help="rolls to run (0 = serve only, for a smoke test)")
     p.add_argument("--force", action="store_true",
@@ -690,20 +715,32 @@ class Config(object):
         self.page = a.page or env.get("W18_PAGE") or DEFAULT_PAGE
         self.rolls = 12 if a.rolls is None else max(0, int(a.rolls))
         self.force = bool(a.force or truthy(env.get("W18_FORCE")))
+        raw_arw = getattr(a, "arw", None)
+        if raw_arw is None or str(raw_arw).strip() == "":
+            raw_arw = env.get("W18_ARW") or ""
+        try:
+            self.arw = normalize_arw(raw_arw)
+        except ValueError as exc:
+            self.arw = ""
+            if not getattr(self, "error", None):
+                self.error = "pwn: %s" % exc
         self.extra = _stream.strip_retry_param(env.get("W18_EXTRA") or "")
+        if self.arw:
+            self.extra = with_arw(self.extra, self.arw)
+            env["W18_ARW"] = self.arw
         if self.extra != (env.get("W18_EXTRA") or ""):
             env["W18_EXTRA"] = self.extra
         self.keep_rolling = truthy(env.get("W18_KEEP_ROLLING"))
-        # Safari automation (WebDriver/WebInspector session) is ON by default;
-        # --no-automation / W18_AUTOMATION=off is the HID-open, probe-less mode
-        # (RESEARCH.md §3.2.3).  Tri-state on the flag: absent
-        # means the environment decides.
+        # Safari automation (WebDriver/WebInspector session) is OFF by default
+        # so the phone stays interactive (HID-open, probe-less mode,
+        # RESEARCH.md §3.2.3); --automation / W18_AUTOMATION=on opts in.
+        # Tri-state on the flag: absent means the environment decides.
         asked_auto = getattr(a, "automation", None)
-        self.w18_automation = (truthy(env.get("W18_AUTOMATION", "1"))
+        self.w18_automation = (truthy(env.get("W18_AUTOMATION", "0"))
                                if asked_auto is None else bool(asked_auto))
         self.target = (env.get("W18_TARGET") or "air").strip()
         self.w18_os = (env.get("W18_OS") or "").strip()
-        self.boot_expect = env.get("W18_BOOT_EXPECT") or BOOT_EXPECT_AIR
+        self.boot_expect = (env.get("W18_BOOT_EXPECT") or "").strip()
         self.default_udid = DEFAULT_UDID
         self.py = env.get("PY") or sys.executable
         # One shared resolver for every pymobiledevice3 call: explicit

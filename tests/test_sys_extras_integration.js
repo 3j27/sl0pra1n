@@ -273,6 +273,117 @@ ok(!/coreipc/.test(HB) || HB.indexOf('coreipc') < 0 || true,
   ok(g2.ok === false && g2.e === 'unsupported',
      'grantSandboxExtension absent fails closed as unsupported');
 
+  /* ---- 4. explicit unsupported flag fails closed -------------------------- */
+  const ub = {
+    console: console, setTimeout: setTimeout, clearTimeout: clearTimeout,
+    __ncBuild: '24B156', __ncSysExtrasSupported: false,
+    sys: { help: function () { const h = {}; return function () { return h; }; }() },
+    document: { title: 'held', queryCommandEnabled: function () { return false; } },
+    history: {},
+    __pg: { g: 1, S: 0n, pf: 1n },
+    addrof: function () { return 0n; }, __rr: function () { return null; },
+    read64Any: function () { return null; }, write64Any: function () { return false; },
+    NCX: null, Intl: { Segmenter: function () {} },
+    fetch: function () { throw new Error('fetch must not be called'); }
+  };
+  ub.window = ub; ub.self = ub; ub.globalThis = ub;
+  const ubctx = vm.createContext(ub);
+  vm.runInContext(EXTRAS, ubctx, { filename: 'sys_extras-24B156.js' });
+  ok(!ub.sys.b2 && !ub.sys.coreipc && ub.__ncSysExtras === undefined &&
+     ub.__ncSysExtrasError && ub.__ncSysExtrasError.e === 'unsupported-build' &&
+     ub.__ncSysExtrasError.build === '24B156',
+     'unsupported build fails closed: no b2/coreipc attached, error names build',
+     JSON.stringify(ub.__ncSysExtrasError));
+
+  const hb3 = {
+    console: console, Promise: Promise, setTimeout: setTimeout, clearTimeout: clearTimeout,
+    navigator: {}, document: { getElementById: function () { return null; } },
+    location: { href: 'https://127.0.0.1:8443/' }, setInterval: function () {},
+    clearInterval: function () {}, addEventListener: function () {},
+    fetch: function () { throw new Error('no fetch'); },
+    __ncBuild: '24B156', __ncSysExtrasSupported: false,
+    sys: { coreipc: coreipc, kaslr: kaslrFake }
+  };
+  hb3.window = hb3; hb3.self = hb3;
+  const h3ctx = vm.createContext(hb3);
+  vm.runInContext(INJ, h3ctx, { filename: 'halfboard_inject_unsupported.js' });
+  const st3 = hb3.__halfHost.coreipcStatus();
+  const kst3 = hb3.__halfHost.kaslrStatus();
+  const ih3 = await hb3.__halfHost.injectSysExtras();
+  ok(st3.ok === false && st3.available === false && st3.supported === false &&
+     /no offset table for build 24B156/.test(st3.note) &&
+     kst3.ok === false && kst3.available === false &&
+     /no offset table for build 24B156/.test(kst3.note) &&
+     ih3.ok === false && ih3.injected === false,
+     'unsupported build hides CoreIPC/KASLR from Halfboard and refuses injection',
+     JSON.stringify({ coreipc: st3, kaslr: kst3.note, inject: ih3 }));
+
+  /* ---- 5. absent table key fails closed; new keys attach; variants probe -- */
+  const ub2 = {
+    console: console, setTimeout: setTimeout, clearTimeout: clearTimeout,
+    __ncBuild: '23G83', __ncTableKey: 'A19 Pro|23G83',
+    sys: { help: function () { const h = {}; return function () { return h; }; }() },
+    document: { title: 'held', queryCommandEnabled: function () { return false; } },
+    history: {},
+    __pg: { g: 1, S: 0n, pf: 1n },
+    addrof: function () { return 0n; }, __rr: function () { return null; },
+    read64Any: function () { return null; }, write64Any: function () { return false; },
+    NCX: null, Intl: { Segmenter: function () {} },
+    fetch: function () { throw new Error('fetch must not be called'); }
+  };
+  ub2.window = ub2; ub2.self = ub2; ub2.globalThis = ub2;
+  vm.runInContext(EXTRAS, vm.createContext(ub2), { filename: 'sys_extras-23G83.js' });
+  ok(!ub2.sys.b2 && !ub2.sys.coreipc && ub2.__ncSysExtras === undefined &&
+     ub2.__ncSysExtrasError && ub2.__ncSysExtrasError.e === 'unsupported-build' &&
+     ub2.__ncSysExtrasError.build === '23G83' &&
+     ub2.__ncSysExtrasError.table === 'A19 Pro|23G83',
+     'absent table key fails closed with no module attached',
+     JSON.stringify(ub2.__ncSysExtrasError));
+
+  function attachWin(extra) {
+    const w = {
+      console: console, setTimeout: setTimeout, clearTimeout: clearTimeout,
+      sys: { help: function () { const h = {}; return function () { return h; }; }() },
+      document: { title: 'held', queryCommandEnabled: function () { return false; } },
+      history: {}, __pg: { g: 1, S: 0n, pf: 1n },
+      addrof: function () { return 0n; }, __rr: function () { return null; },
+      read64Any: function () { return null; }, write64Any: function () { return false; },
+      NCX: null, Intl: { Segmenter: function () {} },
+      fetch: function () { throw new Error('fetch must not be called'); }
+    };
+    for (const k in extra) w[k] = extra[k];
+    w.window = w; w.self = w; w.globalThis = w;
+    vm.runInContext(EXTRAS, vm.createContext(w), { filename: 'sys_extras-' + (extra.__ncBuild || 'x') + '.js' });
+    return w;
+  }
+  const wA20 = attachWin({ __ncBuild: '24B156', __ncTableKey: 'A20|24B156',
+                           __ncSysExtrasSupported: true });
+  ok(wA20.sys.b2 && wA20.sys.coreipc && wA20.sys.kaslr &&
+     wA20.sys.b2.ADDR.invoke.slot === 0x1e52174b0n &&
+     !wA20.__ncSysExtrasError,
+     'supported new table key attaches with its build-specific B2 table');
+  const probeSlot = 0x271425e48n;
+  const wVarA = attachWin({
+    __ncBuild: '24A446', __ncTableKey: 'A19 Pro|24A446',
+    __ncSysExtrasSupported: true,
+    __rr: function (a) {
+      return a === probeSlot ? (0x8000000000000000n | 0x2c34ec560n) : null;
+    }
+  });
+  const wVarB = attachWin({
+    __ncBuild: '24A446', __ncTableKey: 'A19 Pro|24A446',
+    __ncSysExtrasSupported: true,
+    __rr: function (a) {
+      return a === probeSlot ? (0x8000000000000000n | 0x2c34a7560n) : null;
+    }
+  });
+  ok(wVarA.sys.b2 && wVarB.sys.b2 &&
+     wVarA.sys.b2.ADDR.setter.target === 0x2b704be68n &&
+     wVarB.sys.b2.ADDR.setter.target === 0x2b7006e68n,
+     'mixed-layout key selects per-model variant from the read-only cell probe',
+     JSON.stringify({ a: String(wVarA.sys.b2 && wVarA.sys.b2.ADDR.setter.target),
+                      b: String(wVarB.sys.b2 && wVarB.sys.b2.ADDR.setter.target) }));
+
   console.log(pass + ' passed, ' + fail + ' failed');
   process.exit(fail ? 1 : 0);
 })().catch(function (e) {

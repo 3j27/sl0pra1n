@@ -6330,7 +6330,7 @@ function __ncFbBoot() {
     var u = null;
     try { u = window.__ncFilebrowserUrl || window.__fbUrl || null; } catch (e) {}
     if (typeof u !== 'string' || !u) u = '/tools/filebrowser.html';
-    return u + (u.indexOf('?') < 0 ? '?' : '&') + 'v=' + Date.now();
+    return u;
   }
   function contentWidth() {
     var w = 0;
@@ -6464,7 +6464,7 @@ function __ncFbBoot() {
     S.loading = true;
     var url = fbUrl();
     try {
-      fetch(url, { cache: 'no-store' }).then(function (r) {
+      fetch(url, { cache: 'no-cache' }).then(function (r) {
         if (!r || r.ok === false) throw new Error('HTTP ' + (r ? r.status : 'error'));
         return r.text();
       }).then(function (html) {

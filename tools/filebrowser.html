@@ -3854,11 +3854,16 @@ function updateBackendChrome() {
   els.statusBackend.textContent = caps.live ? 'Live window.sys' : 'Stub sandbox';
   els.statusDot.classList.toggle('live', !!caps.live);
   if (els.blobReadBtn) {
+    const legacyUnsup = legacyGrantUnsupported();
     const blobOk = coreipcBlobAvailable();
+    els.blobReadBtn.hidden = legacyUnsup;
+    els.blobReadBtn.style.display = legacyUnsup ? 'none' : '';
     els.blobReadBtn.disabled = !blobOk;
     els.blobReadBtn.title = blobOk
       ? 'Read a known file via CoreIPC blob (0x026d/0x0269)'
-      : 'Read via Blob requires live window.sys.coreipc (inject native-call/sys_extras.js)';
+      : (legacyUnsup
+          ? legacyGrantNote()
+          : 'Read via Blob requires live window.sys.coreipc (inject native-call/sys_extras.js)');
   }
   renderGuardNote();
   renderMountNote();
@@ -7599,6 +7604,8 @@ function coreipcTokenKey(t) {
 }
 async function coreipcGrantAndConsume(paths, opts) {
   opts = opts || {};
+  if (legacyGrantUnsupported())
+    return { ok: false, e: 'unsupported-os', note: legacyGrantNote() };
   const c = coreipcObj();
   if (!c || typeof c.grantPaths !== 'function')
     return { ok: false, e: 'unsupported', note: coreipcStatus().note };
@@ -7671,6 +7678,7 @@ async function coreipcOpenWithExtension(path, opts) {
            grant: gc.grant || null, consume: gc, paths: paths, navigate: nav };
 }
 async function coreipcGrantAndOpen(path) {
+  if (legacyGrantUnsupported()) { toast(legacyGrantNote(), 'warn', 4400); return { ok: false, e: 'unsupported-os' }; }
   if (!coreipcAvailable()) { toast('window.sys.coreipc absent: inject native-call/sys_extras.js first', 'warn', 4000); return { ok: false, e: 'unsupported' }; }
   const r = await coreipcOpenWithExtension(path, {});
   if (r.ok) toast('CoreIPC read extension consumed for ' + path, 'ok', 3000);
@@ -7687,7 +7695,22 @@ async function coreipcGrantAndOpen(path) {
      WebContent -> Network  0x0269 RegisterBlobURL (bind public URL + topOrigin)
      page fetch(public blob URL) -> Network reads the file under its sandbox
    The 0x026d call is only attempted after the 0x0dfb barrier is observed. */
+function legacyGrantUnsupported() {
+  try {
+    const b = String(window.__ncBuild || '');
+    const k = String(window.__ncTableKey || '');
+    if (/24B156/.test(b) || /\|?24B156/.test(k)) return true;
+    const ua = String((typeof navigator !== 'undefined' && navigator.userAgent) || '');
+    const m = /(?:CPU (?:iPhone )?OS|OS)\s+([0-9]+)[._]([0-9]+)/.exec(ua);
+    if (m && (Number(m[1]) > 27 || (Number(m[1]) === 27 && Number(m[2]) >= 2))) return true;
+  } catch (e) {}
+  return false;
+}
+function legacyGrantNote() {
+  return 'CVE-2026-113897 (CoreIPC 0x0c01 grant/read-via-blob) is fixed in iOS 27.2+; unavailable on this build (requires iOS 27.0/27.0.1)';
+}
 function coreipcBlobAvailable() {
+  if (legacyGrantUnsupported()) return false;
   if (typeof Backend === 'undefined' || !Backend || Backend.kind !== 'live') return false;
   const c = coreipcObj();
   return !!(c && typeof c.grantPaths === 'function' &&
@@ -7705,7 +7728,9 @@ function coreipcBlobStatus() {
     hasRegisterFileBlob: !!(c && typeof c.registerFileBlob === 'function'),
     note: coreipcBlobAvailable()
       ? 'window.sys.coreipc blob helpers present'
-      : 'window.sys.coreipc needs grantPaths + pumpIncoming + registerFileBlob (inject native-call/sys_extras.js without reload)'
+      : (legacyGrantUnsupported()
+          ? legacyGrantNote()
+          : 'window.sys.coreipc needs grantPaths + pumpIncoming + registerFileBlob (inject native-call/sys_extras.js without reload)')
   };
 }
 const BLOB_FETCH_MAX = 1024 * 1024;        // default fetch cap (1 MiB)
@@ -7924,8 +7949,9 @@ async function coreipcBlobReadInner(path, opts) {
 function openBlobReadDialog(initialPath) {
   closeContextMenu(); closeBackendMenu();
   if (!coreipcBlobAvailable()) {
-    toast('window.sys.coreipc blob helpers absent: inject native-call/sys_extras.js', 'warn', 4200);
-    return { ok: false, e: 'unsupported' };
+    toast(legacyGrantUnsupported() ? legacyGrantNote() :
+      'window.sys.coreipc blob helpers absent: inject native-call/sys_extras.js', 'warn', 4200);
+    return { ok: false, e: legacyGrantUnsupported() ? 'unsupported-os' : 'unsupported' };
   }
   const cur = state.currentPath && state.currentPath !== '/' ? state.currentPath : '';
   const start = initialPath || cur || '/etc/hosts';
@@ -8013,6 +8039,8 @@ function setGrantNotice(info) {
 }
 async function autoGrantSandboxPath(path, reason, opts) {
   opts = opts || {};
+  if (legacyGrantUnsupported())
+    return { ok: false, e: 'unsupported-os', note: legacyGrantNote() };
   const target = normPath(String(path == null ? '' : path), '/');
   if (!target) return { ok: false, e: 'path' };
   if (!opts.force && state.grantAttempts.has(target)) {
@@ -8125,17 +8153,21 @@ function buildContextItems(row) {
   add({ label: 'Truncate (ftruncate)…', icon: 'terminal', note: 'open·ftruncate·close', disabled: !targetRegular || !g(row.path), hint: !targetRegular ? 'Truncate needs a regular file (not a folder, device, or broken link).' : gHint, action: () => { closeContextMenu(); openTruncateModal({ path: row.path, entry: entry }); } });
 
   add({ section: 'System & API' });
-  add({ label: 'Grant Read Extension (CoreIPC 0x0c01)', icon: 'lock',
-        note: coreipcAvailable() ? '0x0c01·consume' : 'coreipc n/a',
-        disabled: !coreipcAvailable(),
-        hint: 'Inject native-call/sys_extras.js without reload (tools/sys_extras_inject.js), then retry: issues a read-only sandbox extension for this path and consumes the token.',
-        action: () => { closeContextMenu(); fire(coreipcGrantAndOpen(row.path)); } });
-  add({ label: 'Read via Blob (CoreIPC 0x026d/0x0269)', icon: 'download',
-        note: coreipcBlobAvailable() ? '0x0c01→0x026d/0x0269→fetch' : 'coreipc n/a',
-        disabled: isDirish || !coreipcBlobAvailable(),
-        hint: isDirish ? 'Blob read is for a known file path, not a folder.' :
-          'Inject native-call/sys_extras.js without reload (tools/sys_extras_inject.js), then retry: sends 0x0c01, waits for the 0x0dfb allow-list barrier, registers 0x026d/0x0269, and fetches the public blob URL.',
-        action: () => { closeContextMenu(); fire(previewFileViaBlob(row)); } });
+  const legacyUnsup = legacyGrantUnsupported();
+  const grantOk = !legacyUnsup && coreipcAvailable();
+  if (!legacyUnsup) {
+    add({ label: 'Grant Read Extension (CoreIPC 0x0c01)', icon: 'lock',
+          note: grantOk ? '0x0c01·consume' : 'coreipc n/a',
+          disabled: !grantOk,
+          hint: 'Inject native-call/sys_extras.js without reload (tools/sys_extras_inject.js), then retry: issues a read-only sandbox extension for this path and consumes the token.',
+          action: () => { closeContextMenu(); fire(coreipcGrantAndOpen(row.path)); } });
+    add({ label: 'Read via Blob (CoreIPC 0x026d/0x0269)', icon: 'download',
+          note: coreipcBlobAvailable() ? '0x0c01→0x026d/0x0269→fetch' : 'coreipc n/a',
+          disabled: isDirish || !coreipcBlobAvailable(),
+          hint: isDirish ? 'Blob read is for a known file path, not a folder.' :
+            'Inject native-call/sys_extras.js without reload (tools/sys_extras_inject.js), then retry: sends 0x0c01, waits for the 0x0dfb allow-list barrier, registers 0x026d/0x0269, and fetches the public blob URL.',
+          action: () => { closeContextMenu(); fire(previewFileViaBlob(row)); } });
+  }
   add({ label: 'Mounts & Devices…', icon: 'disk', note: 'statfs·mounts', action: () => { closeContextMenu(); fire(openMountsPanel()); } });
   add({ label: 'Read /dev/urandom (16 B)', icon: 'wave', note: 'urandom', action: () => { closeContextMenu(); fire(runUrandomDemo()); } });
   add({ label: 'Sample /etc/hosts', icon: 'file-text', note: 'hosts', action: () => { closeContextMenu(); fire(runHostsDemo()); } });

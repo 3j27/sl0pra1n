@@ -15,7 +15,7 @@ LEGACY_FRAME_RE = re.compile(r"^(.+)b(\d+)$")
 
 # First path segment of a tagless multi-segment stage.
 TAGLESS_PREFIXES = frozenset((
-    "pl", "nc", "stage", "in", "cont", "drv", "scan",
+    "pl", "nc", "dfg", "stage", "in", "cont", "drv", "scan",
 ))
 
 

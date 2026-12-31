@@ -6,7 +6,14 @@ usage: arroll.py <UDID> <url> <hold_s> <quiet_s> <cap_s> [automation]
 
 Two ways to own the roll (W18_AUTOMATION):
 
-  automation ON (default) -- one WebDriver session, owned end-to-end:
+  automation OFF (default) -- no WebDriver, no WebInspector: the phone stays
+  interactive.  The URL is opened by the backend (`bk_open_url`: HID
+  address-bar entry or pasteboard), `nav ok` is the FIRST own beacon, the
+  hold has no JS probe (driver watches WebContent pid + crash store), and
+  `cap`/`eval` are skipped.  See RESEARCH.md §3.2.3.
+
+  automation ON (--automation / W18_AUTOMATION=on) -- one WebDriver session,
+  owned end-to-end:
   1. create ONE new Safari tab (never navigates or closes any existing tab),
   2. navigate the campaign URL (tagless; one active tab at a time),
   3. follow this checkout's data/beacons.log from the offset taken before the
@@ -22,14 +29,6 @@ Two ways to own the roll (W18_AUTOMATION):
          -> navigate the SAME tab to about:blank (best effort), release the
             session, exit 0.
        - no nav within 300 s -> exit 4.  cap_s hard ceiling -> exit 5.
-
-  automation OFF (W18_AUTOMATION=off) -- no WebDriver, no WebInspector:
-  the same watch loop and the same AROUT record, but the URL is opened by the
-  backend (`bk_open_url`: HID address-bar entry or pasteboard), `nav ok` is
-  the FIRST own beacon (there is no navigate() return to trust), the hold has
-  no JS probe (a cancellable sleep; the driver watches WebContent pid + crash
-  store), and `cap`/`eval` are skipped (no session to run them in).  See
-  RESEARCH.md §3.2.3.
 
   5. fast abort (RESEARCH.md; no page bytes):
      - carried claim: on this roll's /stage/pe dump, pe clientX ==
@@ -527,7 +526,7 @@ def locked_from_lockstate(text):
     return None
 
 
-async def main(udid, url, hold_s, quiet_s, cap_s, automation=True,
+async def main(udid, url, hold_s, quiet_s, cap_s, automation=False,
                bk=None, plan=None):
     t0 = time.time()
     if plan is None:
@@ -652,10 +651,12 @@ async def main(udid, url, hold_s, quiet_s, cap_s, automation=True,
         fields = {
             "pooldone": None, "uc1": None, "pe": None, "D": None,
             "write": None, "wdone": False, "budget": False,
-            "pl": {}, "last_beacon": None, "n_beacons": 0,
+            "pl": {}, "dfg": {}, "dfg_mode": False,
+            "last_beacon": None, "n_beacons": 0,
             "leak": None, "abort": None, "abort_at": None, "d_at": None,
         }
         gates_ok = False
+        dfg_gates_ok = False
         quiet_fired = False
         last_tick = 0.0
 
@@ -737,8 +738,42 @@ async def main(udid, url, hold_s, quiet_s, cap_s, automation=True,
                         fields["g_selftest"] = True
                     if name == "phasec" and truthy(qget(q, "ok")):
                         fields["g_phasec"] = True
-                gates_ok = bool(fields.get("g_install")) and \
-                    bool(fields.get("g_selftest")) and bool(fields.get("g_phasec"))
+                elif dec in ("dfg/page", "dfg/start"):
+                    fields["dfg_mode"] = True
+                    fields["dfg"][dec.rsplit("/", 1)[-1]] = q
+                elif dec == "dfg/adapter":
+                    fields["dfg_mode"] = True
+                    fields["dfg"]["adapter"] = q
+                    if str(q if q is not None else "").startswith("ok=1"):
+                        fields["g_dfg_adapter"] = True
+                elif dec == "dfg/rowsdone":
+                    fields["dfg_mode"] = True
+                    fields["dfg"]["rowsdone"] = q
+                    if str(q if q is not None else "").strip().startswith("ok"):
+                        fields["g_dfg_rowsdone"] = True
+                elif dec == "dfg/live":
+                    fields["dfg_mode"] = True
+                    fields["dfg"]["live"] = q
+                    if str(q if q is not None else "").startswith("connected"):
+                        fields["g_dfg_live"] = True
+                elif dec == "dfg/fail":
+                    fields["dfg_mode"] = True
+                    fields["dfg"]["fail"] = q
+                elif dec == "nc/done" and fields.get("dfg_mode"):
+                    fields["dfg"]["nc_done"] = q
+                    try:
+                        if int(str(q).strip().split(":", 1)[0]) > 0:
+                            fields["g_dfg_rows"] = True
+                    except (TypeError, ValueError):
+                        pass
+                gates_ok = (bool(fields.get("g_install"))
+                            and bool(fields.get("g_selftest"))
+                            and bool(fields.get("g_phasec")))
+                dfg_gates_ok = (bool(fields.get("dfg_mode"))
+                                and bool(fields.get("g_dfg_adapter"))
+                                and bool(fields.get("g_dfg_rowsdone"))
+                                and bool(fields.get("g_dfg_rows")))
+                gates_ok = gates_ok or dfg_gates_ok
             if gates_ok:
                 rec["exit_reason"] = "gates"
                 break
@@ -770,6 +805,7 @@ async def main(udid, url, hold_s, quiet_s, cap_s, automation=True,
 
         rec.update(fields)
         rec["gates"] = gates_ok
+        rec["dfg_gates"] = dfg_gates_ok
         rec["last_beacon_age_s"] = round(time.time() - last_own, 1) if fields["last_beacon"] else None
         rec["held_s"] = round(time.time() - t0, 1)
 
@@ -1026,5 +1062,5 @@ if __name__ == "__main__":
                           float(sys.argv[5]) if len(sys.argv) > 5 else 560,
                           automation=(sys.argv[6].lower() not in ("0", "off",
                                                                  "false")
-                                      if len(sys.argv) > 6 else True)))
+                                      if len(sys.argv) > 6 else False)))
     sys.exit(rc)

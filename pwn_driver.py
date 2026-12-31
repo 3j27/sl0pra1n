@@ -82,7 +82,7 @@ class Driver(object):
         # Automation is ON by default.  OFF means: no WebDriver/WebInspector
         # session (HID open), beacon-only watching, and the probe-less hold
         # policy.  W18_OPEN_SHORT composes the /r alias for HID typing.
-        self.automation = bool(getattr(cfg, "w18_automation", True))
+        self.automation = bool(getattr(cfg, "w18_automation", False))
         self.open_short = (_sup.truthy(os.environ.get("W18_OPEN_SHORT", "1"))
                            and not self.automation)
         # ---- supervisor state (pwn_supervisor.py) ----------------------
@@ -302,6 +302,21 @@ class Driver(object):
                      % (cfg.udid, cfg.target, cfg.data, cfg.port,
                         os.getpid(), self.now()), "SERVER", 1)
 
+        # Auto-clear a previous HOLD_OK marker on this legacy/foreground roll
+        # (W18_NO_CLEAR_HOLD=1 restores the old refusal).  The recovery path
+        # already defaults to auto-clear; keep the same UX here.
+        if (os.environ.get("W18_NO_CLEAR_HOLD") or "").strip().lower() not in (
+                "1", "true", "yes", "on"):
+            for _mn in ("recovery-HOLD-OK.json", "recovery-HOLD-OK.txt"):
+                _mp = os.path.join(cfg.state, _mn)
+                try:
+                    if os.path.exists(_mp):
+                        os.unlink(_mp)
+                        self.logline("HOLD-MARKER auto-cleared %s %s"
+                                     % (_mp, self.now()), "WARN", 0)
+                except OSError:
+                    pass
+
         # ---- support gate, BEFORE any device action --------------------
         tg_out = ""
         if cfg.target == "air":
@@ -383,12 +398,13 @@ class Driver(object):
                          "(stale-boot entries are not 'new') %s"
                          % (old_boot, boot0, self.now()), "SERVER", 1)
         expect = cfg.boot_expect
-        if cfg.target != "air" or cfg.udid != cfg.default_udid:
-            if not os.environ.get("W18_BOOT_EXPECT"):
-                expect = boot0
-                self.logline("BOOT first-boot-pin [%s] udid=%s (a reboot under "
-                             "the sweep fails the next check) %s"
-                             % (boot0, cfg.udid, self.now()), "BOOT", 0)
+        if not expect or ((cfg.target != "air"
+                           or cfg.udid != cfg.default_udid)
+                          and not os.environ.get("W18_BOOT_EXPECT")):
+            expect = boot0
+            self.logline("BOOT first-boot-pin [%s] udid=%s (a reboot under "
+                         "the sweep fails the next check) %s"
+                         % (boot0, cfg.udid, self.now()), "BOOT", 0)
         cfg.boot_expect = expect
         self.logline("BOOT before=[%s] expect=%s %s"
                      % (boot0, expect, self.now()), "BOOT", 0)
@@ -420,6 +436,12 @@ class Driver(object):
 
         def url_for():
             extra = self._extra_query()
+            if getattr(cfg, "arw", ""):
+                # Route through /r so the server resolves the ARW/bug path
+                # (arw=dfg redirects to /dfg-stage.html; arw=cssbrotli stays
+                # on the chain page) with the canonical plan digest.
+                return "%s/r?%s%s" % (self.bk.bk_base(), common,
+                                      ("&" + extra) if extra else "")
             return "%s?%s%s" % (base, common,
                                 ("&" + extra) if extra else "")
         # The supervisor (W18_SUP): on by default for the air transport, the
@@ -649,9 +671,13 @@ class Driver(object):
                 gev = _sup.gate_evidence_for_log(
                     os.path.join(self.cfg.data, "beacons.log"), since=self.start_z)
                 self.logline("GATES-EVIDENCE run=%s install=%s selftest=%s "
-                             "phasec=%s all_ok=%s %s"
+                             "phasec=%s dfg_adapter=%s dfg_rowsdone=%s "
+                             "dfg_live=%s all_ok=%s %s"
                              % (run_id, gev.get("install_ok"),
                                 gev.get("selftest_ok"), gev.get("phasec_ok"),
+                                gev.get("dfg_adapter_ok"),
+                                gev.get("dfg_rowsdone_ok"),
+                                gev.get("dfg_live_ok"),
                                 gev.get("all_ok"), self.now()), "READY", 0)
                 try:
                     with open(os.path.join(self.run_dir, "gates.json"), "w",
@@ -660,7 +686,10 @@ class Driver(object):
                 except OSError:
                     pass
                 self.bk.bk_status(os.path.join(self.run_dir, "status.json"))
-                self.lastcls, self.lastd, self.lastdeath = "gated", "none", "/pl/phasec"
+                self.lastcls, self.lastd, self.lastdeath = (
+                    "gated", "none",
+                    "/dfg/landing" if gev.get("dfg_all_ok")
+                    else "/pl/phasec")
                 self.logline("READY %s gate=GATES -> HOLDING tab, holding"
                              % run_id, "READY", 0)
                 # A3: the hold is now the story -- the per-tick write in

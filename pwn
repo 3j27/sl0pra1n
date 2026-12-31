@@ -48,8 +48,10 @@
 #                                            # HOLD_OK keeps serving until Ctrl-C;
 #                                            # --dry-run/--verify-only read-only;
 #                                            # --clear-hold removes a valid
-#                                            # HOLD-OK marker only with explicit
-#                                            # operator approval, then continues;
+#                                            # HOLD-OK marker (now the default;
+#                                            # --no-clear-hold refuses instead);
+#                                            # --arw cssbrotli|dfg forces the bug
+#                                            # path (W18_ARW; default by iOS);
 #                                            # --no-probe skips boot-gate probeD
 #                                            # (testing/known-good-boot override);
 #                                            # --attach-server URL keeps external

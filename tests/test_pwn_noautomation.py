@@ -129,21 +129,25 @@ def test_automation_config(tmp):
 
         os.environ.pop("W18_AUTOMATION", None)
         c = cfg([])
-        ok(c.w18_automation is True,
-           "cfg: automation is ON by default (backward compatible)")
-        ok(os.environ.get("W18_AUTOMATION") == "1",
+        ok(c.w18_automation is False,
+           "cfg: automation is OFF by default (phone stays interactive)")
+        ok(os.environ.get("W18_AUTOMATION") == "0",
            "cfg: the mode is canonicalised into the environment for children")
 
-        c = cfg(["--no-automation"])
-        ok(c.w18_automation is False, "cfg: --no-automation wins")
+        c = cfg(["--automation"])
+        ok(c.w18_automation is True, "cfg: --automation opts in")
 
+        os.environ["W18_AUTOMATION"] = "on"
+        ok(cfg([]).w18_automation is True,
+           "cfg: W18_AUTOMATION=on is honoured without a flag")
         os.environ["W18_AUTOMATION"] = "off"
         ok(cfg([]).w18_automation is False,
            "cfg: W18_AUTOMATION=off is honoured without a flag")
         ok(cfg(["--automation"]).w18_automation is True,
            "cfg: --automation overrides the environment")
         os.environ["W18_AUTOMATION"] = "on"
-        ok(cfg([]).w18_automation is True, "cfg: W18_AUTOMATION=on")
+        ok(cfg(["--no-automation"]).w18_automation is False,
+           "cfg: --no-automation overrides the environment")
 
         ns = C._add_gate_opts(
             __import__("argparse").ArgumentParser()).parse_args(
@@ -364,6 +368,19 @@ GATED_ROWS = (
 QUIET_ROWS = (
     "2026-01-01T00:00:00Z 1.2.3.4 /beacon/D?%7B%22pageY%22%3A"
     "%220x1%22%7D 204 -\n")
+DFG_GATED_ROWS = (
+    "2026-01-01T00:00:00Z 1.2.3.4 /beacon/dfg/page?dfg-stage 204 -\n"
+    "2026-01-01T00:00:00Z 1.2.3.4 /beacon/dfg/start?mode%3Ddfg 204 -\n"
+    "2026-01-01T00:00:01Z 1.2.3.4 /beacon/dfg/adapter?"
+    "ok%3D1%3AhitS%3D5 204 -\n"
+    "2026-01-01T00:00:02Z 1.2.3.4 /beacon/nc/done?23 204 -\n"
+    "2026-01-01T00:00:02Z 1.2.3.4 /beacon/dfg/rowsdone?ok 204 -\n"
+    "2026-01-01T00:00:02Z 1.2.3.4 /beacon/dfg/live?connected 204 -\n")
+DFG_PARTIAL_ROWS = (
+    "2026-01-01T00:00:00Z 1.2.3.4 /beacon/dfg/page?dfg-stage 204 -\n"
+    "2026-01-01T00:00:01Z 1.2.3.4 /beacon/dfg/adapter?"
+    "ok%3D1%3AhitS%3D5 204 -\n"
+    "2026-01-01T00:00:02Z 1.2.3.4 /beacon/nc/done?23 204 -\n")
 
 
 def _run_roll(tmp, label, rows, hold_s=1, quiet_s=180):
@@ -411,6 +428,23 @@ def test_arroll_noautomation(tmp):
        "arroll: nav ok comes from the first own beacon")
     ok(bk.parked is True,
        "arroll: a failed roll parks Safari through dvt pkill")
+
+    rc, rec, bk, out = _run_roll(tmp, "dfg1a", DFG_GATED_ROWS)
+    ok(rc == 10, "arroll: a DFG-landed roll exits 10 (hold)")
+    ok(rec and rec.get("gates") is True and
+       rec.get("dfg_gates") is True and
+       rec.get("exit_reason") == "gates",
+       "arroll: DFG adapter+rowsdone+nc/done is recognized as gates")
+    ok(rec.get("dfg", {}).get("rowsdone") == "ok" and
+       rec.get("dfg", {}).get("nc_done") == 23,
+       "arroll: DFG evidence is kept in AROUT")
+
+    rc, rec, bk, out = _run_roll(tmp, "dfg2a", DFG_PARTIAL_ROWS, quiet_s=2)
+    ok(rc == 0 and rec and rec.get("gates") is False and
+       rec.get("dfg_gates") is False,
+       "arroll: DFG adapter without rowsdone does not gate")
+    ok(rec.get("exit_reason", "").startswith("quiet"),
+       "arroll: partial DFG roll ends on quiet")
 
 
 # ------------------------------------------------ attach config / no bind

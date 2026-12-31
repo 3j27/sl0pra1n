@@ -39,6 +39,7 @@
     var kaslrMethods = [];
     if (kaslr) { try { kaslrMethods = Object.keys(sys.kaslr); } catch (eK) {} }
     var ok = !!(sys && sys.b2 && sys.coreipc && kaslr);
+    var refused = target.__ncSysExtrasError || null;
     var out = {
       ok: ok,
       target: (target === W) ? "self" : "parent",
@@ -48,8 +49,14 @@
       kaslr: kaslr,
       kaslrMethods: kaslrMethods,
       methods: sys ? Object.keys(sys) : [],
-      error: ok ? null : "module loaded but window.sys.b2/coreipc/kaslr missing (is window.sys mounted?)"
+      supported: !refused,
+      error: ok ? null : (refused
+        ? ("module refused: " + (refused.e || "unsupported") +
+           (refused.build || refused.table ? " (" + (refused.table || refused.build) + ")" : "") +
+           (refused.supportedBuilds ? "; supported: " + refused.supportedBuilds.join(", ") : ""))
+        : "module loaded but window.sys.b2/coreipc/kaslr missing (is window.sys mounted?)")
     };
+    if (refused) out.refusal = refused;
     return out;
   }).catch(function (e) {
     return { ok: false, target: (target === W) ? "self" : "parent",
