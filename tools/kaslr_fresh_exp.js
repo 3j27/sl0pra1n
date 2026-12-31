@@ -33,6 +33,10 @@ var C = {
   callsPerPressureFile: num(cfg.callsPerPressureFile, 2),
   workers: num(cfg.workers, 0),
   workerIdleMs: num(cfg.workerIdleMs, 1500),
+  preWorkers: num(cfg.preWorkers, 0),
+  preWorkerIdleMs: num(cfg.preWorkerIdleMs, 1500),
+  preWaitAfterMs: num(cfg.preWaitAfterMs, 1000),
+  postPrimeWaitMs: num(cfg.postPrimeWaitMs, 0),
   midChurnEvery: num(cfg.midChurnEvery, 0),
   midChurnCount: num(cfg.midChurnCount != null ? cfg.midChurnCount : 60, 60),
   midChurnWaitMs: num(cfg.midChurnWaitMs, 2000),
@@ -244,18 +248,23 @@ function calibrateSampleFd() {
   if (!cr || !cr.ok) return null;
   var tmpl = cr.root + "/tmp/" + (C.prefix || "nckf") + "XXXXXX";
   var before = {};
-  for (var fd = 3; fd <= 32; fd++) {
+  var SCAN = 256;
+  for (var fd = 3; fd <= SCAN; fd++) {
     var f0 = k.fstat(fd);
     if (f0 && f0.ok) before[fd] = f0.inoHex || "1";
   }
   var mr = rawMkstemp(tmpl);
   if (!mr || !mr.ok) return null;
-  var found = null;
-  for (var fd2 = 3; fd2 <= 32; fd2++) {
+  var found = null, created = [];
+  for (var fd2 = 3; fd2 <= SCAN; fd2++) {
     var f1 = k.fstat(fd2);
     if (f1 && f1.ok && (!before[fd2] || before[fd2] !== (f1.inoHex || "1"))) {
-      if (f1.mode === 33152 || f1.size === 0) { found = fd2; break; }
+      created.push(fd2);
+      if (found == null && (f1.mode === 33152 || f1.size === 0)) found = fd2;
     }
+  }
+  for (var ci = 0; ci < created.length; ci++) {
+    if (created[ci] !== found) { try { k.closeFd(created[ci]); } catch (e) {} }
   }
   if (found != null) { try { k.closeFd(found); } catch (e) {} }
   T.fastCalibrations++;
@@ -296,13 +305,22 @@ function closeAll() {
   releaseHold();
   for (var i = 0; i < T.liveWorkers.length; i++) { try { T.liveWorkers[i].terminate(); } catch (e) {} }
   T.liveWorkers = [];
+  var cleanup = { paths: [], ok: 0, bad: 0, errors: [] };
   for (var j = 0; j < T.pressFds.length; j++) {
     var ps = T.pressFds[j];
     try {
-      if (!C.keepPressure) { try { k.truncatePath(ps.path, 1); } catch (e2) {} }
+      if (!C.keepPressure) {
+        try {
+          var tr = k.truncatePath(ps.path, 1);
+          if (tr && tr.ok) cleanup.ok++;
+          else { cleanup.bad++; if (cleanup.errors.length < 8) cleanup.errors.push({ path: ps.path, r: tr }); }
+          if (cleanup.paths.length < 32) cleanup.paths.push(ps.path);
+        } catch (e2) { cleanup.bad++; if (cleanup.errors.length < 8) cleanup.errors.push({ path: ps.path, e: String(e2 && e2.message || e2) }); }
+      }
       ps.close();
     } catch (e3) {}
   }
+  T.cleanup = cleanup;
   T.pressFds = [];
   T.pressClosed = true;
 }
@@ -368,7 +386,17 @@ async function run() {
   try {
     await sleep(0);
     log("baseline ok " + JSON.stringify(base) + " cfg=" + JSON.stringify(C));
+    if (C.preWorkers > 0) {
+      T.phase = "prechurn";
+      var pnw = await churn(C.preWorkers, C.preWorkerIdleMs);
+      log("prechurn workers spawned+terminated=" + pnw + " spawnFail=" + T.spawnFail + " wait=" + C.preWaitAfterMs + "ms");
+      await sleep(C.preWaitAfterMs);
+    }
     if (!(await prime())) return;
+    if (C.postPrimeWaitMs > 0) {
+      log("post-prime wait=" + C.postPrimeWaitMs + "ms");
+      await sleep(C.postPrimeWaitMs);
+    }
     if (C.holdMB > 0) {
       T.phase = "hold";
       var gotH = allocHold(C.holdMB);
@@ -435,13 +463,8 @@ async function run() {
             T.cleanKptrHist.push({ s: i, ck: ck, k: st.kptrCount || 0, f: st.foreign || 0, nz: st.nonzero || 0, los: clos.slice(0, 4).map(function (x) { return "0x" + x.toString(16); }) });
           for (var bi = 0; bi < clos.length; bi++) pushBandLo(clos[bi]);
         }
-        if (Array.isArray(st.bandLos)) {
-          for (var sb = 0; sb < st.bandLos.length; sb++) {
-            var sbv = st.bandLos[sb];
-            var sbn = typeof sbv === "string" ? parseInt(sbv.replace(/^0x/i, ""), 16) : sbv;
-            if (isFinite(sbn)) pushBandLo(sbn >>> 0);
-          }
-        }
+        /* st.bandLos is unfiltered (includes 0xfffffe.. fill artifacts);
+         * only cleanBandLos() words (byte4 < 0x80) are fed to the voter. */
         if ((st.nonzero || 0) > 0 && T.nonzeroHist.length < 120) T.nonzeroHist.push(st.nonzero);
         var f32 = String(st.first32 || "");
         T.drawLog.push({ s: i, k: st.kptrCount || 0, ck: ck, nz: st.nonzero || 0, f: st.foreign || 0, cp: st.chainPages || 0, cb: st.chainBest || 0, f32: f32 });
